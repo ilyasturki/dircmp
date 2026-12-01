@@ -29,7 +29,7 @@
             dontFixup = true;
             impureEnvVars = pkgs.lib.fetchers.proxyImpureEnvVars;
             outputHashMode = "recursive";
-            outputHash = "sha256-vpYDut8sDKaMxlzoJlTGOKPY4NP1RT/ISlg2p9pBV30=";
+            outputHash = "sha256-LlbsamfaKwjDtkE5FvVFX0u2HdQlz8okTsqjOOKd40g=";
             buildPhase = ''
               export HOME=$TMPDIR
 
