@@ -4,3 +4,8 @@ mounts = { max-threads = 2 }
 [[profile.default.overrides]]
 filter = 'test(/^remote::/)'
 test-group = 'mounts'
+
+# Ten thousand files to copy, on machines whose disk the other tests would share.
+[[profile.default.overrides]]
+filter = 'test(=operations::a_long_copy_says_that_it_runs)'
+threads-required = 'num-test-threads'

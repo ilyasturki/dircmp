@@ -348,10 +348,16 @@ fn the_reason_a_folder_cannot_be_read_wraps() {
     screen.wait_for("a.txt");
 
     std::fs::rename(sandbox.path("right"), sandbox.path("gone")).unwrap();
+    let reason = match cfg!(windows) {
+        true => "The system cannot find the path specified.",
+        false => "No such file or directory",
+    };
     screen.press("r");
     screen.wait_until("the whole reason", |shown| {
-        let words = shown.contents().replace('\n', " ");
-        words.contains("Error:") && words.contains("No such file or directory")
+        let text = shown.contents();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let words = words.join(" ");
+        words.contains("Error:") && words.contains(reason)
     });
 }
 
@@ -396,9 +402,10 @@ fn a_refused_undo_keeps_the_name_of_the_file_in_sight() {
     screen.wait_for("0 diffs");
 
     sandbox.write(&format!("{deep}right/precious.txt"), "changed since\n");
+    let file = ["", "right", "precious.txt"].join(std::path::MAIN_SEPARATOR_STR);
     screen.press("u");
     screen.wait_until("why, and which file", |shown| {
         let text = shown.contents();
-        text.contains("Not undone. It changed since:") && text.contains("/right/precious.txt")
+        text.contains("Not undone. It changed since:") && text.contains(&file)
     });
 }
