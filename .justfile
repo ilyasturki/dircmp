@@ -34,5 +34,13 @@ run-nix:
 run-nix-data:
     nix run . -- tests/fixtures/left tests/fixtures/right
 
-test-homebrew:
-    docker run --rm -v {{ justfile_directory() }}/scripts/test-homebrew.sh:/test.sh ubuntu:latest bash /test.sh
+# Sets the version everywhere, commits and tags. Pushes nothing.
+bump version:
+    scripts/bump.sh {{ quote(version) }}
+
+# Both take a folder holding the five release binaries.
+test-homebrew binaries:
+    scripts/test-homebrew.sh "$(scripts/check-version.sh)" {{ quote(binaries) }}
+
+test-aur binaries:
+    scripts/test-aur.sh "$(scripts/check-version.sh)" {{ quote(binaries) }}

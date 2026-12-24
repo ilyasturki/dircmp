@@ -6,7 +6,7 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
   exit 1
 fi
 
-bin="$(realpath "$1")"
+bin="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -15,6 +15,7 @@ if [[ $# -eq 2 && "$version" != "$2" ]]; then
   echo "dircmp --version printed '$version', expected '$2'" >&2
   exit 1
 fi
+"$bin" --help > /dev/null
 
 mkdir "$tmp/a" "$tmp/b"
 echo same > "$tmp/a/f"
@@ -29,3 +30,9 @@ if [[ $status -ne 1 ]]; then
   echo "dircmp check exited $status on differing directories, expected 1" >&2
   exit 1
 fi
+"$bin" diff --stat "$tmp/a" "$tmp/b" > /dev/null || [[ $? -eq 1 ]]
+
+for shell in bash zsh fish; do
+  "$bin" completions "$shell" | grep dircmp > /dev/null
+done
+echo "smoke test passed: dircmp $version"
