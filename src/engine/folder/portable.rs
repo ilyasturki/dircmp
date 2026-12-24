@@ -1,23 +1,34 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, ReadDir};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::{FileType, Found};
 
 pub(crate) type Identity = PathBuf;
 
-pub(crate) struct Folder(PathBuf);
+pub(crate) struct Folder {
+    path: PathBuf,
+    opened: Option<ReadDir>,
+}
 
 impl Folder {
     pub fn open(path: &Path) -> io::Result<Self> {
-        fs::read_dir(path)?;
-        Ok(Self(path.to_owned()))
+        let opened = settled(|| fs::read_dir(path))?;
+        Ok(Self {
+            path: path.to_owned(),
+            opened: Some(opened),
+        })
     }
 
     pub fn names(&mut self) -> impl Iterator<Item = io::Result<(OsString, Option<FileType>)>> {
-        let (items, error) = match fs::read_dir(&self.0) {
+        let listed = match self.opened.take() {
+            Some(opened) => Ok(opened),
+            None => settled(|| fs::read_dir(&self.path)),
+        };
+        let (items, error) = match listed {
             Ok(items) => (Some(items), None),
             Err(error) => (None, Some(Err(error))),
         };
@@ -26,21 +37,36 @@ impl Folder {
     }
 
     pub fn find(&self, name: &OsStr) -> io::Result<Found> {
-        describe(&fs::symlink_metadata(self.0.join(name))?, PathBuf::new())
+        let path = self.path.join(name);
+        let found = settled(|| fs::symlink_metadata(&path))?;
+        describe(&found, PathBuf::new())
     }
 
     pub fn find_target(&self, name: &OsStr) -> io::Result<Found> {
-        let path = self.0.join(name);
+        let path = self.path.join(name);
         describe(&fs::metadata(&path)?, fs::canonicalize(&path)?)
     }
 
     pub fn read_link(&self, name: &OsStr) -> io::Result<PathBuf> {
-        fs::read_link(self.0.join(name))
+        fs::read_link(self.path.join(name))
     }
 
     pub fn identity(&self) -> io::Result<Identity> {
-        fs::canonicalize(&self.0)
+        settled(|| fs::canonicalize(&self.path))
     }
+}
+
+// Windows refuses access to what is being deleted until it is gone: a refusal counts once it lasts.
+fn settled<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for pause in [1, 4, 16] {
+        match read() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(pause));
+            }
+            result => return result,
+        }
+    }
+    read()
 }
 
 fn describe(found: &Metadata, identity: PathBuf) -> io::Result<Found> {
