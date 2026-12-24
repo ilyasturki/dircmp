@@ -35,7 +35,7 @@ unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 
 [target."cfg(unix)".dependencies]
-rustix = { version = "1.1.7", features = ["fs", "process"] }
+rustix = { version = "1.1.7", features = ["event", "fs", "process", "stdio"] }
 signal-hook = "0.4.6"
 
 [[test]]

@@ -159,3 +159,56 @@ fn a_termination_signal_restores_the_terminal() {
     assert!(!screen.wait_exit().success());
     assert!(screen.read(|shown| !shown.alternate_screen() && !shown.hide_cursor()));
 }
+
+#[cfg(unix)]
+fn assert_gone_once_hung_up(screen: &mut crate::support::Screen) {
+    screen.hang_up();
+    // 129: it ended itself as after SIGHUP, neither killed nor by a panic.
+    assert_eq!(screen.wait_gone(std::time::Duration::from_secs(1)), 129);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_terminal_ends_the_idle_app() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/file.txt", "left\n");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("1 diff");
+
+    assert_gone_once_hung_up(&mut screen);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_terminal_ends_the_app_while_it_loads() {
+    let sandbox = Sandbox::new();
+    for side in ["left/big.bin", "right/big.bin"] {
+        let file = std::fs::File::create(sandbox.path(side)).unwrap();
+        file.set_len(64 << 30).unwrap();
+    }
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("Scanning");
+
+    assert_gone_once_hung_up(&mut screen);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_terminal_ends_a_copy_and_leaves_no_half_of_it() {
+    let sandbox = Sandbox::new();
+    for number in 0..40_000 {
+        sandbox.write(&format!("left/folder/{number}"), "x");
+    }
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("folder/");
+
+    screen.press(">");
+    let target = || {
+        let entries = std::fs::read_dir(sandbox.path("right")).unwrap();
+        entries.count()
+    };
+    screen.wait_on("the copy to start", || target() > 0);
+    assert_gone_once_hung_up(&mut screen);
+
+    assert_eq!(target(), 0);
+}

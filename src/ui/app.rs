@@ -11,6 +11,8 @@ use crate::settings::ShortcutReader;
 const JOB_POLL: Duration = Duration::from_millis(8);
 const FRAME: Duration = Duration::from_millis(16);
 const IDLE: Duration = Duration::from_secs(3600);
+#[cfg(unix)]
+const HANGUP_POLL: Duration = Duration::from_millis(200);
 
 struct App {
     shared: Shared,
@@ -27,6 +29,7 @@ pub enum Exit {
 }
 
 pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
+    let signals = Signals::listen()?;
     let mut terminal = Terminal::enter()?;
     let mut app = App {
         shared,
@@ -34,37 +37,44 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         shortcuts: ShortcutReader::default(),
         actions: Vec::new(),
         quit: false,
-        signals: Signals::listen()?,
+        signals,
     };
-    let mut changed = true;
-    loop {
-        let jobs_running = app.shared.jobs.any_running() || app.shared.is_operating();
-        changed |= app.poll();
-        app.settle(&mut terminal)?;
-        if app.quit && !app.shared.is_operating() {
-            return Ok(Exit::Done);
-        }
-        if let Some(signal) = app.signals.received() {
-            return Ok(Exit::Signal(signal));
-        }
-        if std::mem::take(&mut changed) {
-            app.draw(&mut terminal)?;
-        }
-        if event::poll(app.wait(jobs_running))? {
-            changed = true;
-            let frame_end = Instant::now() + FRAME;
-            loop {
-                app.event(&event::read()?);
-                app.settle(&mut terminal)?;
-                if app.quit || Instant::now() >= frame_end || !event::poll(Duration::ZERO)? {
-                    break;
+    let ended = app.drive(&mut terminal);
+    app.signals
+        .hangup()
+        .map_or(ended, |hangup| Ok(Exit::Signal(hangup)))
+}
+
+impl App {
+    fn drive(&mut self, terminal: &mut Terminal) -> io::Result<Exit> {
+        let mut changed = true;
+        loop {
+            let jobs_running = self.shared.jobs.any_running() || self.shared.is_operating();
+            changed |= self.poll();
+            self.settle(terminal)?;
+            if self.quit && !self.shared.is_operating() {
+                return Ok(Exit::Done);
+            }
+            if let Some(signal) = self.signals.received() {
+                return Ok(Exit::Signal(signal));
+            }
+            if std::mem::take(&mut changed) {
+                self.draw(terminal)?;
+            }
+            if event::poll(self.wait(jobs_running))? {
+                changed = true;
+                let frame_end = Instant::now() + FRAME;
+                loop {
+                    self.event(&event::read()?);
+                    self.settle(terminal)?;
+                    if self.quit || Instant::now() >= frame_end || !event::poll(Duration::ZERO)? {
+                        break;
+                    }
                 }
             }
         }
     }
-}
 
-impl App {
     fn wait(&self, jobs_running: bool) -> Duration {
         let now = Instant::now();
         let deadline = self
@@ -220,46 +230,99 @@ impl App {
 }
 
 #[cfg(unix)]
-struct Signals(std::sync::Arc<std::sync::atomic::AtomicI32>);
+struct Signals {
+    received: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    terminal: std::sync::Arc<std::os::fd::OwnedFd>,
+    _silence: std::io::PipeWriter,
+}
 
 #[cfg(unix)]
 impl Signals {
     fn listen() -> io::Result<Self> {
-        use std::sync::atomic::Ordering;
+        use std::fs::File;
+        use std::io::IsTerminal;
+        use std::os::fd::AsFd;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI32, Ordering};
 
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
         use signal_hook::iterator::Signals as Listener;
 
-        let received = std::sync::Arc::default();
+        // crossterm reads stdin only when it is a terminal, and stdin is what gets replaced.
+        if !io::stdin().is_terminal() {
+            let tty = File::options().read(true).write(true).open("/dev/tty")?;
+            rustix::stdio::dup2_stdin(tty)?;
+        }
+        let terminal = Arc::new(io::stdin().as_fd().try_clone_to_owned()?);
+        let (empty, silence) = io::pipe()?;
+        rustix::fs::fcntl_setfl(&empty, rustix::fs::OFlags::NONBLOCK)?;
+
+        let received = Arc::<AtomicI32>::default();
         let mut listener = Listener::new([SIGHUP, SIGINT, SIGTERM])?;
         std::thread::spawn({
-            let received = std::sync::Arc::clone(&received);
+            let received = Arc::clone(&received);
             move || {
                 for signal in listener.forever() {
-                    std::sync::atomic::AtomicI32::store(&received, signal, Ordering::Release);
+                    received.store(signal, Ordering::Release);
                     // A resize is the one signal that ends crossterm's wait for a key.
                     let _ = signal_hook::low_level::raise(SIGWINCH);
                 }
             }
         });
-        Ok(Self(received))
+        std::thread::spawn({
+            let received = Arc::clone(&received);
+            let terminal = Arc::clone(&terminal);
+            move || {
+                while !lost(&terminal) {
+                    std::thread::sleep(HANGUP_POLL);
+                }
+                received.store(SIGHUP, Ordering::Release);
+                // crossterm reads a hung-up terminal for ever: an empty pipe in its place ends that.
+                let _ = rustix::stdio::dup2_stdin(&empty);
+                let _ = signal_hook::low_level::raise(SIGWINCH);
+            }
+        });
+        Ok(Self {
+            received,
+            terminal,
+            _silence: silence,
+        })
     }
 
     fn received(&self) -> Option<i32> {
-        Some(self.0.load(std::sync::atomic::Ordering::Acquire)).filter(|&signal| signal != 0)
+        Some(self.received.load(std::sync::atomic::Ordering::Acquire)).filter(|&signal| signal != 0)
+    }
+
+    fn hangup(&self) -> Option<i32> {
+        lost(&self.terminal).then_some(signal_hook::consts::SIGHUP)
     }
 
     // Ctrl+C in the external program reaches this process too.
     fn forget_interrupt(&self) {
         use std::sync::atomic::Ordering;
 
-        let _ = self.0.compare_exchange(
+        let _ = self.received.compare_exchange(
             signal_hook::consts::SIGINT,
             0,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
     }
+}
+
+#[cfg(unix)]
+fn lost(terminal: &std::os::fd::OwnedFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let mut watched = [PollFd::new(terminal, PollFlags::IN)];
+    let _ = poll(&mut watched, Some(&Timespec::default()));
+    let lost = watched[0].revents().contains(PollFlags::HUP);
+    // A write to a lost terminal fails, and whoever reports that failure on it panics.
+    if lost && let Ok(null) = std::fs::File::options().write(true).open("/dev/null") {
+        let _ = rustix::stdio::dup2_stdout(&null);
+        let _ = rustix::stdio::dup2_stderr(&null);
+    }
+    lost
 }
 
 #[cfg(not(unix))]
@@ -272,6 +335,10 @@ impl Signals {
     }
 
     fn received(&self) -> Option<i32> {
+        None
+    }
+
+    fn hangup(&self) -> Option<i32> {
         None
     }
 

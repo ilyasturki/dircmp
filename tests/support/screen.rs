@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,9 +17,11 @@ type Shared<T> = Arc<(Mutex<T>, Condvar)>;
 
 pub struct Screen {
     child: Box<dyn Child + Send + Sync>,
-    master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
     input: Arc<Mutex<Box<dyn Write + Send>>>,
     output: Shared<Output>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    hanging_up: Arc<AtomicBool>,
 }
 
 impl Screen {
@@ -34,13 +37,18 @@ impl Screen {
             }),
             Condvar::new(),
         ));
+        let hanging_up = Arc::new(AtomicBool::new(false));
         std::thread::spawn({
             let mut reader = pty.master.try_clone_reader().unwrap();
             let input = Arc::clone(&input);
             let output = Arc::clone(&output);
+            let hanging_up = Arc::clone(&hanging_up);
             move || {
                 let mut buffer = [0; 65536];
                 while let Ok(length @ 1..) = reader.read(&mut buffer) {
+                    if hanging_up.load(Ordering::Acquire) {
+                        break;
+                    }
                     let bytes = &buffer[..length];
                     // Windows starts nothing until its question about the cursor is answered.
                     if bytes.windows(4).any(|part| part == b"\x1b[6n") {
@@ -49,15 +57,58 @@ impl Screen {
                     output.0.lock().unwrap().parser.process(bytes);
                     output.1.notify_all();
                 }
+                drop((reader, input));
                 output.0.lock().unwrap().ended = true;
                 output.1.notify_all();
             }
         });
         Self {
             child,
-            master: pty.master,
+            master: Some(pty.master),
             input,
             output,
+            hanging_up,
+        }
+    }
+
+    // Closes the terminal under the app, as a closed window or a cut ssh does.
+    #[cfg(unix)]
+    pub fn hang_up(&mut self) {
+        let name = self.master.as_ref().unwrap().tty_name().unwrap();
+        let mut slave = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(name)
+            .unwrap();
+        // Closing the writer types its end-of-file key, which would wake the app first.
+        let quiet = std::process::Command::new("stty")
+            .args(["eof", "undef"])
+            .stdin(slave.try_clone().unwrap())
+            .status()
+            .unwrap();
+        assert!(quiet.success());
+        self.hanging_up.store(true, Ordering::Release);
+        // The reader only lets go of the terminal once something is written to it.
+        slave.write_all(b" ").unwrap();
+        self.wait("the reader to let go", |output| output.ended);
+        drop(slave);
+        *self.input.lock().unwrap() = Box::new(std::io::sink());
+        self.master = None;
+    }
+
+    // The exit code, once the app is gone by itself.
+    #[cfg(unix)]
+    pub fn wait_gone(&mut self, patience: Duration) -> u32 {
+        let deadline = Instant::now() + patience;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.exit_code();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the app outlived its terminal by {patience:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -73,7 +124,11 @@ impl Screen {
             .parser
             .screen_mut()
             .set_size(cells(rows), cells(columns));
-        self.master.resize(size(columns, rows)).unwrap();
+        self.master
+            .as_ref()
+            .unwrap()
+            .resize(size(columns, rows))
+            .unwrap();
     }
 
     pub fn wait_for(&self, text: &str) {
@@ -84,6 +139,15 @@ impl Screen {
 
     pub fn wait_until(&self, what: &str, reached: impl Fn(&vt100::Screen) -> bool) {
         self.wait(what, |output| reached(output.parser.screen()));
+    }
+
+    #[cfg(unix)]
+    pub fn wait_on(&self, what: &str, reached: impl Fn() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !reached() {
+            assert!(Instant::now() < deadline, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn text(&self) -> String {
