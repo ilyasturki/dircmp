@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use super::FolderScreen;
 use super::rows::{self, Row};
 use crate::format;
-use crate::model::{Comparison, Direction, Kind, NodeId, SortMode, Status};
+use crate::model::{Comparison, Direction, Kind, SortMode, Status};
 use crate::settings::{FOLDER_HINTS, home};
 use crate::side::Side;
 use crate::ui::{Canvas, Shared, icons, widgets};
@@ -14,8 +14,15 @@ use crate::{text, theme};
 
 const INDENT: usize = 2;
 const MIN_NAME: usize = 8;
+const ICON: usize = 2;
+const NAMES_BESIDE_DATE: usize = 20;
+const NAMES_BESIDE_SIZE: usize = 12;
 const SIZE: usize = 7;
 const PAIR_MARK: &str = " [m]";
+// What the counts and sizes of a focused file take.
+const ROW_DETAILS: usize = 24;
+const LEAST_BADGE: usize = 8;
+const LEAST_ACTIVITY: usize = 16;
 
 impl FolderScreen {
     pub(super) fn draw_screen(&mut self, canvas: &mut Canvas) {
@@ -73,6 +80,7 @@ impl FolderScreen {
         self.sync(shared);
         self.rows
             .resize(usize::from(panels.height.saturating_sub(3)).max(1));
+        let query = rows::fold(&self.query);
         for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
             let focused = canvas.on_top && shared.focus == side && self.search.is_none();
             let inner = widgets::panel(
@@ -95,7 +103,8 @@ impl FolderScreen {
             }
             let shown = Panel {
                 side,
-                details: self.details_of(side, usize::from(inner.width), shared),
+                details: Details::fitting(usize::from(inner.width), shared),
+                query: &query,
             };
             for (y, (index, row)) in inner.rows().zip(self.rows.visible()) {
                 let highlight = match (index == self.rows.cursor(), focused) {
@@ -113,53 +122,6 @@ impl FolderScreen {
         }
     }
 
-    // One choice for every row of a panel: the date goes first, then the size, and only then
-    // is a name cut.
-    fn details_of(&self, side: Side, columns: usize, shared: &Shared) -> Details {
-        let Some(comparison) = &shared.comparison else {
-            return Details::None;
-        };
-        let tree = comparison.tree(side);
-        let (mut names, mut date) = (0, 0);
-        for (_, row) in self.rows.visible() {
-            let Some(entry) = comparison.entry(row.id, side) else {
-                continue;
-            };
-            let kind = tree.kind(entry);
-            let icon = icons::entry(
-                &text::name(tree.name(entry)),
-                kind,
-                self.rows.is_expanded(row.id),
-                shared.config.nerd_font,
-            );
-            let slash = usize::from(matches!(kind, Kind::Folder | Kind::Symlink));
-            let broken = tree.link(entry).is_some_and(|link| link.broken);
-            let mark = self.marks_width(row.id, broken, comparison.error(row.id, side).is_some());
-            let name = text::width(&text::name(tree.name(entry))) + slash;
-            names = names.max(row.depth * INDENT + text::width(icon) + 1 + name + mark + 1);
-            if kind != Kind::Unreadable {
-                date = date.max(text::width(&shared.dates.format(tree.modified_ms(entry))));
-            }
-        }
-        if names + SIZE + 2 + date <= columns {
-            Details::Date(date)
-        } else if names + SIZE <= columns {
-            Details::Size
-        } else {
-            Details::None
-        }
-    }
-
-    fn marks_width(&self, id: NodeId, broken: bool, failed: bool) -> usize {
-        let error = if failed || broken { 2 } else { 0 };
-        let pair = if self.mark.is_some_and(|mark| mark.id == id) {
-            PAIR_MARK.len()
-        } else {
-            0
-        };
-        error + pair
-    }
-
     fn draw_row(
         &self,
         buffer: &mut Buffer,
@@ -172,7 +134,11 @@ impl FolderScreen {
         let Some(comparison) = &shared.comparison else {
             return;
         };
-        let Panel { side, details } = panel;
+        let Panel {
+            side,
+            details,
+            query,
+        } = panel;
         let selected = highlight == Highlight::Cursor;
         match highlight {
             Highlight::None => {}
@@ -236,9 +202,6 @@ impl FolderScreen {
         let marked = self.mark.is_some_and(|mark| mark.id == row.id);
         let pair_mark = if marked { PAIR_MARK.len() } else { 0 };
         let lead = text::width(icon) + 1;
-        let room = MIN_NAME.min(text::width(&name)) + mark + pair_mark + 1;
-        // Deep rows give up indentation before their name.
-        let start = (row.depth * INDENT).min(columns.saturating_sub(lead + room)) + lead;
         let details = match details {
             Details::Date(width) => {
                 let date = match kind {
@@ -253,6 +216,9 @@ impl FolderScreen {
         let details_width = text::width(&details);
         let name_end = columns
             .saturating_sub(details_width + mark + pair_mark + usize::from(details_width > 0));
+        // Deep rows give up indentation before their name.
+        let least = lead + MIN_NAME.min(text::width(&name));
+        let start = (row.depth * INDENT).min(name_end.saturating_sub(least)) + lead;
 
         let mut put = |column: usize, content: &str, limit: usize, style: Style| {
             if column < limit {
@@ -266,7 +232,7 @@ impl FolderScreen {
         let found = name_style
             .bg(theme::SEARCH_MATCH_BACKGROUND)
             .fg(theme::SEARCH_MATCH_TEXT);
-        for range in rows::matches(&shown, &rows::fold(&self.query)) {
+        for range in rows::matches(&shown, query) {
             let column = start + text::width(&shown[..range.start]);
             put(column, &shown[range], name_end, found);
         }
@@ -301,17 +267,58 @@ impl FolderScreen {
         }
         if let Some(input) = &self.search {
             let count = self.rows.len();
-            let mut matches = format!("{count} match{}", if count == 1 { "" } else { "es" });
+            let columns = usize::from(area.width);
+            let mut right = format!("{count} match{}", if count == 1 { "" } else { "es" });
             if let Some(activity) = shared.activity() {
-                matches = format!("{activity} {matches}");
+                // Half of the bar stays for what is typed.
+                let most = columns / 2;
+                let beside = most.saturating_sub(text::width(&right) + 1);
+                right = if beside >= text::width(activity).min(LEAST_ACTIVITY) {
+                    format!("{} {right}", text::ellipsize(activity, beside))
+                } else {
+                    text::ellipsize(activity, most).into_owned()
+                };
             }
-            let room = usize::from(area.width).saturating_sub(text::width(&matches) + 2);
+            let room = columns.saturating_sub(text::width(&right) + 2);
             let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
             spans.extend(input.spans(room));
-            widgets::between(buffer, area, &Line::from(spans), &matches);
+            widgets::between(buffer, area, &Line::from(spans), &right);
             return;
         }
-        let key = |id| shared.keymap.help_key(id);
+        let columns = usize::from(area.width);
+        let mut spans = self.badges(shared, comparison, columns);
+        let used: usize = spans.iter().map(Span::width).sum();
+        let message = shared
+            .toast_beyond_scan()
+            .or(shared.activity())
+            .or(shared.toast());
+        let message = text::escape(message.unwrap_or_default());
+        let right = text::message(&message, columns);
+        let taken = match text::width(&right) {
+            0 => used,
+            width => used + width + 1,
+        };
+        if let Some(row) = self.rows.row() {
+            let room = columns.saturating_sub(taken);
+            let details = self.details.line(row, comparison, room);
+            let style = details.style;
+            spans.extend(
+                details
+                    .spans
+                    .into_iter()
+                    .map(|span| Span::styled(span.content, style.patch(span.style))),
+            );
+        }
+        widgets::between(buffer, area, &Line::from(spans), &right);
+    }
+
+    // Short of room for the counts of the focused row, the keys go, then the ends of long names.
+    fn badges(
+        &self,
+        shared: &Shared,
+        comparison: &Comparison,
+        columns: usize,
+    ) -> Vec<Span<'static>> {
         let mode = Style::new().fg(theme::STATUS_BAR_MODE);
         let listing = self.rows.listing();
         let sort = match listing.sort.mode {
@@ -325,84 +332,99 @@ impl FolderScreen {
             Direction::Descending => "↓",
         };
         let total = comparison.counts(Comparison::ROOT).total();
-        let mut spans = vec![
-            Span::styled(
-                format!("[{} ({})] ", listing.filter.label(), key("filterMenu")),
-                mode,
-            ),
-            Span::styled(
-                format!(
-                    "[{sort} {arrow} ({}/{})] ",
-                    key("sortMenu"),
-                    key("reverseSortDirection")
-                ),
-                mode,
-            ),
-            Span::styled(
-                format!(
-                    "[ignore ({}/{})] ",
-                    key("toggleIgnore"),
-                    key("ignorePatterns")
-                ),
-                if shared.ignore_on { mode } else { theme::dim() },
-            ),
-            Span::styled(
-                format!("[{total} diff{}] ", if total == 1 { "" } else { "s" }),
-                mode,
-            ),
-        ];
-        if let Some(mark) = self.mark {
+        let plural = if total == 1 { "" } else { "s" };
+        let mut pair = self.mark.map(|mark| {
             let name = text::name(comparison.name(mark.id, mark.side));
             let slash = if mark.kind == Kind::Folder { "/" } else { "" };
-            spans.push(Span::styled(
-                format!("[pair: {name}{slash}] "),
-                Style::new().fg(theme::ENTRY_PAIR_MARK),
-            ));
-        }
-        if !self.query.is_empty() {
-            let query = text::escape(&self.query);
-            spans.push(Span::styled(format!("[filter: {query}] "), mode));
-        }
-        if let Some(row) = self.rows.row() {
-            let details = self.details.line(row, comparison);
-            let style = details.style;
-            spans.extend(
-                details
-                    .spans
-                    .into_iter()
-                    .map(|span| Span::styled(span.content, style.patch(span.style))),
-            );
-        }
-        widgets::between(
-            buffer,
-            area,
-            &Line::from(spans),
-            &text::message(
-                &text::escape(
-                    shared
-                        .toast_beyond_scan()
-                        .or(shared.activity())
-                        .or(shared.toast())
-                        .unwrap_or_default(),
+            name + slash
+        });
+        let query = text::escape(text::cut(&self.query, columns)).into_owned();
+        let mut query = (!query.is_empty()).then_some(query);
+
+        let ignore_style = if shared.ignore_on { mode } else { theme::dim() };
+        let build = |keys: bool, pair: &Option<String>, query: &Option<String>| {
+            let key = |ids: &[&str]| {
+                let labels: Vec<&str> = ids.iter().map(|id| shared.keymap.help_key(id)).collect();
+                if keys {
+                    format!(" ({})", labels.join("/"))
+                } else {
+                    String::new()
+                }
+            };
+            let filter = listing.filter.label();
+            let mut badges = vec![
+                (format!("{filter}{}", key(&["filterMenu"])), mode),
+                (
+                    format!(
+                        "{sort} {arrow}{}",
+                        key(&["sortMenu", "reverseSortDirection"])
+                    ),
+                    mode,
                 ),
-                usize::from(area.width),
-            ),
-        );
+                (
+                    format!("ignore{}", key(&["toggleIgnore", "ignorePatterns"])),
+                    ignore_style,
+                ),
+                (format!("{total} diff{plural}"), mode),
+            ];
+            let pair_style = Style::new().fg(theme::ENTRY_PAIR_MARK);
+            badges.extend(
+                pair.iter()
+                    .map(|name| (format!("pair: {name}"), pair_style)),
+            );
+            badges.extend(query.iter().map(|query| (format!("filter: {query}"), mode)));
+            badges
+                .into_iter()
+                .map(|(label, style)| Span::styled(format!("[{label}] "), style))
+                .collect::<Vec<_>>()
+        };
+        let lacking = |spans: &[Span]| {
+            let used: usize = spans.iter().map(Span::width).sum();
+            (used + ROW_DETAILS).saturating_sub(columns)
+        };
+        let whole = build(true, &pair, &query);
+        if lacking(&whole) == 0 {
+            return whole;
+        }
+        let mut missing = lacking(&build(false, &pair, &query));
+        for name in [&mut query, &mut pair].into_iter().flatten() {
+            let before = text::width(name);
+            let room = before.saturating_sub(missing).max(LEAST_BADGE);
+            *name = text::ellipsize(name, room).into_owned();
+            missing = missing.saturating_sub(before - text::width(name));
+        }
+        build(false, &pair, &query)
     }
 }
 
 #[derive(Clone, Copy)]
-struct Panel {
+struct Panel<'a> {
     side: Side,
     details: Details,
+    query: &'a [char],
 }
 
 #[derive(Clone, Copy)]
 enum Details {
-    // The width of the widest date.
     Date(usize),
     Size,
     None,
+}
+
+impl Details {
+    // The panel's width alone decides: a name coming into view moves nothing.
+    fn fitting(columns: usize, shared: &Shared) -> Self {
+        // Every date pattern pads its numbers: all dates are as wide.
+        let date = text::width(&shared.dates.format(0));
+        let names = columns.saturating_sub(ICON + SIZE + 1);
+        if names >= NAMES_BESIDE_DATE + 2 + date {
+            Self::Date(date)
+        } else if names >= NAMES_BESIDE_SIZE {
+            Self::Size
+        } else {
+            Self::None
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

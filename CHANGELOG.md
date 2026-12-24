@@ -29,8 +29,13 @@
 - An ignore file starting with a byte order mark keeps its first pattern
 - `dircmp diff` of two different binary files says so instead of printing their bytes
 - The terminal is restored when dircmp crashes or is terminated
-- On a narrow terminal, every row of a panel drops the date, then the size, before a long name is cut with `…`
-- A delete or replace confirmation keeps its question and file count in sight, and `y` does nothing when the terminal is too small to show them
+- On a narrow terminal, every row of a panel drops the date, then the size, to leave room for names, and scrolling never brings them back or takes them away
+- `y` confirms a delete or a replacement only when the whole question and its file count are on screen; otherwise the dialog says the terminal is too small
+- Pasting a very large text into a text field no longer freezes dircmp
+- A text longer than its dialog follows the cursor
+- The status bar shortens the path of a file before its line counts and sizes, and a long name before the reason of a message
+- Ignoring a file with a very long name keeps both choices in sight on a small terminal
+- A long copy or delete still shows in the status bar while searching on a narrow terminal
 - Long names in dialogs and long descriptions in help wrap instead of being cut
 - Dates are not compared when `config.json` does not mention `compareDates`
 - A copy that fails leaves the destination as it was, and says why in one line

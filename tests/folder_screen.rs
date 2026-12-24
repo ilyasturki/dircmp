@@ -263,26 +263,80 @@ fn a_tree_of_thousands_of_files_is_searched_filtered_and_jumped_through() {
 
 #[test]
 fn a_narrow_panel_drops_the_date_then_the_size_for_every_row() {
-    // Each panel of 80 columns has 38 for a row.
-    for (long, size) in [(20, true), (31, false)] {
-        let sandbox = Sandbox::new();
-        let name = format!("{}.txt", "n".repeat(long));
-        for side in ["left", "right"] {
-            sandbox.write(&format!("{side}/{name}"), "seven b");
-            sandbox.write(&format!("{side}/a.txt"), "seven b");
+    let sandbox = Sandbox::new();
+    let long = format!("z{}.txt", "n".repeat(100));
+    for side in ["left", "right"] {
+        for number in 10..60 {
+            sandbox.write(&format!("{side}/{number}.txt"), "seven b");
         }
-        let screen = sandbox.open(80, 24);
-        screen.wait_until("whole names and no date", |shown| {
-            let contents = shown.contents();
-            // The panels alone: the bars below them hold sizes and colons too.
-            contents.split_once('┗').is_some_and(|(rows, _)| {
-                rows.contains(&name)
-                    && rows.contains("a.txt")
-                    && rows.contains("7 B") == size
-                    && !rows.contains(':')
-            })
-        });
+        sandbox.write(&format!("{side}/{long}"), "seven b");
     }
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("10.txt");
+    // Two borders, an icon, the names, a space, the size and the date.
+    let beside_size = 2 + 2 + 12 + 1 + 7;
+    let beside_date = 2 + 2 + 20 + 1 + 7 + 2 + "12/24/26, 10:12".len() as u16;
+    for (panel, size, date) in [
+        (beside_date, true, true),
+        (beside_date - 1, true, false),
+        (beside_size, true, false),
+        (beside_size - 1, false, false),
+    ] {
+        screen.resize(2 * panel, 24);
+        for (key, name) in [("gg", "10.txt"), ("G", "znnnn")] {
+            screen.press(key);
+            screen.wait_until("the same columns on every row", |shown| {
+                let rows: Vec<String> = shown
+                    .rows(0, 2 * panel)
+                    .filter(|line| line.starts_with('┃') && line.contains(['.', '…']))
+                    .collect();
+                rows.iter().any(|row| row.contains(name))
+                    && rows.iter().all(|row| {
+                        row.ends_with('┃')
+                            && row.chars().count() == usize::from(2 * panel)
+                            && row.matches("7 B").count() == if size { 2 } else { 0 }
+                            && row.matches(':').count() == if date { 2 } else { 0 }
+                    })
+            });
+        }
+    }
+}
+
+#[test]
+fn a_focused_file_keeps_its_counts_and_sizes_beside_a_filter() {
+    let sandbox = Sandbox::new();
+    let folder = "a-folder-with-a-rather-long-name";
+    sandbox.write("left/docs/api.md", "1\n2\n3\n");
+    sandbox.write("right/docs/api.md", "1\n5\n");
+    sandbox.write(&format!("left/{folder}/api.md"), "1\n2\n3\n");
+    sandbox.write(&format!("right/{folder}/api.md"), "1\n5\n");
+    let screen = sandbox.open(80, 24);
+    screen.wait_for("docs");
+    screen.press("/api\r");
+    screen.wait_for("api.md");
+    screen.press("G");
+    screen.wait_for("docs/api.md · +1 -2 · 6 B → 4 B");
+    screen.press("ggj");
+    screen.wait_for("/api.md · +1 -2 · 6 B → 4 B");
+}
+
+#[test]
+fn a_refused_undo_says_why_beside_a_long_name() {
+    let sandbox = Sandbox::new();
+    let name = format!("start{}end.txt", "u".repeat(88));
+    sandbox.write(&format!("left/{name}"), "left\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("1 diff");
+    screen.press(">");
+    screen.wait_for("0 diffs");
+
+    sandbox.write(&format!("right/{name}"), "changed since\n");
+    screen.press("u");
+    screen.wait_until("why, and both ends of the name", |shown| {
+        shown.rows(0, 100).any(|line| {
+            line.starts_with("Not undone. It changed since: start") && line.ends_with("uend.txt")
+        })
+    });
 }
 
 #[test]

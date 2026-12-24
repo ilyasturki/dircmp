@@ -47,19 +47,10 @@ impl Details {
         true
     }
 
-    pub fn line(&self, row: Row, comparison: &Comparison) -> Line<'static> {
+    /// Its path gives way to the rest when there are fewer than `columns`.
+    pub fn line(&self, row: Row, comparison: &Comparison, columns: usize) -> Line<'static> {
         let id = row.id;
         let mut parts: Vec<Vec<Span>> = Vec::new();
-        if row.depth > 0 {
-            let side = comparison
-                .entries(id)
-                .first()
-                .map_or(Side::Left, |(side, _)| side);
-            let path = comparison.relative_path(id, side);
-            parts.push(vec![
-                text::escape(&path.to_string_lossy()).into_owned().into(),
-            ]);
-        }
         let files = |count: u32| {
             format!(
                 "{count} different file{}",
@@ -118,6 +109,22 @@ impl Details {
         }
         if let Some(sizes) = sizes(id, comparison) {
             parts.push(vec![sizes.into()]);
+        }
+        if row.depth > 0 {
+            let side = comparison
+                .entries(id)
+                .first()
+                .map_or(Side::Left, |(side, _)| side);
+            let path = comparison.relative_path(id, side);
+            let taken: usize = parts
+                .iter()
+                .map(|part| part.iter().map(Span::width).sum::<usize>() + text::width(SEPARATOR))
+                .sum();
+            let room = columns.saturating_sub(taken);
+            let path = text::keep_end(&text::escape(&path.to_string_lossy()), room);
+            if text::width(&path) > 1 {
+                parts.insert(0, vec![path.into()]);
+            }
         }
         let mut spans = Vec::new();
         for part in parts {

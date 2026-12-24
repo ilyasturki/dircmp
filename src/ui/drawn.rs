@@ -66,6 +66,12 @@ impl App {
         self.folder.path().join(name(side)).join(&self.long)
     }
 
+    fn write(&self, path: &str) {
+        let path = self.folder.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x\n").unwrap();
+    }
+
     // The first entry of the folders that the left side can delete.
     fn entry(&self) -> (&Comparison, NodeId) {
         let comparison = self.shared.comparison.as_ref().unwrap();
@@ -116,7 +122,11 @@ impl App {
     }
 
     fn shown(&self, view: &mut dyn View) -> String {
-        let area = Rect::new(0, 0, 100, 24);
+        self.shown_at(view, 100, 24)
+    }
+
+    fn shown_at(&self, view: &mut dyn View, width: u16, height: u16) -> String {
+        let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
         view.draw(&mut Canvas {
             area,
@@ -271,4 +281,97 @@ fn a_long_delete_says_that_it_runs() {
     assert!(shown.contains("Deleting folder/…"), "{shown}");
     app.settle(&mut screen);
     assert!(!app.shown(&mut screen).contains("Deleting"));
+}
+
+#[test]
+fn a_deletion_is_only_confirmed_with_its_whole_question_on_screen() {
+    let mut app = App::new();
+    let mut asked = Vec::new();
+    for name in ["short".to_owned(), "n".repeat(114)] {
+        let [file, folder, merged, replaced] =
+            ["1", "2", "3", "4"].map(|first| format!("{first}{name}"));
+        app.write(&format!("left/{file}"));
+        for number in 0..250 {
+            app.write(&format!("left/{folder}/{number}"));
+            app.write(&format!("right/{replaced}/{number}"));
+        }
+        app.write(&format!("left/{replaced}"));
+        app.write(&format!("left/{merged}/kept"));
+        app.write(&format!("right/{merged}/lost"));
+        app.write(&format!("right/{merged}/lost too"));
+        let question = |name: &str, side| format!("Delete {name} from {side} panel?");
+        let note = "250 files will go with it";
+        asked.extend([
+            (file.clone(), Asking::Delete, question(&file, "left")),
+            (
+                folder.clone(),
+                Asking::Delete,
+                question(&folder, "left") + note,
+            ),
+            (
+                merged.clone(),
+                Asking::Merge,
+                question(&format!("2 files only in {merged}"), "right"),
+            ),
+            (
+                replaced.clone(),
+                Asking::Replace,
+                question(&replaced, "right") + note,
+            ),
+        ]);
+    }
+    app.shared.rescan();
+    app.settle(&mut FolderScreen::default());
+
+    let bare = |text: &str| text.replace([' ', '┃', '↑', '↓'], "");
+    for (name, asking, question) in asked {
+        let comparison = app.shared.comparison.as_ref().unwrap();
+        let children = comparison.children(Comparison::ROOT).iter();
+        let id = *children
+            .clone()
+            .find(|&&id| comparison.name(id, Side::Left) == name.as_str())
+            .unwrap();
+        let (operation, side) = match asking {
+            Asking::Delete => (Operation::delete(comparison, id, Side::Left), Side::Left),
+            _ => (Operation::copy(comparison, id, Side::Right), Side::Right),
+        };
+        let mut dialog = ConfirmDelete::new(operation.unwrap(), asking, side, None);
+        for (width, height) in (20..=120).flat_map(|width| (1..=14).map(move |h| (width, h))) {
+            let shown = app.shown_at(&mut dialog, width, height);
+            let mut actions = Vec::new();
+            dialog.key(
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+                &mut App::context(&mut app.shared, &mut actions),
+            );
+            let whole = bare(&shown).contains(&bare(&question));
+            let confirmed = !actions.is_empty();
+            assert!(
+                whole || !confirmed,
+                "{question} at {width}x{height}: {shown}"
+            );
+            assert!(confirmed || (width, height) != (120, 14), "{shown}");
+        }
+    }
+    app.settle(&mut FolderScreen::default());
+}
+
+#[test]
+fn a_long_copy_says_that_it_runs_beside_the_search_at_any_width() {
+    let mut app = App::new();
+    let long = "a-folder-with-a-long-name".repeat(4);
+    app.write(&format!("left/{long}/file"));
+    let mut screen = FolderScreen::default();
+    app.shared.rescan();
+    app.settle(&mut screen);
+    app.command(&mut screen, Command::CopyTo(Side::Right));
+    app.command(&mut screen, Command::OpenSearch);
+    app.keys(&mut screen, typed("file"));
+    app.shared.announce(Instant::now() + Duration::from_secs(1));
+
+    for width in 24..=200 {
+        let shown = app.shown_at(&mut screen, width, 24);
+        assert!(shown.contains("Copying"), "{width}: {shown}");
+        assert!(shown.contains("/file "), "{width}: {shown}");
+    }
+    app.settle(&mut screen);
 }
