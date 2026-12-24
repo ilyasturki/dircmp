@@ -109,9 +109,9 @@ fn braces_in_a_pattern_stand_for_themselves() {
 }
 
 #[test]
-fn a_byte_order_mark_does_not_lose_the_first_pattern() {
+fn byte_order_marks_do_not_lose_the_patterns_they_precede() {
     let sandbox = plant(&["a", "b", "c", "d"]);
-    sandbox.write("data/dircmp/ignore", b"\xef\xbb\xbfa\r\nb\r\n");
+    sandbox.write("data/dircmp/ignore", b"\xef\xbb\xbfa\r\n\xef\xbb\xbfb\r\n");
     assert_eq!(listed(&sandbox, &[]), ["c", "d"]);
     let roots = [sandbox.path("left"), sandbox.path("right")];
     let pair = PairFile::new(

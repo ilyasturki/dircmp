@@ -92,7 +92,6 @@ fn lines(patterns: &[String]) -> String {
 }
 
 fn parse(raw: &[u8]) -> Vec<String> {
-    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     String::from_utf8_lossy(raw)
         .split('\n')
         .map(trim)
@@ -102,7 +101,8 @@ fn parse(raw: &[u8]) -> Vec<String> {
 }
 
 fn trim(line: &str) -> &str {
-    let line = line.trim_start();
+    // Files joined together each bring their byte order mark.
+    let line = line.trim_start_matches(|char: char| char.is_whitespace() || char == '\u{feff}');
     let trimmed = line.trim_end();
     let backslashes = trimmed.len() - trimmed.trim_end_matches('\\').len();
     if backslashes % 2 == 1 && line[trimmed.len()..].starts_with(' ') {

@@ -41,6 +41,10 @@ fn translate(pattern: &str) -> Vec<String> {
         Some(body) => (body, "/"),
         None => (body, ""),
     };
+    // After a second `/`, git looks for a path that ends with one: there is none.
+    if !folder_only.is_empty() && body.ends_with('/') {
+        return Vec::new();
+    }
     let (body, anchor) = match body.strip_prefix('/') {
         Some(body) => (body, "/"),
         None => (body, ""),
@@ -305,6 +309,12 @@ mod tests {
         ];
         for (pattern, path, hidden) in cases {
             assert_eq!(hides(pattern, path), hidden, "{pattern} on {path}");
+        }
+        for pattern in [
+            "**//", "/**//", "***//", "**\\//", "**/*//", "folder//", "//",
+        ] {
+            let hides = Matcher::new([pattern]).is_ignored(Path::new("folder"), true);
+            assert!(!hides, "{pattern} on a folder");
         }
     }
 }

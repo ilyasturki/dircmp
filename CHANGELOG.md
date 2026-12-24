@@ -22,11 +22,12 @@
 - `--follow-symlinks` stops with an error naming the folder when links between folders repeat more than a million entries, instead of growing without end
 - Folders renamed or deleted while they are compared are left out instead of counting as modified with « No such file or directory »
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first
-- `--no-follow-symlinks`, `-V` and `diff -help` are accepted again, as in 1.5.2
+- `--no-follow-symlinks`, `-V` and `diff -help` are accepted again anywhere, as in 1.5.2
 - On a disk that ignores case, copying never skips or overwrites a name that differs only by case: it says so and leaves the destination as it was
 - Interrupting a remote comparison no longer prints a false result
 - Braces in an ignore pattern stand for themselves, and classes like `[a-c-e]` or `[\]]` read as git reads them
-- An ignore file starting with a byte order mark keeps its first pattern
+- A byte order mark in an ignore file, at its start or where two files were joined, no longer loses the pattern after it
+- An ignore pattern ending in two slashes, like `**//`, hides nothing, as in git
 - `dircmp diff` of two different binary files says so instead of printing their bytes
 - The terminal is restored when dircmp crashes or is terminated
 - On a narrow terminal, every row of a panel drops the date, then the size, to leave room for names, and scrolling never brings them back or takes them away
