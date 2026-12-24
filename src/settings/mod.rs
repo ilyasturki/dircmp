@@ -58,7 +58,15 @@ fn read_json(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> 
     }
 }
 
+fn is_unreadable(path: &Path) -> bool {
+    path.exists() && read_json(path).is_none()
+}
+
+// A file that could not be read is copied beside before it is replaced.
 fn write_json(path: &Path, object: serde_json::Map<String, serde_json::Value>) -> io::Result<()> {
+    if is_unreadable(path) {
+        std::fs::copy(path, path.with_extension("json.bak"))?;
+    }
     let mut json = serde_json::to_string_pretty(&serde_json::Value::Object(object))?;
     json.push('\n');
     write(path, json.as_bytes())

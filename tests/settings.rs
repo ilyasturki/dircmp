@@ -109,3 +109,26 @@ fn a_linked_settings_file_is_written_through_its_link() {
             .contains("\"showHints\": true")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_settings_file_is_kept_aside_before_the_first_saved_preference() {
+    let sandbox = Sandbox::new();
+    let real = sandbox.write("dotfiles/config.json", "{ \"theme\": \"nord\", oops");
+    let link = sandbox.path("config/dircmp/config.json");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let paths = paths(&sandbox);
+
+    let mut config = Config::load(&paths);
+    config.show_hints = false;
+    config.save(&paths).unwrap();
+    config.show_hints = true;
+    config.save(&paths).unwrap();
+
+    let kept = std::fs::read_to_string(link.with_extension("json.bak")).unwrap();
+    assert_eq!(kept, "{ \"theme\": \"nord\", oops");
+    assert_eq!(std::fs::read_link(&link).unwrap(), real);
+    let saved = std::fs::read_to_string(&real).unwrap();
+    assert!(saved.contains("\"showHints\": true"), "{saved}");
+}

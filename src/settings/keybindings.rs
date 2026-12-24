@@ -3,7 +3,7 @@ use std::io;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Map, Value};
 
-use super::{Paths, read_json, write_json};
+use super::{Paths, is_unreadable, read_json, write_json};
 
 const FILE: &str = "keybindings.json";
 
@@ -64,15 +64,11 @@ impl Overrides {
 
     pub fn unreadable(paths: &Paths) -> Option<String> {
         let path = paths.config.join(FILE);
-        (path.exists() && read_json(&path).is_none())
+        is_unreadable(&path)
             .then(|| format!("Default keys are used. Cannot read: {}", path.display()))
     }
 
     pub fn save(&self, paths: &Paths) -> io::Result<()> {
-        if Self::unreadable(paths).is_some() {
-            let path = paths.config.join(FILE);
-            std::fs::copy(&path, path.with_extension("json.bak"))?;
-        }
         let file: Map<String, Value> = self
             .0
             .iter()
