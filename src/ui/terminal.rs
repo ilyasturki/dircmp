@@ -28,11 +28,18 @@ impl Terminal {
         self.0.draw(render).map(|_| ())
     }
 
+    /// Makes the next draw write every cell.
+    pub fn clear(&mut self) -> io::Result<()> {
+        // `Terminal::clear` asks the terminal where its cursor is, and fails when unanswered.
+        let area = self.0.size()?.into();
+        self.0.resize(area)
+    }
+
     pub fn suspend<T>(&mut self, run: impl FnOnce() -> T) -> io::Result<T> {
         leave();
         let result = run();
         enter()?;
-        self.0.clear()?;
+        self.clear()?;
         Ok(result)
     }
 }

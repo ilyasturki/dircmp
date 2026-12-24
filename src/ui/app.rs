@@ -11,6 +11,8 @@ use crate::settings::ShortcutReader;
 const JOB_POLL: Duration = Duration::from_millis(8);
 const FRAME: Duration = Duration::from_millis(16);
 const IDLE: Duration = Duration::from_secs(3600);
+// Not zero: crossterm's tty reader looks at nothing at all with a zero timeout.
+const DRAIN: Duration = Duration::from_millis(1);
 #[cfg(unix)]
 const HANGUP_POLL: Duration = Duration::from_millis(200);
 
@@ -20,6 +22,7 @@ struct App {
     shortcuts: ShortcutReader,
     actions: Vec<Action>,
     quit: bool,
+    resized: bool,
     signals: Signals,
 }
 
@@ -37,6 +40,7 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         shortcuts: ShortcutReader::default(),
         actions: Vec::new(),
         quit: false,
+        resized: false,
         signals,
     };
     let ended = app.drive(&mut terminal);
@@ -71,7 +75,7 @@ impl App {
                 loop {
                     self.event(&event::read()?);
                     self.settle(terminal)?;
-                    if self.quit || Instant::now() >= frame_end || !event::poll(Duration::ZERO)? {
+                    if self.quit || Instant::now() >= frame_end || !event::poll(DRAIN)? {
                         break;
                     }
                 }
@@ -127,6 +131,8 @@ impl App {
     }
 
     fn event(&mut self, event: &Event) {
+        // A size that went and came back still left the terminal's screen clipped.
+        self.resized |= matches!(event, Event::Resize(..));
         if let Event::Key(key) = event
             && key.kind != KeyEventKind::Release
         {
@@ -251,6 +257,9 @@ impl App {
             .rposition(|view| view.covers_screen())
             .unwrap_or(0);
         let last = self.views.len() - 1;
+        if std::mem::take(&mut self.resized) {
+            terminal.clear()?;
+        }
         terminal.draw(|frame| {
             for (index, view) in self.views.iter_mut().enumerate().skip(first) {
                 view.draw(&mut Canvas {

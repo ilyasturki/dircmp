@@ -185,6 +185,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -288,6 +289,7 @@ dependencies = [
 name = "dircmp"
 version = "1.5.2"
 dependencies = [
+ "crossterm",
  "icu_collator",
  "icu_locale_core",
  "ignore",
