@@ -11,6 +11,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Output {
     parser: vt100::Parser,
     ended: bool,
+    received: usize,
 }
 
 type Shared<T> = Arc<(Mutex<T>, Condvar)>;
@@ -34,6 +35,7 @@ impl Screen {
             Mutex::new(Output {
                 parser: vt100::Parser::new(cells(rows), cells(columns), 0),
                 ended: false,
+                received: 0,
             }),
             Condvar::new(),
         ));
@@ -54,7 +56,10 @@ impl Screen {
                     if bytes.windows(4).any(|part| part == b"\x1b[6n") {
                         let _ = input.lock().unwrap().write_all(b"\x1b[1;1R");
                     }
-                    output.0.lock().unwrap().parser.process(bytes);
+                    let mut shown = output.0.lock().unwrap();
+                    shown.parser.process(bytes);
+                    shown.received += length;
+                    drop(shown);
                     output.1.notify_all();
                 }
                 drop((reader, input));
@@ -129,6 +134,14 @@ impl Screen {
             .unwrap()
             .resize(size(columns, rows))
             .unwrap();
+    }
+
+    /// Resizes, then waits for the app to write something.
+    #[cfg(unix)]
+    pub fn redraw_at(&self, columns: u16, rows: u16) {
+        let before = self.output.0.lock().unwrap().received;
+        self.resize(columns, rows);
+        self.wait("a redraw", |output| output.received > before);
     }
 
     pub fn wait_for(&self, text: &str) {

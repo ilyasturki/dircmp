@@ -1,6 +1,7 @@
 mod command_line;
 mod comparing;
 mod file_screen;
+mod folder_bugs;
 mod folder_screen;
 mod ignoring;
 mod operations;

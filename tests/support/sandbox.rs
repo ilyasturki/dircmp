@@ -93,8 +93,18 @@ impl Sandbox {
         }
     }
 
-    pub fn set(&mut self, name: &str, value: &str) {
+    pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        self.env.retain(|(set, _)| set != name);
         self.env.push((name.into(), value.into()));
+    }
+
+    #[cfg(unix)]
+    pub fn script(&self, relative: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = self.write(relative, format!("#!/bin/sh\n{body}\n"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {
