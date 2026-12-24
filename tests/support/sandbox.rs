@@ -108,12 +108,6 @@ impl Sandbox {
         path
     }
 
-    #[cfg(unix)]
-    pub fn set(&mut self, name: &str, value: &str) {
-        self.env.retain(|(known, _)| known != name);
-        self.env.push((name.to_owned(), value.to_owned()));
-    }
-
     // rclone inherits the limit, and Go reserves more than it.
     #[cfg(unix)]
     pub fn lift_memory_limit(&mut self) {

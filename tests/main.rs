@@ -1,6 +1,6 @@
 mod command_line;
-mod file_screen;
 mod comparing;
+mod file_screen;
 mod folder_screen;
 mod ignoring;
 mod operations;
