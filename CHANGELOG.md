@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- `dircmp diff` of two different binary files says so instead of printing their bytes
 - The terminal is restored when dircmp crashes or is terminated
 - On a narrow terminal, panels drop the date, then the size, and cut long names with `…`
 - Dates are not compared when `config.json` does not mention `compareDates`
@@ -18,6 +19,10 @@
 - Copies keep the modification time, and saving a hunk keeps the file's permissions
 - A symlink in the way of a copy is replaced itself, never written through
 - Quitting during a copy finishes it first
+
+### Performance
+
+- `dircmp diff` and the change counts finish quickly on large rewritten files
 
 ## [1.5.2] - 2026-06-02
 

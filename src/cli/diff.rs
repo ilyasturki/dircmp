@@ -69,6 +69,11 @@ pub(super) fn folders(
 
 pub(super) fn files(out: &mut impl Write, files: &Sides<PathBuf>) -> Result<ExitCode, Failure> {
     let contents = Sides::try_from_fn(|side| diff::read(&files[side]))?;
+    let [left, right] = contents.as_ref().into_array();
+    if left != right && (diff::is_binary(left) || diff::is_binary(right)) {
+        writeln!(out, "Binary files differ")?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let lines = contents.as_ref().map(|content| diff::split_lines(content));
     let blocks = diff::diff_lines(&lines[Side::Left], &lines[Side::Right], &Task::default())?;
     let removed = theme::ansi(theme::DIFF_REMOVED_LINE);
