@@ -1,97 +1,240 @@
 name: Release
 
+# A tag publishes. A manual run, or a pull request touching packaging, rehearses
+# everything up to publishing.
 on:
     push:
         tags:
             - 'v*'
+    workflow_dispatch:
+    pull_request:
+        paths:
+            - '.github/workflows/release.yml'
+            - 'Cargo.toml'
+            - 'Cargo.lock'
+            - 'package.json'
+            - 'bin/**'
+            - 'scripts/**'
 
-# Required permissions for npm provenance
 permissions:
-    contents: write # Create GitHub releases
-    id-token: write # Publish with provenance
+    contents: read
 
 jobs:
-    build:
+    version:
+        runs-on: ubuntu-26.04
+        outputs:
+            version: ${{ steps.check.outputs.version }}
+        steps:
+            - uses: actions/checkout@v6
+
+            - name: Tag, crate and package agree
+              id: check
+              run: |
+                  tag=
+                  if [[ $GITHUB_REF == refs/tags/* ]]; then tag=$GITHUB_REF_NAME; fi
+                  version=$(scripts/check-version.sh ${tag:+"$tag"})
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    test:
         runs-on: ubuntu-26.04
         steps:
-            - name: Checkout code
-              uses: actions/checkout@v6
+            - uses: actions/checkout@v6
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@nextest
+            - run: cargo nextest run --locked
 
-            - name: Setup Bun
-              uses: oven-sh/setup-bun@v2
+    build:
+        needs: version
+        strategy:
+            matrix:
+                include:
+                    - name: dircmp-linux-x64
+                      runner: ubuntu-26.04
+                      target: x86_64-unknown-linux-musl
+                    - name: dircmp-linux-arm64
+                      runner: ubuntu-26.04-arm
+                      target: aarch64-unknown-linux-musl
+                    - name: dircmp-darwin-x64
+                      runner: macos-26-intel
+                      target: x86_64-apple-darwin
+                    - name: dircmp-darwin-arm64
+                      runner: macos-latest
+                      target: aarch64-apple-darwin
+                    - name: dircmp-windows-x64.exe
+                      runner: windows-latest
+                      target: x86_64-pc-windows-msvc
+                      # No Visual C++ redistributable to install.
+                      rustflags: -C target-feature=+crt-static
+        runs-on: ${{ matrix.runner }}
+        env:
+            RUSTFLAGS: ${{ matrix.rustflags }}
+            CC_x86_64_unknown_linux_musl: musl-gcc
+            CC_aarch64_unknown_linux_musl: musl-gcc
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@v6
+            - uses: dtolnay/rust-toolchain@stable
               with:
-                  bun-version: latest
+                  targets: ${{ matrix.target }}
+            - uses: Swatinem/rust-cache@v2
 
-            - name: Install dependencies
-              run: bun install --frozen-lockfile
+            - name: Install musl
+              if: runner.os == 'Linux'
+              run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-            - name: Run tests
-              run: bun run test
-
-            - name: Build standalone binaries
+            - name: Build
               run: |
-                  bun scripts/build-binary.ts --target=bun-linux-x64 --outfile dircmp-linux-x64
-                  bun scripts/build-binary.ts --target=bun-linux-arm64 --outfile dircmp-linux-arm64
-                  bun scripts/build-binary.ts --target=bun-darwin-x64 --outfile dircmp-darwin-x64
-                  bun scripts/build-binary.ts --target=bun-darwin-arm64 --outfile dircmp-darwin-arm64
-                  bun scripts/build-binary.ts --target=bun-windows-x64 --outfile dircmp-windows-x64.exe
+                  cargo build --release --locked --target ${{ matrix.target }}
+                  binary=target/${{ matrix.target }}/release/dircmp
+                  if [[ $RUNNER_OS == Windows ]]; then binary=$binary.exe; fi
+                  cp "$binary" ${{ matrix.name }}
 
-            - name: Smoke test (linux-x64)
-              run: scripts/smoke.sh ./dircmp-linux-x64 "${GITHUB_REF_NAME#v}"
+            - name: Check that the binary is static
+              if: runner.os == 'Linux'
+              run: file ${{ matrix.name }} | grep -E 'static(ally|-pie) linked'
 
-            - name: Upload binaries
-              uses: actions/upload-artifact@v7
+            - name: Smoke test
+              run: scripts/smoke.sh ./${{ matrix.name }} "${{ needs.version.outputs.version }}"
+
+            - uses: actions/upload-artifact@v7
               with:
-                  name: binaries
-                  path: |
-                      dircmp-linux-x64
-                      dircmp-linux-arm64
-                      dircmp-darwin-x64
-                      dircmp-darwin-arm64
-                      dircmp-windows-x64.exe
+                  name: ${{ matrix.name }}
+                  path: ${{ matrix.name }}
 
-    npm:
+    npm-package:
         needs: build
         runs-on: ubuntu-26.04
         steps:
-            - name: Checkout code
-              uses: actions/checkout@v6
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: '22'
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: bin
 
-            - name: Setup Node.js
-              uses: actions/setup-node@v6
+            - name: Pack
+              run: |
+                  # Artifacts lose the executable bit.
+                  chmod +x bin/dircmp-*
+                  npm pack
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: npm-package
+                  path: '*.tgz'
+
+    npm-install:
+        needs: [version, npm-package]
+        strategy:
+            fail-fast: false
+            matrix:
+                runner:
+                    - ubuntu-26.04
+                    - ubuntu-26.04-arm
+                    - macos-26-intel
+                    - macos-latest
+                    - windows-latest
+        runs-on: ${{ matrix.runner }}
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v6
+              with:
+                  node-version: '22'
+            - uses: actions/download-artifact@v8
+              with:
+                  name: npm-package
+                  path: package
+
+            - name: Install from the tarball and run
+              run: |
+                  version="${{ needs.version.outputs.version }}"
+                  npm install --global --prefix prefix ./package/*.tgz
+                  if [[ $RUNNER_OS == Windows ]]; then
+                      ./prefix/dircmp.cmd --version
+                      scripts/smoke.sh prefix/dircmp "$version"
+                  else
+                      scripts/smoke.sh prefix/bin/dircmp "$version"
+                  fi
+
+            - name: Run with npx
+              run: |
+                  tarball=$(echo "$PWD"/package/*.tgz)
+                  cd "$RUNNER_TEMP"
+                  test "$(npx --yes --package "$tarball" dircmp --version)" = "${{ needs.version.outputs.version }}"
+
+    homebrew-formula:
+        needs: [version, build]
+        runs-on: ubuntu-26.04
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: binaries
+            - run: scripts/test-homebrew.sh "${{ needs.version.outputs.version }}" binaries
+
+    aur-packages:
+        needs: [version, build]
+        runs-on: ubuntu-26.04
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: binaries
+            - run: scripts/test-aur.sh "${{ needs.version.outputs.version }}" binaries
+
+    # npm trusts this file by name to publish without a token.
+    npm:
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        needs: [test, npm-install, homebrew-formula, aur-packages]
+        runs-on: ubuntu-26.04
+        permissions:
+            contents: read
+            id-token: write
+        steps:
+            - uses: actions/checkout@v6
+            - uses: actions/setup-node@v6
               with:
                   node-version: '22'
                   registry-url: 'https://registry.npmjs.org'
-
-            - name: Setup Bun
-              uses: oven-sh/setup-bun@v2
+            - uses: actions/download-artifact@v8
               with:
-                  bun-version: latest
-
-            - name: Install dependencies
-              run: bun install --frozen-lockfile
-
-            - name: Smoke test the package
-              run: |
-                  bun run build:npm
-                  npm pack --pack-destination "$RUNNER_TEMP"
-                  npm install --global --prefix "$RUNNER_TEMP/npm" "$RUNNER_TEMP"/*.tgz
-                  scripts/smoke.sh "$RUNNER_TEMP/npm/bin/dircmp" "${GITHUB_REF_NAME#v}"
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: bin
 
             - name: Publish to npm
-              run: npx npm@latest publish --provenance --access public
+              run: |
+                  chmod +x bin/dircmp-*
+                  for binary in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64.exe; do
+                      test -x "bin/dircmp-$binary"
+                  done
+                  npx npm@latest publish --provenance --access public
 
     github-release:
-        needs: build
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        needs: [test, npm-install, homebrew-formula, aur-packages]
         runs-on: ubuntu-26.04
+        permissions:
+            contents: write
         steps:
-            - name: Checkout code
-              uses: actions/checkout@v6
-
-            - name: Download binaries
-              uses: actions/download-artifact@v8
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v8
               with:
-                  name: binaries
+                  pattern: dircmp-*
+                  merge-multiple: true
 
             - name: Extract changelog
               id: changelog
@@ -116,71 +259,27 @@ jobs:
                       dircmp-windows-x64.exe
 
     homebrew:
-        needs: build
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        needs: github-release
         runs-on: ubuntu-26.04
         steps:
-            - name: Download binaries
-              uses: actions/download-artifact@v8
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v8
               with:
-                  name: binaries
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: binaries
 
             - name: Update Homebrew tap
               env:
                   HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
               run: |
                   version="${GITHUB_REF_NAME#v}"
+                  git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/ilyasturki/homebrew-dircmp.git" "$RUNNER_TEMP/tap"
+                  mkdir -p "$RUNNER_TEMP/tap/Formula"
+                  scripts/homebrew-formula.sh "$version" binaries > "$RUNNER_TEMP/tap/Formula/dircmp.rb"
 
-                  darwin_arm64_sha=$(sha256sum dircmp-darwin-arm64 | cut -d ' ' -f 1)
-                  darwin_x64_sha=$(sha256sum dircmp-darwin-x64 | cut -d ' ' -f 1)
-                  linux_arm64_sha=$(sha256sum dircmp-linux-arm64 | cut -d ' ' -f 1)
-                  linux_x64_sha=$(sha256sum dircmp-linux-x64 | cut -d ' ' -f 1)
-
-                  git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/ilyasturki/homebrew-dircmp.git" tap
-                  mkdir -p tap/Formula
-
-                  cat > tap/Formula/dircmp.rb << RUBY
-                  class Dircmp < Formula
-                    desc "Terminal TUI for comparing two directories side by side"
-                    homepage "https://github.com/ilyasturki/dircmp"
-                    version "${version}"
-                    license "MIT"
-
-                    on_macos do
-                      on_arm do
-                        url "https://github.com/ilyasturki/dircmp/releases/download/v#{version}/dircmp-darwin-arm64"
-                        sha256 "${darwin_arm64_sha}"
-                      end
-                      on_intel do
-                        url "https://github.com/ilyasturki/dircmp/releases/download/v#{version}/dircmp-darwin-x64"
-                        sha256 "${darwin_x64_sha}"
-                      end
-                    end
-
-                    on_linux do
-                      on_arm do
-                        url "https://github.com/ilyasturki/dircmp/releases/download/v#{version}/dircmp-linux-arm64"
-                        sha256 "${linux_arm64_sha}"
-                      end
-                      on_intel do
-                        url "https://github.com/ilyasturki/dircmp/releases/download/v#{version}/dircmp-linux-x64"
-                        sha256 "${linux_x64_sha}"
-                      end
-                    end
-
-                    def install
-                      binary = Dir.glob("*").first
-                      chmod 0755, binary
-                      bin.install binary => "dircmp"
-                      generate_completions_from_executable(bin/"dircmp", "completions")
-                    end
-
-                    test do
-                      assert_match version.to_s, shell_output("#{bin}/dircmp --version")
-                    end
-                  end
-                  RUBY
-
-                  cd tap
+                  cd "$RUNNER_TEMP/tap"
                   git config user.name "github-actions[bot]"
                   git config user.email "github-actions[bot]@users.noreply.github.com"
                   git add Formula/dircmp.rb
@@ -188,58 +287,17 @@ jobs:
                   git push -u origin HEAD
 
     aur:
-        needs: npm
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        needs: github-release
         runs-on: ubuntu-26.04
         steps:
+            - uses: actions/checkout@v6
+
             - name: Generate PKGBUILD
               run: |
                   version="${GITHUB_REF_NAME#v}"
-                  npm_sha=$(curl -sL "https://registry.npmjs.org/@ilyasturki/dircmp/-/dircmp-${version}.tgz" | sha256sum | cut -d ' ' -f 1)
-
-                  cat > PKGBUILD << 'HEREDOC'
-                  # Maintainer: Ilyas Turki <ilyasturki at gmail dot com>
-                  pkgname=dircmp
-                  pkgver=${VERSION}
-                  pkgrel=1
-                  pkgdesc="Terminal TUI for comparing two directories side by side"
-                  arch=('x86_64' 'aarch64')
-                  url="https://github.com/ilyasturki/dircmp"
-                  license=('MIT')
-                  depends=('nodejs' 'dbus')
-                  makedepends=('npm')
-                  optdepends=('rclone: remote directory support')
-                  conflicts=('dircmp-bin')
-                  source=("https://registry.npmjs.org/@ilyasturki/${pkgname}/-/${pkgname}-${pkgver}.tgz")
-                  noextract=("${pkgname}-${pkgver}.tgz")
-                  sha256sums=('${NPM_SHA}')
-
-                  package() {
-                      npm install -g \
-                          --cache "${srcdir}/npm-cache" \
-                          --prefix "${pkgdir}/usr" \
-                          --omit=dev \
-                          "${srcdir}/${pkgname}-${pkgver}.tgz"
-
-                      # Remove references to pkgdir
-                      find "${pkgdir}" -name package.json -exec sed -i "s|${pkgdir}||g" {} +
-
-                      # Fix permissions
-                      find "${pkgdir}/usr" -type d -exec chmod 755 {} +
-
-                      # License
-                      local _moddir="${pkgdir}/usr/lib/node_modules/@ilyasturki/${pkgname}"
-                      install -Dm644 "${_moddir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-
-                      # Shell completions
-                      local _bindir="${_moddir}/bin"
-                      node "${_bindir}/dircmp.js" completions bash | install -Dm644 /dev/stdin "${pkgdir}/usr/share/bash-completion/completions/dircmp"
-                      node "${_bindir}/dircmp.js" completions zsh | install -Dm644 /dev/stdin "${pkgdir}/usr/share/zsh/site-functions/_dircmp"
-                      node "${_bindir}/dircmp.js" completions fish | install -Dm644 /dev/stdin "${pkgdir}/usr/share/fish/vendor_completions.d/dircmp.fish"
-                  }
-                  HEREDOC
-
-                  sed -i "s/\${VERSION}/${version}/g" PKGBUILD
-                  sed -i "s/\${NPM_SHA}/${npm_sha}/g" PKGBUILD
+                  curl -fsSL -o "$RUNNER_TEMP/source.tar.gz" "https://github.com/ilyasturki/dircmp/archive/v${version}.tar.gz"
+                  scripts/pkgbuild.sh dircmp "$version" "$RUNNER_TEMP/source.tar.gz" > PKGBUILD
 
             - name: Publish to AUR
               uses: KSXGitHub/github-actions-deploy-aur@v4.1.2
@@ -253,56 +311,19 @@ jobs:
                   force_push: true
 
     aur-bin:
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         needs: github-release
         runs-on: ubuntu-26.04
         steps:
-            - name: Download binaries
-              uses: actions/download-artifact@v8
+            - uses: actions/checkout@v6
+            - uses: actions/download-artifact@v8
               with:
-                  name: binaries
+                  pattern: dircmp-*
+                  merge-multiple: true
+                  path: binaries
 
             - name: Generate PKGBUILD
-              run: |
-                  version="${GITHUB_REF_NAME#v}"
-                  x64_sha=$(sha256sum dircmp-linux-x64 | cut -d ' ' -f 1)
-                  arm64_sha=$(sha256sum dircmp-linux-arm64 | cut -d ' ' -f 1)
-
-                  cat > PKGBUILD << 'HEREDOC'
-                  # Maintainer: Ilyas Turki <ilyasturki at gmail dot com>
-                  pkgname=dircmp-bin
-                  pkgver=${VERSION}
-                  pkgrel=1
-                  pkgdesc="Terminal TUI for comparing two directories side by side"
-                  arch=('x86_64' 'aarch64')
-                  url="https://github.com/ilyasturki/dircmp"
-                  license=('MIT')
-                  depends=('glibc')
-                  provides=('dircmp')
-                  conflicts=('dircmp')
-                  optdepends=('rclone: remote directory support')
-                  options=('!strip')
-
-                  source=("LICENSE-${pkgver}::${url}/raw/v${pkgver}/LICENSE")
-                  source_x86_64=("${pkgname}-${pkgver}-x86_64::${url}/releases/download/v${pkgver}/dircmp-linux-x64")
-                  source_aarch64=("${pkgname}-${pkgver}-aarch64::${url}/releases/download/v${pkgver}/dircmp-linux-arm64")
-                  sha256sums=('SKIP')
-                  sha256sums_x86_64=('${X64_SHA}')
-                  sha256sums_aarch64=('${ARM64_SHA}')
-
-                  package() {
-                      install -Dm755 "${pkgname}-${pkgver}-${CARCH}" "${pkgdir}/usr/bin/dircmp"
-                      install -Dm644 "LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-
-                      # Shell completions
-                      "${pkgdir}/usr/bin/dircmp" completions bash | install -Dm644 /dev/stdin "${pkgdir}/usr/share/bash-completion/completions/dircmp"
-                      "${pkgdir}/usr/bin/dircmp" completions zsh | install -Dm644 /dev/stdin "${pkgdir}/usr/share/zsh/site-functions/_dircmp"
-                      "${pkgdir}/usr/bin/dircmp" completions fish | install -Dm644 /dev/stdin "${pkgdir}/usr/share/fish/vendor_completions.d/dircmp.fish"
-                  }
-                  HEREDOC
-
-                  sed -i "s/\${VERSION}/${version}/g" PKGBUILD
-                  sed -i "s/\${X64_SHA}/${x64_sha}/g" PKGBUILD
-                  sed -i "s/\${ARM64_SHA}/${arm64_sha}/g" PKGBUILD
+              run: scripts/pkgbuild.sh dircmp-bin "${GITHUB_REF_NAME#v}" binaries > PKGBUILD
 
             - name: Publish to AUR
               uses: KSXGitHub/github-actions-deploy-aur@v4.1.2

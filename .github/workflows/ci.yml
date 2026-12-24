@@ -18,25 +18,8 @@ jobs:
             - run: cargo nextest run --locked
             - run: cargo build --release --locked
             - name: Smoke test
-              run: |
-                  ./target/release/dircmp --help
-                  ./target/release/dircmp --version
+              run: scripts/smoke.sh target/release/dircmp "$(scripts/check-version.sh)"
 
-                  mkdir -p /tmp/dircmp-a /tmp/dircmp-b
-                  echo "hello" > /tmp/dircmp-a/file.txt
-                  echo "hello" > /tmp/dircmp-b/file.txt
-
-                  ./target/release/dircmp check /tmp/dircmp-a /tmp/dircmp-b
-
-                  echo "world" > /tmp/dircmp-b/file.txt
-                  ./target/release/dircmp check /tmp/dircmp-a /tmp/dircmp-b && exit 1 || true
-
-                  ./target/release/dircmp diff --format json /tmp/dircmp-a /tmp/dircmp-b
-                  ./target/release/dircmp diff --stat /tmp/dircmp-a /tmp/dircmp-b
-
-                  ./target/release/dircmp completions bash | grep -q 'dircmp'
-                  ./target/release/dircmp completions zsh | grep -q 'dircmp'
-                  ./target/release/dircmp completions fish | grep -q 'dircmp'
     platforms:
         strategy:
             fail-fast: false
@@ -60,22 +43,4 @@ jobs:
                   use-flakehub: false
             - run: nix build
             - name: Smoke test
-              run: |
-                  ./result/bin/dircmp --help
-                  ./result/bin/dircmp --version
-
-                  mkdir -p /tmp/dircmp-a /tmp/dircmp-b
-                  echo "hello" > /tmp/dircmp-a/file.txt
-                  echo "hello" > /tmp/dircmp-b/file.txt
-
-                  ./result/bin/dircmp check /tmp/dircmp-a /tmp/dircmp-b
-
-                  echo "world" > /tmp/dircmp-b/file.txt
-                  ./result/bin/dircmp check /tmp/dircmp-a /tmp/dircmp-b && exit 1 || true
-
-                  ./result/bin/dircmp diff --format json /tmp/dircmp-a /tmp/dircmp-b
-                  ./result/bin/dircmp diff --stat /tmp/dircmp-a /tmp/dircmp-b
-
-                  ./result/bin/dircmp completions bash | grep -q 'dircmp'
-                  ./result/bin/dircmp completions zsh | grep -q 'dircmp'
-                  ./result/bin/dircmp completions fish | grep -q 'dircmp'
+              run: scripts/smoke.sh result/bin/dircmp "$(scripts/check-version.sh)"
