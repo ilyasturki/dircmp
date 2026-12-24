@@ -6,9 +6,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rustix::fd::OwnedFd;
+use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{self, AtFlags, CWD, Dir, Mode, OFlags, Stat};
 use rustix::io::Errno;
+use rustix::path::Arg;
 
 use super::{Details, changed};
 use crate::engine::folder::{FileType, Identity};
@@ -23,20 +24,16 @@ pub(crate) struct Directory(OwnedFd);
 
 impl Directory {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let flags = WALK | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        Ok(Self(fs::openat(CWD, path, flags, Mode::empty())?))
+        Ok(Self(walk(CWD, path, OFlags::empty())?))
     }
 
     // Never through a link.
     pub fn inside(&self, name: &OsStr) -> io::Result<Self> {
-        Ok(Self(self.open_at(
-            name,
-            WALK | OFlags::DIRECTORY | OFlags::NOFOLLOW,
-        )?))
+        Ok(Self(walk(&self.0, name, OFlags::NOFOLLOW)?))
     }
 
     pub fn through(&self, name: &OsStr, expected: &Identity) -> io::Result<Self> {
-        let folder = self.open_at(name, WALK | OFlags::DIRECTORY)?;
+        let folder = walk(&self.0, name, OFlags::empty())?;
         let found = fs::fstat(&folder)?;
         if (found.st_dev, found.st_ino) != *expected {
             return Err(changed());
@@ -177,6 +174,18 @@ impl Directory {
             Mode::empty(),
         )?)
     }
+}
+
+fn walk(from: impl AsFd, path: impl Arg + Copy, flags: OFlags) -> Result<OwnedFd, Errno> {
+    let flags = flags | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let opened = fs::openat(&from, path, flags | WALK, Mode::empty());
+    #[cfg(target_vendor = "apple")]
+    if opened.as_ref().err() == Some(&Errno::ACCESS) {
+        // O_SEARCH, which rustix does not name.
+        let search = OFlags::from_bits_retain(0x4000_0000);
+        return fs::openat(from, path, flags | search, Mode::empty());
+    }
+    opened
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]

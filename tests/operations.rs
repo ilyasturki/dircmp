@@ -834,3 +834,60 @@ fn a_long_copy_says_that_it_runs() {
         find(shown, "[0 diffs]").is_some() && find(shown, "Copying").is_none()
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_folder_is_deleted_and_leaves_the_trash_with_it() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("right/d/sub/f", "f");
+    let folder = desk.sandbox.path("right/d/sub");
+    let mut permissions = std::fs::metadata(&folder).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&folder, permissions).unwrap();
+
+    let delete = desk.delete(Side::Right, "d");
+    desk.run(delete).unwrap();
+    assert!(desk.listing("right").is_empty());
+    desk.undo().unwrap();
+    assert_eq!(desk.listing("right"), ["d/", "d/sub/", "d/sub/f: f"]);
+    desk.redo().unwrap();
+    let Desk {
+        sandbox,
+        operations,
+        ..
+    } = desk;
+    drop(operations);
+    let trash = std::fs::read_dir(sandbox.path("cache/dircmp/trash")).unwrap();
+    assert_eq!(trash.count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_linked_folder_is_not_gone_through() {
+    use std::os::windows::fs::symlink_dir;
+
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/linked/f", "new");
+    desk.sandbox.write("left/swapped/f", "new");
+    desk.sandbox.write("right/swapped/f", "old");
+    desk.sandbox.write("outside/f", "precious");
+    let outside = desk.sandbox.path("outside");
+    // Windows gives this right to developers and administrators only.
+    if symlink_dir(&outside, desk.sandbox.path("right/linked")).is_err() {
+        return;
+    }
+    let operations = [
+        desk.copy(Side::Left, "linked/f"),
+        desk.copy(Side::Left, "swapped/f"),
+        desk.delete(Side::Right, "swapped/f"),
+    ];
+    let swapped = desk.sandbox.path("right/swapped");
+    std::fs::rename(&swapped, desk.sandbox.path("aside")).unwrap();
+    symlink_dir(&outside, swapped).unwrap();
+
+    for operation in operations {
+        let said = message(desk.run(operation));
+        assert!(said.contains("It goes through a link"), "{said}");
+    }
+    assert_eq!(desk.listing("outside"), ["f: precious"]);
+}

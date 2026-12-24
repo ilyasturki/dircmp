@@ -162,12 +162,18 @@ impl Directory {
         let _ = fs::set_permissions(&self.path, permissions);
     }
 
-    pub fn unlock(&self, _name: &OsStr) -> bool {
-        false
+    #[allow(clippy::permissions_set_readonly_false)]
+    pub fn unlock(&self, name: &OsStr) -> bool {
+        self.find(name).is_ok_and(|found| {
+            let mut permissions = found.permissions;
+            permissions.set_readonly(false);
+            self.set_permissions(name, &permissions)
+        })
     }
 
-    pub fn set_permissions(&self, _name: &OsStr, _permissions: &Permissions) -> bool {
-        false
+    pub fn set_permissions(&self, name: &OsStr, permissions: &Permissions) -> bool {
+        self.inside(name)
+            .is_ok_and(|folder| fs::set_permissions(folder.path, permissions.clone()).is_ok())
     }
 }
 
@@ -190,7 +196,7 @@ fn describe(found: &Metadata) -> Details {
 
 impl Details {
     pub fn is_locked(&self) -> bool {
-        false
+        self.permissions.readonly()
     }
 }
 
