@@ -71,6 +71,9 @@ jobs:
             RUSTFLAGS: ${{ matrix.rustflags }}
             CC_x86_64_unknown_linux_musl: musl-gcc
             CC_aarch64_unknown_linux_musl: musl-gcc
+            # Outline atomics call a libgcc helper that needs glibc's __getauxval,
+            # so jemalloc's configure finds no atomics at all under musl.
+            CFLAGS_aarch64_unknown_linux_musl: -mno-outline-atomics
         defaults:
             run:
                 shell: bash
