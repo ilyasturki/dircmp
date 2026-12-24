@@ -439,3 +439,24 @@ fn a_copied_hunk_is_undone_from_the_folder_screen() {
     screen.press("u");
     wait_bytes(&screen, &target, b"old\n");
 }
+
+#[test]
+fn nothing_to_undo_is_said_when_two_files_are_compared() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+    screen.press("u");
+    screen.wait_for("Nothing to undo");
+}
+
+#[test]
+fn the_editor_is_not_opened_on_a_file_that_is_gone() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("EDITOR", "false");
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    std::fs::remove_file(sandbox.path("left/file.txt")).unwrap();
+    screen.press("e");
+    screen.wait_for("Only exists on right");
+}
