@@ -194,6 +194,21 @@ fn link(target: &Path, to: &Path, from: &Path) -> io::Result<()> {
     }
 }
 
+// The first entry below `path`, or itself, that is not a file, a folder or a link.
+#[cfg(unix)]
+pub(super) fn find_special(path: &Path) -> Result<Option<PathBuf>, Stop> {
+    let found = fs::symlink_metadata(path).map_err(|error| failed(path, &error))?;
+    if found.is_dir() {
+        for name in names(path).map_err(|error| failed(path, &error))? {
+            if let Some(special) = find_special(&path.join(name))? {
+                return Ok(Some(special));
+            }
+        }
+        return Ok(None);
+    }
+    Ok((!found.is_file() && !found.is_symlink()).then(|| path.to_owned()))
+}
+
 pub(super) fn relocate(from: &Path, to: &Path) -> Result<(), Stop> {
     match rename(from, to) {
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {}

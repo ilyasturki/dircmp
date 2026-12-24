@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- With the trash on another disk, a folder holding a socket or a pipe is refused before anything moves, and the message names it
 - `--follow-symlinks` no longer grows without end on folders that link to one another: past eight times, a linked folder's row stays a link
 - Folders renamed or deleted while they are compared are left out instead of counting as modified with « No such file or directory »
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first

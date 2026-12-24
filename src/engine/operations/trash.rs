@@ -25,6 +25,16 @@ impl Trash {
         }
     }
 
+    // The disk of the trash, which may not exist yet.
+    #[cfg(unix)]
+    pub fn device(&self) -> Option<u64> {
+        let found = self
+            .root
+            .ancestors()
+            .find_map(|folder| fs::metadata(folder).ok());
+        found.map(|found| std::os::unix::fs::MetadataExt::dev(&found))
+    }
+
     pub fn slot(&mut self, path: &Path) -> Result<PathBuf, Stop> {
         let session = match &self.session {
             Some(session) => session,

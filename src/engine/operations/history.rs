@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -481,6 +483,8 @@ fn exchange_all(exchanges: &mut [Exchange], trash: &mut Trash) -> Result<(), Sto
     {
         return Err(refused(&changed.path, "It changed since"));
     }
+    #[cfg(unix)]
+    refuse_unmovable(exchanges, trash)?;
     for index in 0..exchanges.len() {
         if let Err(mut stop) = exchanges[index].run(trash) {
             for done in exchanges[..index].iter_mut().rev() {
@@ -491,6 +495,23 @@ fn exchange_all(exchanges: &mut [Exchange], trash: &mut Trash) -> Result<(), Sto
                 }
             }
             return Err(stop);
+        }
+    }
+    Ok(())
+}
+
+// Moving to another disk is copying, which a socket or a pipe does not survive: found halfway,
+// what had moved would have to come back.
+#[cfg(unix)]
+fn refuse_unmovable(exchanges: &[Exchange], trash: &Trash) -> Result<(), Stop> {
+    let elsewhere = trash.device();
+    for exchange in exchanges {
+        let found = std::fs::symlink_metadata(&exchange.path);
+        if found.is_ok_and(|found| Some(found.dev()) != elsewhere)
+            && let Some(special) = files::find_special(&exchange.path)?
+        {
+            let why = "A socket or a pipe cannot be moved to the trash on another disk";
+            return Err(refused(&special, why));
         }
     }
     Ok(())

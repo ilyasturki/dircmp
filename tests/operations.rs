@@ -518,6 +518,39 @@ fn deleting_and_undoing_work_when_the_trash_is_on_another_disk() {
     assert_eq!(found.permissions().mode() & 0o777, 0o755);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_or_a_pipe_stops_a_move_to_another_disk_before_anything_moves() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixListener;
+
+    let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut desk = Desk::with_cache(Sandbox::new(), elsewhere.path());
+    desk.sandbox.write("left/d/a", "new");
+    let kept = desk.sandbox.write("right/d/a", "old");
+    desk.sandbox.write("right/d/z/b", "b");
+    let pipe = desk.sandbox.path("right/d/z/pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    desk.sandbox.write("left/e/a", "a");
+    let _socket = UnixListener::bind(desk.sandbox.path("left/e/socket")).unwrap();
+    let inode = fs::metadata(&kept).unwrap().ino();
+    let refused = |result, entry: &str| {
+        let refused = message(result);
+        assert!(refused.contains("another disk"), "{refused}");
+        assert!(refused.ends_with(entry), "{refused}");
+    };
+
+    refused(desk.run(desk.copy(Side::Left, "d")), "right/d/z/pipe");
+    assert_eq!(fs::metadata(&kept).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "old");
+    assert!(desk.sandbox.path("right/d/z/b").is_file());
+
+    refused(desk.run(desk.delete(Side::Left, "e")), "left/e/socket");
+    assert!(desk.sandbox.path("left/e/a").is_file());
+    assert_eq!(message(desk.undo()), "Nothing to undo");
+}
+
 #[cfg(unix)]
 #[test]
 fn trash_left_by_a_dead_session_goes_and_a_living_one_stays() {
