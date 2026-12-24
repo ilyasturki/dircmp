@@ -498,8 +498,9 @@ fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
         };
         let expected = Arc::new(expected.into());
         Operation::write(
-            source.clone(),
-            link.clone(),
+            None,
+            Sides::new(source.clone(), link.clone()),
+            Side::Right,
             script.canonicalize().unwrap(),
             expected,
             splice,

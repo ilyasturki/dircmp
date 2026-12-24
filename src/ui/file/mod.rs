@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use self::load::{Content, Document};
+use self::load::{Content, Document, Loaded};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
 use crate::command::Command;
@@ -38,7 +38,9 @@ pub struct FilePair {
 pub struct FileScreen {
     pair: FilePair,
     content: Option<Content>,
-    job: Option<Job<Result<Content, Stop>>>,
+    // As first read: a link put there since is not taken for the file opened.
+    real: Option<Sides<PathBuf>>,
+    job: Option<Job<Result<Loaded, Stop>>>,
     // None, or behind the engine's: the files are to be read again.
     read_at: Option<u64>,
     edited: bool,
@@ -95,6 +97,7 @@ impl FileScreen {
         Self {
             pair,
             content: None,
+            real: None,
             job: None,
             read_at: None,
             edited: false,
@@ -285,7 +288,7 @@ impl FileScreen {
         if self.awaiting.is_some() || self.layout.is_empty() {
             return;
         }
-        let Some(Content::Diff(document)) = &self.content else {
+        let (Some(Content::Diff(document)), Some(real)) = (&self.content, &self.real) else {
             return;
         };
         let (block, nth) = match self.line {
@@ -309,16 +312,17 @@ impl FileScreen {
             source: Arc::clone(&source.bytes),
             from: source.span(&lines[to.other()]),
         };
-        self.awaiting = Some(shared.disk_version());
-        let [from, path] = [to.other(), to].map(|side| self.pair.paths[side].clone());
         let write = Operation::write(
-            from,
-            path,
-            document.real[to].clone(),
+            shared.comparison.as_deref(),
+            self.pair.paths.clone(),
+            to,
+            real[to].clone(),
             Arc::clone(&target.bytes),
             splice,
         );
-        shared.operate(write, None);
+        if shared.operate(write, None) {
+            self.awaiting = Some(shared.disk_version());
+        }
     }
 
     fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
@@ -679,7 +683,10 @@ impl View for FileScreen {
                 self.awaiting = Some(context.shared.disk_version());
                 context.shared.redo();
             }
-            Command::Refresh => self.read_at = None,
+            Command::Refresh => {
+                self.read_at = None;
+                self.real = None;
+            }
             Command::OpenInEditor => self.edit(context),
             _ => {
                 if let Some(dialog) = dialogs::open(command, context.shared) {
@@ -724,7 +731,8 @@ impl View for FileScreen {
             return false;
         };
         self.job = None;
-        if let Ok(content) = result {
+        if let Ok(Loaded { real, content }) = result {
+            self.real.get_or_insert(real);
             self.content = Some(content);
             if self.read_at > self.awaiting {
                 self.awaiting = None;

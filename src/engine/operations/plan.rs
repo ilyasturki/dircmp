@@ -38,6 +38,11 @@ impl Scanned {
         }
     }
 
+    pub fn below(&self, path: &Path) -> Option<Location> {
+        let relative = path.strip_prefix(&self.tree.root().path).ok()?;
+        Some(self.location(relative))
+    }
+
     pub fn location(&self, relative: &Path) -> Location {
         Location {
             root: self.tree.root().path.clone(),

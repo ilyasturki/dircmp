@@ -388,7 +388,9 @@ fn ask_or_run(
             let dialog = ConfirmDelete::new(operation, asking, side, doing);
             context.push(Action::Open(Box::new(dialog)));
         }
-        Some(operation) => context.shared.operate(operation, doing),
+        Some(operation) => {
+            context.shared.operate(operation, doing);
+        }
         None => {}
     }
 }

@@ -112,15 +112,17 @@ impl History {
                 (spot.path(), result, "Not deleted")
             }
             Work::Write {
-                source,
-                path,
+                paths,
+                to,
                 real,
                 expected,
                 splice,
             } => {
-                let result = unchanged(&source, &splice.source)
-                    .and_then(|()| self.write(&path, &real, &expected, &splice.apply(&expected)));
-                (path, result, "Not saved")
+                let path = &paths[to];
+                let result = refuse_links_above(shown.as_ref(), &paths)
+                    .and_then(|()| unchanged(&paths[to.other()], &splice.source))
+                    .and_then(|()| self.write(path, &real, &expected, &splice.apply(&expected)));
+                (path.clone(), result, "Not saved")
             }
         };
         match exchanges {
@@ -301,6 +303,18 @@ fn planned<'a>(
 ) -> Result<Plan<'a>, Stop> {
     let shown = shown.as_ref().ok_or(Stop::Cancelled)?;
     Ok(Plan::new(shown, to, setting, task))
+}
+
+fn refuse_links_above(shown: Option<&Sides<Scanned>>, paths: &Sides<PathBuf>) -> Result<(), Stop> {
+    let Some(shown) = shown else {
+        return Ok(());
+    };
+    for side in Side::ALL {
+        if let Some(location) = shown[side].below(&paths[side]) {
+            location.nearest()?;
+        }
+    }
+    Ok(())
 }
 
 fn open(location: &Location) -> Result<Opened, Stop> {

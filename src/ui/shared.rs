@@ -183,10 +183,10 @@ impl Shared {
         );
     }
 
-    /// `doing` is what the status bar says if it takes a while.
-    pub fn operate(&mut self, operation: Operation, doing: Option<String>) {
+    /// `doing` is what the status bar says if it takes a while. False: the same one is not settled yet.
+    pub fn operate(&mut self, operation: Operation, doing: Option<String>) -> bool {
         if self.unsettled.contains(&operation) {
-            return;
+            return false;
         }
         self.unsettled.push(operation.outline());
         let setting = Setting {
@@ -195,6 +195,7 @@ impl Shared {
         };
         self.start_doing(doing);
         self.operations.run(operation, setting);
+        true
     }
 
     pub fn undo(&mut self) {

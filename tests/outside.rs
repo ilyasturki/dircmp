@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use dircmp::engine::{Operation, Operations};
 use dircmp::model::Status;
@@ -174,6 +174,66 @@ fn a_file_replaced_by_a_link_while_it_is_open_is_not_written_behind() {
     screen.wait_for("Not saved. It leads elsewhere since it was opened");
     assert_eq!(fs::read_to_string(&twin).unwrap(), "one\nold\n");
     assert!(right.is_symlink());
+}
+
+#[test]
+fn a_file_replaced_by_a_link_is_not_written_behind_after_another_save() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f", "one\n2\n2\n2\n2\n2\n2\n2\n2\nthree\n");
+    let right = sandbox.write("right/f", "1\n2\n2\n2\n2\n2\n2\n2\n2\n3\n");
+    let screen = sandbox.open(160, 24);
+    screen.wait_for("1 diff");
+    screen.press("\r");
+    screen.wait_for("hunk 1 of 2");
+    screen.press(">");
+    screen.wait_for("hunk 1 of 1");
+    let twin = sandbox.write("outside/f", fs::read_to_string(&right).unwrap());
+    fs::remove_file(&right).unwrap();
+    symlink(&twin, &right).unwrap();
+    let before = fs::read_to_string(&twin).unwrap();
+
+    screen.press("u");
+    screen.wait_for("Not undone");
+    // Keys pressed until the files are read again do nothing.
+    let save_until = |text: &str| {
+        screen.wait_on(text, || {
+            screen.press(">");
+            screen.text().contains(text)
+        });
+    };
+    save_until("Not saved. It leads elsewhere since it was opened");
+    assert_eq!(fs::read_to_string(&twin).unwrap(), before);
+
+    screen.press("r");
+    save_until("Files are identical");
+    assert!(right.is_symlink());
+}
+
+#[test]
+fn a_file_opened_below_a_folder_made_a_link_is_not_written() {
+    for swapped in ["left", "right"] {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/d/f", "one\ntwo\n");
+        sandbox.write("right/d/f", "one\nold\n");
+        let screen = sandbox.open(160, 24);
+        screen.wait_for("1 diff");
+        screen.press("zR");
+        screen.wait_until("both files", |screen| {
+            screen.contents().matches("8 B").count() == 4
+        });
+        let folder = sandbox.path(&format!("{swapped}/d"));
+        fs::rename(&folder, sandbox.path("outside")).unwrap();
+        symlink(sandbox.path("outside"), &folder).unwrap();
+        let before = fs::read_to_string(sandbox.path("outside/f")).unwrap();
+        screen.press("j\r");
+        screen.wait_for("hunk 1 of 1");
+
+        screen.press(">");
+
+        screen.wait_for("Not saved. It goes through a link");
+        let after = fs::read_to_string(sandbox.path("outside/f")).unwrap();
+        assert_eq!(after, before);
+    }
 }
 
 #[test]
@@ -464,7 +524,7 @@ fn a_folder_swapped_for_a_link_during_the_copies_never_lets_them_out() {
     let copy = desk.copy(Side::Left, "sub/g");
     let sub = desk.sandbox.path("right/sub");
     let over = AtomicBool::new(false);
-    let (mut copied, mut refused) = (0, 0);
+    let (mut copied, mut refused, mut said) = (0, 0, String::new());
 
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -474,9 +534,13 @@ fn a_folder_swapped_for_a_link_during_the_copies_never_lets_them_out() {
                 }
             }
         });
-        for _ in 0..100_000 {
-            if desk.run(copy.clone()).is_err() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let ran = desk.run(copy.clone());
+            if ran.is_err() {
+                said = message(ran);
                 refused += 1;
+                std::thread::yield_now();
             } else if (0..10_000).any(|_| desk.undo().is_ok()) {
                 copied += 1;
             } else {
@@ -489,7 +553,10 @@ fn a_folder_swapped_for_a_link_during_the_copies_never_lets_them_out() {
         over.store(true, Ordering::Relaxed);
     });
 
-    assert!(copied >= 20 && refused >= 200, "{copied}, {refused}");
+    assert!(
+        copied >= 20 && refused >= 200,
+        "{copied}, {refused}, {said}"
+    );
     assert_eq!(desk.listing("outside"), ["g: old"]);
     assert_eq!(desk.listing("right"), ["sub/", "sub/g: old"]);
 }

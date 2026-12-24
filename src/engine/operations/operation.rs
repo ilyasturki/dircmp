@@ -37,8 +37,8 @@ pub(super) enum Work {
     Clear(Spot, Side),
     Delete(Spot, Side),
     Write {
-        source: PathBuf,
-        path: PathBuf,
+        paths: Sides<PathBuf>,
+        to: Side,
         real: PathBuf,
         expected: Arc<Vec<u8>>,
         splice: Splice,
@@ -123,21 +123,25 @@ impl Operation {
         })
     }
 
-    // `real` is where `path` led when it was read, links followed.
+    // `real` is where the file written led when it was opened, links followed.
     pub fn write(
-        source: PathBuf,
-        path: PathBuf,
+        comparison: Option<&Comparison>,
+        paths: Sides<PathBuf>,
+        to: Side,
         real: PathBuf,
         expected: Arc<Vec<u8>>,
         splice: Splice,
     ) -> Self {
-        Self::quiet(Work::Write {
-            source,
-            path,
-            real,
-            expected,
-            splice,
-        })
+        Self {
+            shown: comparison.map(Comparison::shared_trees),
+            ..Self::quiet(Work::Write {
+                paths,
+                to,
+                real,
+                expected,
+                splice,
+            })
+        }
     }
 
     pub fn pair(pair: Pair) -> Self {
