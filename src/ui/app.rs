@@ -2,7 +2,7 @@ use std::io;
 use std::process::{Command as Program, ExitStatus};
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::shared::Change;
 use super::{Action, Canvas, Context, Shared, Terminal, View};
@@ -135,6 +135,10 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            self.leave();
+            return;
+        }
         let Some(view) = self.views.last_mut() else {
             return;
         };
@@ -193,13 +197,21 @@ impl App {
             Action::Run(mut program) => {
                 self.run(&mut program, terminal)?;
             }
-            Action::Edit(mut editor) => {
-                if let Some(status) = self.run(&mut editor, terminal)?
+            Action::Edit {
+                mut program,
+                node,
+                report,
+            } => {
+                if let Some(status) = self.run(&mut program, terminal)?
+                    && report
                     && !status.success()
                 {
-                    let program = editor.get_program().display();
+                    let program = program.get_program().display();
                     self.shared
                         .show_toast(format!("The editor {program} failed ({status})"));
+                }
+                if let Some(node) = node {
+                    self.shared.refresh(node);
                 }
             }
         }

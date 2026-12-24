@@ -9,7 +9,7 @@ use crate::engine::{
     self, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
 use crate::format::{self, DateFormat};
-use crate::model::{Comparison, NodeId, Patch, Root, Scope};
+use crate::model::{Comparison, Filter, NodeId, Patch, Root, Scope, Sort};
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
 use crate::text;
@@ -31,6 +31,8 @@ pub struct Shared {
     pub dates: DateFormat,
     pub jobs: Jobs,
     pub focus: Side,
+    pub filter: Filter,
+    pub sort: Sort,
     pub ignore_on: bool,
     pub ignore: IgnorePatterns,
     pub pairs: Vec<Pair>,
@@ -41,6 +43,7 @@ pub struct Shared {
     extra_ignore: Vec<String>,
     follow_links: bool,
     edited: bool,
+    notice: Option<String>,
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
     scan: Option<Scan>,
@@ -60,8 +63,12 @@ impl Shared {
     pub fn new(paths: Paths, launch: Launch) -> Self {
         let config = Config::load(&paths);
         let pair_file = PairFile::new(&paths, launch.roots.as_ref().map(Root::lasting_name));
+        let notice = Overrides::unreadable(&paths);
         Self {
             keymap: Keymap::new(&Overrides::load(&paths)),
+            notice,
+            filter: Filter::default(),
+            sort: Sort::default(),
             dates: DateFormat::new(config.date_locale.as_deref()),
             ignore: IgnorePatterns::load(&paths, &pair_file),
             jobs: Jobs::default(),
@@ -282,7 +289,9 @@ impl Shared {
                 Ok(mut comparison) => {
                     comparison.set_compare_dates(self.config.compare_dates);
                     self.error = None;
-                    if let Some(elapsed) = elapsed {
+                    if let Some(message) = self.notice.take() {
+                        self.show_toast(message);
+                    } else if let Some(elapsed) = elapsed {
                         self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
                         self.toast_is_scan = true;
                     }

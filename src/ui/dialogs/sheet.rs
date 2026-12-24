@@ -1,0 +1,181 @@
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Widget;
+
+use crate::command::{Command, Motion, Page};
+use crate::settings::Mode;
+use crate::ui::{Canvas, widgets};
+use crate::{text, theme};
+
+/// What a dialog shows: the body scrolls between a header and a footer when the screen is short.
+pub(super) struct Sheet {
+    pub title: String,
+    pub width: Option<u16>,
+    pub header: Vec<Line<'static>>,
+    pub body: Vec<Line<'static>>,
+    pub footer: Vec<Line<'static>>,
+    /// The body line that stays in sight.
+    pub focus: usize,
+}
+
+impl Sheet {
+    pub fn draw(self, canvas: &mut Canvas, offset: &mut usize) {
+        let widest = [&self.header, &self.body, &self.footer]
+            .into_iter()
+            .flatten()
+            .map(Line::width)
+            .max()
+            .unwrap_or(0);
+        let height = self.header.len() + self.body.len() + self.footer.len();
+        let area = widgets::dialog(
+            canvas.buffer,
+            canvas.area,
+            &self.title,
+            self.width
+                .unwrap_or(u16::try_from(widest).unwrap_or(u16::MAX)),
+            u16::try_from(height).unwrap_or(u16::MAX),
+        );
+        if area.is_empty() {
+            return;
+        }
+        let rows = usize::from(area.height);
+        let header = self.header.len().min(rows - 1);
+        let footer = self.footer.len().min(rows - header - 1);
+        let body = rows - header - footer;
+        *offset = (*offset)
+            .min(self.body.len().saturating_sub(body))
+            .min(self.focus)
+            .max((self.focus + 1).saturating_sub(body));
+
+        let mut lines = area.rows();
+        let shown = self.header.iter().take(header);
+        for (line, row) in shown.zip(&mut lines) {
+            line.render(row, canvas.buffer);
+        }
+        for (line, row) in self
+            .body
+            .iter()
+            .skip(*offset)
+            .take(body)
+            .zip(area.rows().skip(header))
+        {
+            line.render(row, canvas.buffer);
+        }
+        let bottom = area.rows().skip(rows - footer);
+        for (line, row) in self
+            .footer
+            .iter()
+            .skip(self.footer.len() - footer)
+            .zip(bottom)
+        {
+            line.render(Rect { ..row }, canvas.buffer);
+        }
+    }
+}
+
+/// A blank line, then `hints` separated as in the status bar, wrapped to `width`.
+pub(super) fn hints(hints: &[&str], width: usize) -> Vec<Line<'static>> {
+    let joined = hints.join(" | ");
+    std::iter::once(Line::default())
+        .chain(
+            text::wrap(&joined, width, " ")
+                .into_iter()
+                .map(|line| Line::styled(line, theme::dim())),
+        )
+        .collect()
+}
+
+pub(super) fn selected() -> Style {
+    Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+}
+
+/// A menu row: `▸ ` before the selected one.
+pub(super) fn item(label: &str, is_selected: bool) -> Vec<Span<'static>> {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    vec![
+        if is_selected {
+            Span::styled("▸ ", bold.fg(theme::SELECTION_MARKER))
+        } else {
+            "  ".into()
+        },
+        Span::styled(
+            label.to_owned(),
+            if is_selected { bold } else { Style::new() },
+        ),
+    ]
+}
+
+/// The list motion a key asks for, `gg` being two presses.
+pub(super) fn motion(key: KeyEvent, pending_g: &mut bool) -> Option<Command> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let was_g = std::mem::take(pending_g);
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    Some(match (key.code, ctrl) {
+        (KeyCode::Char('g'), false) if !was_g => {
+            *pending_g = true;
+            return None;
+        }
+        (KeyCode::Char('g'), false) => Command::Move(Motion::Top),
+        (KeyCode::Char('G'), false) => Command::Move(Motion::Bottom),
+        (KeyCode::Char('j') | KeyCode::Down, false) => Command::Move(Motion::Down),
+        (KeyCode::Char('k') | KeyCode::Up, false) => Command::Move(Motion::Up),
+        (KeyCode::Char('d'), true) => Command::Page(Motion::Down, Page::Half),
+        (KeyCode::Char('u'), true) => Command::Page(Motion::Up, Page::Half),
+        (KeyCode::Char('f'), true) => Command::Page(Motion::Down, Page::Full),
+        (KeyCode::Char('b'), true) => Command::Page(Motion::Up, Page::Full),
+        _ => return None,
+    })
+}
+
+/// Where `motion` takes `index` in `count` items, a page being `page` of them.
+pub(super) fn moved(index: usize, count: usize, motion: Command, page: usize) -> usize {
+    let last = count.saturating_sub(1);
+    let (motion, step) = match motion {
+        Command::Move(motion) => (motion, 1),
+        Command::Page(motion, Page::Half) => (motion, (page / 2).max(1)),
+        Command::Page(motion, Page::Full) => (motion, page.max(1)),
+        _ => return index,
+    };
+    match motion {
+        Motion::Up => index.saturating_sub(step),
+        Motion::Down => (index + step).min(last),
+        Motion::Top => 0,
+        Motion::Bottom => last,
+    }
+}
+
+/// The lines of `count` items from `first`, each mode under its name, and where `focus` landed.
+pub(super) fn grouped(
+    modes: &[Mode],
+    first: usize,
+    count: usize,
+    focus: usize,
+    line: impl Fn(usize) -> Line<'static>,
+) -> (Vec<Line<'static>>, usize) {
+    let bold_italic = Style::new().add_modifier(Modifier::BOLD | Modifier::ITALIC);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut focused = 0;
+    for index in first..modes.len().min(first + count) {
+        if index == first || modes[index - 1] != modes[index] {
+            if index > first {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(modes[index].label(), bold_italic));
+        }
+        if index == focus {
+            focused = lines.len();
+        }
+        lines.push(line(index));
+    }
+    (lines, focused)
+}
+
+pub(super) fn group_count(modes: &[Mode]) -> usize {
+    let mut modes = modes.to_vec();
+    modes.dedup();
+    modes.len()
+}

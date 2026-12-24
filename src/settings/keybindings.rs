@@ -62,7 +62,17 @@ impl Overrides {
         )
     }
 
+    pub fn unreadable(paths: &Paths) -> Option<String> {
+        let path = paths.config.join(FILE);
+        (path.exists() && read_json(&path).is_none())
+            .then(|| format!("Cannot read {}: default keys are used", path.display()))
+    }
+
     pub fn save(&self, paths: &Paths) -> io::Result<()> {
+        if Self::unreadable(paths).is_some() {
+            let path = paths.config.join(FILE);
+            std::fs::copy(&path, path.with_extension("json.bak"))?;
+        }
         let file: Map<String, Value> = self
             .0
             .iter()
@@ -96,6 +106,26 @@ pub(super) enum Keys {
     Sequence(String),
 }
 
+impl Keys {
+    // A key that starts a sequence never arrives on its own.
+    pub fn clash(&self, other: &Keys) -> bool {
+        let starts = |pattern: &Pattern, sequence: &str| {
+            !pattern.ctrl
+                && matches!(pattern.code, KeyCode::Char(char) if sequence.starts_with(char))
+        };
+        match (self, other) {
+            (Keys::Any(mine), Keys::Any(theirs)) => mine.iter().any(|key| theirs.contains(key)),
+            (Keys::Any(patterns), Keys::Sequence(sequence))
+            | (Keys::Sequence(sequence), Keys::Any(patterns)) => {
+                patterns.iter().any(|pattern| starts(pattern, sequence))
+            }
+            (Keys::Sequence(mine), Keys::Sequence(theirs)) => {
+                mine.starts_with(theirs.as_str()) || theirs.starts_with(mine.as_str())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pattern {
     code: KeyCode,
@@ -108,7 +138,18 @@ impl Pattern {
             KeyCode::BackTab => KeyCode::Tab,
             code => code,
         };
-        self.code == code && self.ctrl == key.modifiers.contains(KeyModifiers::CONTROL)
+        self.code == code && held_ctrl(key) == Some(self.ctrl)
+    }
+}
+
+/// Whether Ctrl is held, or `None` for a chord with Alt, which no shortcut has.
+pub(super) fn held_ctrl(key: KeyEvent) -> Option<bool> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.modifiers.contains(KeyModifiers::ALT) {
+        // AltGr reaches Windows as Ctrl with Alt.
+        true if ctrl && matches!(key.code, KeyCode::Char(c) if !c.is_alphanumeric()) => Some(false),
+        true => None,
+        false => Some(ctrl),
     }
 }
 

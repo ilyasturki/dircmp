@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::FolderScreen;
-use super::rows::Row;
+use super::rows::{self, Row};
 use crate::format;
 use crate::model::{Comparison, Direction, Kind, SortMode, Status};
 use crate::settings::{FOLDER_HINTS, home};
@@ -14,6 +14,7 @@ use crate::{text, theme};
 
 const INDENT: usize = 2;
 const MIN_NAME: usize = 8;
+const PAIR_MARK: &str = " [m]";
 
 impl FolderScreen {
     pub(super) fn draw_screen(&mut self, canvas: &mut Canvas) {
@@ -57,6 +58,7 @@ impl FolderScreen {
             return;
         };
 
+        self.sync(shared);
         self.rows
             .resize(usize::from(panels.height.saturating_sub(2)).max(1));
         for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
@@ -166,15 +168,17 @@ impl FolderScreen {
         };
         let size = format!("{:>7}", format::size(tree.size(entry)));
         let mark = if failed || broken { 2 } else { 0 };
+        let marked = self.mark.is_some_and(|mark| mark.id == row.id);
+        let pair_mark = if marked { PAIR_MARK.len() } else { 0 };
         let start = row.depth * INDENT + text::width(icon) + 1;
-        let needed = start + MIN_NAME.min(text::width(&name)) + mark + 1;
+        let needed = start + MIN_NAME.min(text::width(&name)) + mark + pair_mark + 1;
         let details = [format!("{size}  {date}"), size, String::new()]
             .into_iter()
             .find(|details| needed + text::width(details) <= columns)
             .unwrap_or_default();
         let details_width = text::width(&details);
-        let name_end =
-            columns.saturating_sub(details_width + mark + usize::from(details_width > 0));
+        let name_end = columns
+            .saturating_sub(details_width + mark + pair_mark + usize::from(details_width > 0));
 
         let mut put = |column: usize, content: &str, limit: usize, style: Style| {
             if column < limit {
@@ -183,14 +187,21 @@ impl FolderScreen {
             }
         };
         put(start - text::width(icon) - 1, icon, name_end, colored);
-        put(
-            start,
-            &text::ellipsize(&name, name_end.saturating_sub(start)),
-            name_end,
-            name_style,
-        );
+        let shown = text::ellipsize(&name, name_end.saturating_sub(start));
+        put(start, &shown, name_end, name_style);
+        let found = name_style
+            .bg(theme::SEARCH_MATCH_BACKGROUND)
+            .fg(theme::SEARCH_MATCH_TEXT);
+        for range in rows::matches(&shown, &rows::fold(&self.query)) {
+            let column = start + text::width(&shown[..range.start]);
+            put(column, &shown[range], name_end, found);
+        }
+        if marked {
+            let magenta = name_style.fg(theme::ENTRY_PAIR_MARK);
+            put(start + text::width(&shown), PAIR_MARK, columns, magenta);
+        }
         if mark > 0 {
-            let after_name = (start + text::width(&name)).min(name_end) + 1;
+            let after_name = (start + text::width(&name) + pair_mark).min(name_end) + 1;
             let error = Style::new().fg(theme::ERROR_TEXT);
             put(after_name, icons::error(nerd_font), columns, error);
         }
@@ -207,21 +218,34 @@ impl FolderScreen {
         if area.is_empty() {
             return;
         }
+        if let Some(input) = &self.search {
+            let count = self.rows.len();
+            let matches = format!("{count} match{}", if count == 1 { "" } else { "es" });
+            let room = usize::from(area.width).saturating_sub(text::width(&matches) + 2);
+            let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
+            spans.extend(input.spans(room));
+            widgets::between(buffer, area, &Line::from(spans), &matches);
+            return;
+        }
         let key = |id| shared.keymap.help_key(id);
         let mode = Style::new().fg(theme::STATUS_BAR_MODE);
-        let sort = match self.rows.sort.mode {
+        let listing = self.rows.listing();
+        let sort = match listing.sort.mode {
             SortMode::Name => "name",
             SortMode::Size => "size",
             SortMode::Date => "date",
             SortMode::Status => "status",
         };
-        let arrow = match self.rows.sort.direction {
+        let arrow = match listing.sort.direction {
             Direction::Ascending => "↑",
             Direction::Descending => "↓",
         };
         let total = comparison.counts(Comparison::ROOT).total();
         let mut spans = vec![
-            Span::styled(format!("[all ({})] ", key("filterMenu")), mode),
+            Span::styled(
+                format!("[{} ({})] ", listing.filter.label(), key("filterMenu")),
+                mode,
+            ),
             Span::styled(
                 format!(
                     "[{sort} {arrow} ({}/{})] ",
@@ -243,6 +267,18 @@ impl FolderScreen {
                 mode,
             ),
         ];
+        if let Some(mark) = self.mark {
+            let name = text::name(comparison.name(mark.id, mark.side));
+            let slash = if mark.kind == Kind::Folder { "/" } else { "" };
+            spans.push(Span::styled(
+                format!("[pair: {name}{slash}] "),
+                Style::new().fg(theme::ENTRY_PAIR_MARK),
+            ));
+        }
+        if !self.query.is_empty() {
+            let query = text::escape(&self.query);
+            spans.push(Span::styled(format!("[filter: {query}] "), mode));
+        }
         if let Some(row) = self.rows.row() {
             let details = self.details.line(row, comparison);
             let style = details.style;

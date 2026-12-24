@@ -16,7 +16,11 @@ pub enum Action {
     Quit,
     Command(Command),
     Run(Program),
-    Edit(Program),
+    Edit {
+        program: Program,
+        node: Option<NodeId>,
+        report: bool,
+    },
 }
 
 pub struct Context<'a> {

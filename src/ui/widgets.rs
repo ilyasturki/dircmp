@@ -39,10 +39,12 @@ pub fn panel(buffer: &mut Buffer, area: Rect, title: &str, color: Color) -> Rect
     inner
 }
 
+/// A centred box for `height` lines of `width` columns, shedding its padding before its content.
 pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height: u16) -> Rect {
+    let width = width.max(u16::try_from(text::width(title)).unwrap_or(u16::MAX));
     let size = Rect {
-        width: (width + 6).min(screen.width),
-        height: (height + 6).min(screen.height),
+        width: width.saturating_add(6).min(screen.width),
+        height: height.saturating_add(6).min(screen.height),
         ..screen
     };
     let area = Rect {
@@ -50,25 +52,32 @@ pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height
         y: screen.y + (screen.height - size.height).div_ceil(2),
         ..size
     };
-    if area.width < 7 || area.height < 7 {
-        return Rect::ZERO;
-    }
     ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, buffer);
-    frame(buffer, area, theme::BORDER_FOCUSED);
-    let inner = Rect {
-        x: area.x + 3,
-        y: area.y + 4,
-        width: area.width - 6,
-        height: area.height - 6,
+    if area.width < 3 || area.height < 3 {
+        return area;
+    }
+    let inner = frame(buffer, area, theme::BORDER_FOCUSED);
+    let side = if area.width >= 12 { 3 } else { 1 };
+    let (top, bottom, titled) = match area.height {
+        9.. => (4, 2, true),
+        5.. => (2, 1, true),
+        _ => (1, 1, false),
     };
-    buffer.set_stringn(
-        inner.x,
-        area.y + 2,
-        title,
-        usize::from(inner.width),
-        Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-    );
-    inner
+    if titled {
+        buffer.set_stringn(
+            area.x + side,
+            area.y + if top == 4 { 2 } else { 1 },
+            title,
+            usize::from(area.width - 2 * side),
+            Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
+    }
+    Rect {
+        x: area.x + side,
+        y: area.y + top,
+        width: area.width - 2 * side,
+        height: (area.height - top - bottom).min(inner.height),
+    }
 }
 
 pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str]) {

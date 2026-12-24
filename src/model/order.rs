@@ -39,6 +39,48 @@ impl Default for Sort {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Different,
+    Modified,
+    Only(Side),
+    Same,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 6] = [
+        Filter::All,
+        Filter::Different,
+        Filter::Modified,
+        Filter::Only(Side::Left),
+        Filter::Only(Side::Right),
+        Filter::Same,
+    ];
+
+    pub fn matches(self, status: Status) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Different => status != Status::Identical,
+            Filter::Modified => status == Status::Modified,
+            Filter::Only(side) => status == Status::Only(side),
+            Filter::Same => status == Status::Identical,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "all",
+            Filter::Different => "different",
+            Filter::Modified => "modified",
+            Filter::Only(Side::Left) => "only-left",
+            Filter::Only(Side::Right) => "only-right",
+            Filter::Same => "same",
+        }
+    }
+}
+
 pub fn compare_names(a: &OsStr, b: &OsStr) -> Ordering {
     collator()
         .compare(&a.to_string_lossy(), &b.to_string_lossy())

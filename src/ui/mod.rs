@@ -3,6 +3,7 @@ pub mod dialogs;
 pub mod file;
 pub mod folder;
 mod icons;
+pub mod input;
 mod jobs;
 mod shared;
 mod terminal;

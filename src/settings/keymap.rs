@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-use super::keybindings::{Keys, parse};
+use super::keybindings::{Keys, held_ctrl, parse};
 use super::shortcuts::DEFAULTS;
 use super::{Binding, Overrides};
 use crate::command::Command;
@@ -96,6 +96,20 @@ impl Keymap {
         self.get(id).map_or("", |shortcut| &shortcut.help_key)
     }
 
+    /// The shortcut that would keep `binding` from reaching the one named `id`.
+    pub fn conflict(&self, id: &str, mode: Mode, binding: &Binding) -> Option<&Shortcut> {
+        let keys = match binding {
+            Binding::Removed => return None,
+            Binding::One(key) => parse(std::slice::from_ref(key)).0,
+            Binding::Many(keys) => parse(keys).0,
+        };
+        self.0.iter().find(|other| {
+            other.id != id
+                && (other.mode == mode || other.mode == Mode::Universal || mode == Mode::Universal)
+                && keys.clash(&other.keys)
+        })
+    }
+
     pub fn hints(&self, ids: &[&str]) -> Vec<String> {
         ids.iter()
             .filter_map(|id| self.get(id))
@@ -146,11 +160,8 @@ impl ShortcutReader {
             return Some(shortcut.command);
         }
 
-        let plain = !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if let KeyCode::Char(char) = key.code
-            && plain
+            && held_ctrl(key) == Some(false)
         {
             self.pending.push(char);
             let mut partial = false;
@@ -178,6 +189,7 @@ impl ShortcutReader {
 mod tests {
     use super::*;
     use crate::command::Motion;
+    use ratatui::crossterm::event::KeyModifiers;
 
     fn press(char: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(char), KeyModifiers::NONE)

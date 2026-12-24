@@ -1,29 +1,43 @@
+mod actions;
 mod draw;
 mod rows;
 mod status;
 
-use std::process::Command as Program;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use super::dialogs::{Asking, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore, SortDialog};
 use super::file::{FilePair, FileScreen};
+use super::input::TextInput;
 use super::{Action, Canvas, Context, Shared, View, dialogs};
 use crate::command::{Anchor, Command, Motion, Page};
 use crate::engine::Operation;
-use crate::model::{Comparison, Kind, NodeId, Status};
+use crate::model::{Comparison, Direction, Kind, NodeId, Sort, Status};
 use crate::settings::Mode;
 use crate::side::{Side, Sides};
 
-use rows::Rows;
+use rows::{Listing, Rows};
 use status::Details;
 
 #[derive(Default)]
 pub struct FolderScreen {
     rows: Rows,
     details: Details,
+    search: Option<TextInput>,
+    query: String,
+    mark: Option<Mark>,
+}
+
+/// The one-sided entry waiting to be paired with one of the other side.
+#[derive(Clone, Copy)]
+struct Mark {
+    id: NodeId,
+    side: Side,
+    kind: Kind,
 }
 
 impl View for FolderScreen {
     fn mode(&self) -> Option<Mode> {
-        Some(Mode::Folder)
+        self.search.is_none().then_some(Mode::Folder)
     }
 
     fn covers_screen(&self) -> bool {
@@ -35,31 +49,148 @@ impl View for FolderScreen {
     }
 
     fn poll(&mut self, context: &mut Context) -> bool {
-        self.details.follow(self.rows.focused(), context.shared)
+        let changed = self.sync(context.shared);
+        self.details.follow(self.rows.focused(), context.shared) || changed
+    }
+
+    fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        let Some(input) = &mut self.search else {
+            return;
+        };
+        match key.code {
+            KeyCode::Enter => self.search = None,
+            KeyCode::Esc => {
+                self.search = None;
+                self.query.clear();
+            }
+            _ => {
+                if input.key(key) {
+                    input.text().clone_into(&mut self.query);
+                }
+            }
+        }
+        self.sync(context.shared);
     }
 
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, shared: &Shared) {
         if let Some(comparison) = &shared.comparison {
-            self.rows.sort.folders_first = shared.config.folders_first;
             self.rows.follow(moved, comparison);
             self.details.forget();
+            self.mark = self
+                .mark
+                .and_then(|mark| {
+                    Some(Mark {
+                        id: moved(mark.id)?,
+                        ..mark
+                    })
+                })
+                .filter(|mark| comparison.status(mark.id) == Status::Only(mark.side));
         }
+        self.sync(shared);
     }
 
     fn command(&mut self, command: Command, context: &mut Context) {
+        self.sync(context.shared);
+        let focused = self
+            .rows
+            .focused()
+            .filter(|_| !context.shared.is_scanning());
+        let shared = &mut *context.shared;
         match command {
             Command::Quit => context.push(Action::Quit),
-            Command::FocusSide(side) => context.shared.focus = side,
-            Command::SwitchPanel => context.shared.focus = context.shared.focus.other(),
-            Command::Refresh => context.shared.rescan(),
-            Command::CopyTo(side) => self.copy(side, context.shared),
-            Command::CopyFromFocused => self.copy(context.shared.focus.other(), context.shared),
-            Command::Undo => context.shared.undo(),
-            Command::Redo => context.shared.redo(),
+            Command::FocusSide(side) => shared.focus = side,
+            Command::SwitchPanel => shared.focus = shared.focus.other(),
+            Command::SwapPanels => {
+                self.mark = None;
+                shared.focus = shared.focus.other();
+                shared.swap_sides();
+            }
+            Command::Refresh => shared.rescan(),
+            Command::CopyTo(side) => self.copy(focused, side, context),
+            Command::CopyFromFocused => self.copy(focused, shared.focus.other(), context),
+            Command::Delete => {
+                let operation = focused
+                    .zip(shared.comparison.as_ref())
+                    .and_then(|(id, comparison)| Operation::delete(comparison, id, shared.focus));
+                let side = shared.focus;
+                ask_or_run(operation, Asking::Delete, side, context);
+            }
+            Command::Undo => shared.undo(),
+            Command::Redo => shared.redo(),
+            Command::ToggleIgnore => {
+                shared.ignore_on = !shared.ignore_on;
+                shared.rescan();
+            }
+            Command::ToggleCompareDates => {
+                shared.save_config(|config| config.compare_dates = !config.compare_dates);
+                let state = if shared.config.compare_dates {
+                    "on"
+                } else {
+                    "off"
+                };
+                shared.show_toast(format!("Compare dates: {state}"));
+            }
+            Command::ToggleSortDirection => {
+                shared.sort.direction = match shared.sort.direction {
+                    Direction::Ascending => Direction::Descending,
+                    Direction::Descending => Direction::Ascending,
+                };
+            }
+            Command::OpenSearch => self.search = Some(TextInput::new(&self.query)),
+            Command::ClearPairMark => self.mark = None,
+            Command::Unpair if self.mark.is_some() => self.mark = None,
+            Command::Unpair => {
+                if let Some((id, comparison)) = focused.zip(shared.comparison.as_ref())
+                    && comparison.is_paired(id)
+                {
+                    let pair = Sides::from_fn(|side| comparison.relative_path(id, side));
+                    shared.operate(Operation::unpair(pair));
+                }
+            }
+            Command::MarkPair => {
+                if let Some(id) = focused {
+                    self.mark_pair(id, context);
+                }
+            }
+            Command::YankPath => {
+                if let Some(id) = focused {
+                    actions::yank(id, context);
+                }
+            }
+            Command::OpenInEditor => {
+                if let Some(id) = focused {
+                    actions::edit(id, context);
+                }
+            }
+            Command::OpenFilter => {
+                let dialog = FilterDialog::new(shared.filter);
+                context.push(Action::Open(Box::new(dialog)));
+            }
+            Command::OpenSort => {
+                let dialog = SortDialog::new(shared.sort.mode);
+                context.push(Action::Open(Box::new(dialog)));
+            }
+            Command::OpenContextMenu => {
+                if let Some((id, comparison)) = focused.zip(shared.comparison.as_ref()) {
+                    let menu = ContextMenu::new(comparison, id, shared.focus);
+                    context.push(Action::Open(Box::new(menu)));
+                }
+            }
+            Command::OpenQuickIgnore => {
+                if let Some((id, comparison)) = focused.zip(shared.comparison.as_ref()) {
+                    let side = if comparison.entry(id, Side::Left).is_some() {
+                        Side::Left
+                    } else {
+                        Side::Right
+                    };
+                    let dialog = QuickIgnore::new(&comparison.relative_path(id, side));
+                    context.push(Action::Open(Box::new(dialog)));
+                }
+            }
             _ => {
-                if let Some(dialog) = dialogs::open(command, context.shared) {
+                if let Some(dialog) = dialogs::open(command, shared) {
                     context.push(Action::Open(dialog));
-                } else if let Some(comparison) = &context.shared.comparison {
+                } else if let Some(comparison) = &shared.comparison {
                     self.browse(command, comparison);
                     if matches!(command, Command::Enter | Command::OpenFile) {
                         self.enter(context);
@@ -67,18 +198,90 @@ impl View for FolderScreen {
                 }
             }
         }
+        self.sync(context.shared);
     }
 }
 
 impl FolderScreen {
-    fn copy(&self, to: Side, shared: &mut Shared) {
-        let operation = self
-            .rows
-            .focused()
-            .zip(shared.comparison.as_ref())
-            .and_then(|(id, comparison)| Operation::copy(comparison, id, to));
-        if let Some(operation) = operation.filter(|operation| operation.removes().is_none()) {
-            shared.operate(operation);
+    fn copy(&self, focused: Option<NodeId>, to: Side, context: &mut Context) {
+        let Some((id, comparison)) = focused.zip(context.shared.comparison.as_ref()) else {
+            return;
+        };
+        let operation = Operation::copy(comparison, id, to);
+        let merges = comparison.is_folder(id)
+            && operation
+                .as_ref()
+                .and_then(Operation::removes)
+                .is_some_and(|removal| removal.kind == Kind::Folder);
+        let asking = if merges {
+            Asking::Merge
+        } else {
+            Asking::Replace
+        };
+        ask_or_run(operation, asking, to, context);
+    }
+
+    /// Lists the rows again if a filter, a sort or the search changed.
+    fn sync(&mut self, shared: &Shared) -> bool {
+        let Some(comparison) = &shared.comparison else {
+            return false;
+        };
+        let listing = Listing {
+            filter: shared.filter,
+            sort: Sort {
+                folders_first: shared.config.folders_first,
+                ..shared.sort
+            },
+            query: self.query.clone(),
+        };
+        let changed = *self.rows.listing() != listing;
+        self.rows.show(listing, comparison);
+        changed
+    }
+
+    fn mark_pair(&mut self, id: NodeId, context: &mut Context) {
+        let Some(comparison) = &context.shared.comparison else {
+            return;
+        };
+        let kind = comparison.kind(id);
+        let Status::Only(side) = comparison.status(id) else {
+            return;
+        };
+        if !matches!(kind, Kind::File | Kind::Folder) {
+            return;
+        }
+        let mark = Mark { id, side, kind };
+        let Some(other) = self.mark else {
+            self.mark = Some(mark);
+            return;
+        };
+        if other.id == id {
+            self.mark = None;
+            return;
+        }
+        if other.side == side || other.kind != kind {
+            self.mark = Some(mark);
+            return;
+        }
+        self.mark = None;
+        if comparison.parent(id) != comparison.parent(other.id) {
+            return;
+        }
+        if kind == Kind::Folder {
+            let pair = Sides::from_fn(|at| {
+                let id = if at == side { id } else { other.id };
+                comparison.relative_path(id, at)
+            });
+            context.shared.operate(Operation::pair(pair));
+        } else {
+            let paths = Sides::from_fn(|at| {
+                let id = if at == side { id } else { other.id };
+                comparison.absolute_path(id, at)
+            });
+            context.push(Action::Open(Box::new(FileScreen::new(FilePair {
+                paths,
+                node: None,
+            }))));
         }
     }
 
@@ -94,7 +297,10 @@ impl FolderScreen {
             Command::PlaceCursor(Anchor::Bottom) => rows.place_cursor(rows.height - 1),
             Command::CollapseParent => rows.collapse_parent(comparison),
             Command::CollapseAll => rows.collapse_all(comparison),
-            Command::ExpandAll => rows.expand_under(Comparison::ROOT, comparison),
+            Command::ExpandAll => rows.expand_all(comparison),
+            Command::JumpToChange(motion) => {
+                rows.jump_to_change(motion == Motion::Down, comparison);
+            }
             Command::ExpandFocused => {
                 if let Some(id) = rows.focused() {
                     rows.expand_under(id, comparison);
@@ -126,18 +332,24 @@ impl FolderScreen {
             return;
         }
         let paths = Sides::from_fn(|side| comparison.absolute_path(id, side));
-        let command = context.shared.config.diff_command.as_deref();
-        let mut words = command.unwrap_or_default().split_whitespace();
-        context.push(match words.next() {
-            Some(program) => {
-                let mut program = Program::new(program);
-                program.args(words).args(paths.iter().map(|(_, path)| path));
-                Action::Run(program)
-            }
-            None => Action::Open(Box::new(FileScreen::new(FilePair {
+        let files = [paths[Side::Left].as_path(), paths[Side::Right].as_path()];
+        if !actions::diff(files, Some(id), context) {
+            context.push(Action::Open(Box::new(FileScreen::new(FilePair {
                 paths,
                 node: Some(id),
-            }))),
-        });
+            }))));
+        }
+    }
+}
+
+/// Runs `operation`, once confirmed if `side` loses something by it.
+fn ask_or_run(operation: Option<Operation>, asking: Asking, side: Side, context: &mut Context) {
+    match operation {
+        Some(operation) if operation.removes().is_some() => {
+            let dialog = ConfirmDelete::new(operation, asking, side);
+            context.push(Action::Open(Box::new(dialog)));
+        }
+        Some(operation) => context.shared.operate(operation),
+        None => {}
     }
 }

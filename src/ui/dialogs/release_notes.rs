@@ -1,9 +1,11 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 
-use crate::command::{Command, Motion, Page};
+use super::sheet::{self, Sheet};
 use crate::settings::CHANGELOG;
-use crate::ui::{Action, Canvas, Context, View, widgets};
+use crate::ui::input::TextInput;
+use crate::ui::{Action, Canvas, Context, View};
 use crate::{text, theme};
 
 #[derive(Default)]
@@ -11,8 +13,52 @@ pub(super) struct ReleaseNotes {
     lines: Vec<(String, Style)>,
     width: usize,
     height: usize,
+    scroll: usize,
     offset: usize,
     pending_g: bool,
+    query: String,
+    search: Option<TextInput>,
+}
+
+impl ReleaseNotes {
+    /// The lines that hold the query, each under the headers it belongs to.
+    fn found(&self) -> Vec<(String, Style)> {
+        if self.query.is_empty() {
+            return self.lines.clone();
+        }
+        let query = self.query.to_lowercase();
+        let mut headers: [Option<&(String, Style)>; 2] = [None, None];
+        let mut found = Vec::new();
+        for line in &self.lines {
+            let level = header_level(line.1);
+            if let Some(level) = level {
+                headers[level..].fill(None);
+                headers[level] = Some(line);
+            }
+            if line.0.to_lowercase().contains(&query) {
+                let above = level.unwrap_or(headers.len());
+                found.extend(
+                    headers[..above]
+                        .iter_mut()
+                        .filter_map(Option::take)
+                        .cloned(),
+                );
+                if let Some(level) = level {
+                    headers[level] = None;
+                }
+                found.push(line.clone());
+            }
+        }
+        found
+    }
+}
+
+fn header_level(style: Style) -> Option<usize> {
+    match style.fg {
+        Some(theme::VERSION_HEADER) => Some(0),
+        Some(theme::WARNING) => Some(1),
+        _ => None,
+    }
 }
 
 impl View for ReleaseNotes {
@@ -22,70 +68,80 @@ impl View for ReleaseNotes {
         let height = screen.height.saturating_sub(12).max(1);
         if self.width != usize::from(width) {
             self.width = usize::from(width);
-            self.lines = lines(self.width);
+            self.lines = lines(self.width.max(1));
         }
         self.height = usize::from(height);
-        self.offset = self.offset.min(self.last_offset());
+        let found = self.found();
+        self.scroll = self.scroll.min(found.len().saturating_sub(self.height));
 
-        let area = widgets::dialog(canvas.buffer, screen, "Release Notes", width, height + 1);
-        if area.is_empty() {
-            return;
+        let count = format!("{}/{}", found.len(), self.lines.len());
+        let header = match &self.search {
+            Some(input) => {
+                let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
+                let room = self.width.saturating_sub(count.len() + 2);
+                spans.extend(input.spans(room));
+                spans.push(Span::styled(format!(" {count}"), theme::dim()));
+                Line::from(spans)
+            }
+            None if self.query.is_empty() => Line::styled(
+                format!("{} lines | /: search | q: close", self.lines.len()),
+                theme::dim(),
+            ),
+            None => Line::styled(
+                format!("/{} ({count})", text::escape(&self.query)),
+                theme::dim(),
+            ),
+        };
+        let mut body: Vec<Line> = found
+            .iter()
+            .skip(self.scroll)
+            .take(self.height)
+            .map(|(line, style)| Line::styled(line.clone(), *style))
+            .collect();
+        if found.is_empty() {
+            body.push(Line::styled("No matches", theme::dim()));
         }
-        let header = format!("{} lines | q: close", self.lines.len());
-        let columns = usize::from(area.width);
-        canvas
-            .buffer
-            .set_stringn(area.x, area.y, header, columns, theme::dim());
-        for (row, (line, style)) in area.rows().skip(1).zip(&self.lines[self.offset..]) {
-            canvas
-                .buffer
-                .set_stringn(row.x, row.y, line, columns, *style);
+        body.resize(self.height, Line::default());
+        Sheet {
+            title: "Release Notes".to_owned(),
+            width: Some(width),
+            header: vec![header],
+            body,
+            footer: Vec::new(),
+            focus: 0,
         }
+        .draw(canvas, &mut self.offset);
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let was_g = std::mem::take(&mut self.pending_g);
-        let scroll = match (key.code, ctrl) {
-            (KeyCode::Esc | KeyCode::Char('q'), false) => {
-                return context.push(Action::Close);
+        if let Some(input) = &mut self.search {
+            match key.code {
+                KeyCode::Enter => self.search = None,
+                KeyCode::Esc => {
+                    self.search = None;
+                    self.query.clear();
+                    self.scroll = 0;
+                }
+                _ => {
+                    if input.key(key) {
+                        input.text().clone_into(&mut self.query);
+                        self.scroll = 0;
+                    }
+                }
             }
-            (KeyCode::Char('g'), false) if !was_g => {
-                self.pending_g = true;
-                return;
-            }
-            (KeyCode::Char('g'), false) => Command::Move(Motion::Top),
-            (KeyCode::Char('G'), false) => Command::Move(Motion::Bottom),
-            (KeyCode::Char('j') | KeyCode::Down, false) => Command::Move(Motion::Down),
-            (KeyCode::Char('k') | KeyCode::Up, false) => Command::Move(Motion::Up),
-            (KeyCode::Char('d'), true) => Command::Page(Motion::Down, Page::Half),
-            (KeyCode::Char('u'), true) => Command::Page(Motion::Up, Page::Half),
-            (KeyCode::Char('f'), true) => Command::Page(Motion::Down, Page::Full),
-            (KeyCode::Char('b'), true) => Command::Page(Motion::Up, Page::Full),
-            _ => return,
-        };
-        self.scroll(scroll);
-    }
-}
-
-impl ReleaseNotes {
-    fn scroll(&mut self, command: Command) {
-        let (motion, count) = match command {
-            Command::Page(motion, Page::Half) => (motion, self.height / 2),
-            Command::Page(motion, Page::Full) => (motion, self.height),
-            Command::Move(motion) => (motion, 1),
-            _ => return,
-        };
-        self.offset = match motion {
-            Motion::Up => self.offset.saturating_sub(count),
-            Motion::Down => (self.offset + count).min(self.last_offset()),
-            Motion::Top => 0,
-            Motion::Bottom => self.last_offset(),
-        };
-    }
-
-    fn last_offset(&self) -> usize {
-        self.lines.len().saturating_sub(self.height)
+            return;
+        }
+        if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
+            // Scrolls the text itself: the box holds exactly one page of it.
+            let last = self.found().len().saturating_sub(self.height);
+            self.scroll = sheet::moved(self.scroll, last + 1, motion, self.height);
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => context.push(Action::Close),
+            KeyCode::Char('/') => self.search = Some(TextInput::new(&self.query)),
+            _ => {}
+        }
     }
 }
 

@@ -1,0 +1,94 @@
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+
+use crate::text;
+
+#[derive(Clone, Debug, Default)]
+pub struct TextInput {
+    text: String,
+    cursor: usize,
+}
+
+impl TextInput {
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            cursor: text.len(),
+            text,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// True when the text changed.
+    pub fn key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let before = &self.text[..self.cursor];
+        let previous = before.char_indices().next_back().map(|(start, _)| start);
+        let next = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map(|char| self.cursor + char.len_utf8());
+        match key.code {
+            KeyCode::Char('u') if ctrl && !alt => return self.cut_from(0),
+            KeyCode::Char('w') if ctrl && !alt => {
+                let trimmed = before.trim_end();
+                let start = trimmed
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |space| space + 1);
+                return self.cut_from(start);
+            }
+            // AltGr reaches Windows as Ctrl with Alt.
+            KeyCode::Char(char) if ctrl == alt && !char.is_control() => {
+                self.text.insert(self.cursor, char);
+                self.cursor += char.len_utf8();
+                return true;
+            }
+            KeyCode::Backspace if !alt => {
+                return previous.is_some_and(|start| self.cut_from(start));
+            }
+            KeyCode::Delete if !alt => {
+                if let Some(end) = next {
+                    self.text.replace_range(self.cursor..end, "");
+                    return true;
+                }
+            }
+            KeyCode::Left if !alt => self.cursor = previous.unwrap_or(0),
+            KeyCode::Right if !alt => self.cursor = next.unwrap_or(self.cursor),
+            _ => {}
+        }
+        false
+    }
+
+    fn cut_from(&mut self, start: usize) -> bool {
+        let cut = start < self.cursor;
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        cut
+    }
+
+    /// The part that fits in `columns` around the cursor, the cursor shown inverted.
+    pub fn spans(&self, columns: usize) -> Vec<Span<'static>> {
+        let mut before = &self.text[..self.cursor];
+        let at = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(String::from(" "), String::from);
+        let after = self.text.get(self.cursor + at.len()..).unwrap_or_default();
+        while text::width(before) + text::width(&at) > columns && !before.is_empty() {
+            let mut rest = before.chars();
+            rest.next();
+            before = rest.as_str();
+        }
+        let room = columns.saturating_sub(text::width(before) + text::width(&at));
+        vec![
+            before.to_owned().into(),
+            Span::styled(at, Style::new().add_modifier(Modifier::REVERSED)),
+            text::cut(after, room).to_owned().into(),
+        ]
+    }
+}

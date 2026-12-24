@@ -272,7 +272,11 @@ impl FileScreen {
         };
         let mut program = Program::new(program);
         program.args(words).arg(path);
-        context.push(Action::Edit(program));
+        context.push(Action::Edit {
+            program,
+            node: None,
+            report: true,
+        });
         self.edited = true;
     }
 
