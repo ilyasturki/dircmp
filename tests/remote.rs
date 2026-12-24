@@ -215,7 +215,7 @@ fn a_remote_that_cannot_be_mounted_says_why() {
     fake_rclone(&mut sandbox, "echo no such section >&2; exit 3");
     let answer = sandbox.answer(&["diff", "nowhere:left", "right"]);
     assert_eq!((answer.code, answer.out.as_str()), (Some(1), ""));
-    let expected = "Failed to mount nowhere:left: rclone exited with code 3.\nno such section\n";
+    let expected = "Failed to mount nowhere:left: no such section\n";
     assert!(answer.errors.ends_with(expected), "{answer:?}");
     assert_eq!(leftovers(&sandbox), [""; 0]);
 }
@@ -229,6 +229,42 @@ fn the_reason_of_a_failed_mount_is_shown_after_a_long_log() {
     );
     let answer = sandbox.answer(&["diff", "nowhere:left", "right"]);
     assert!(answer.errors.ends_with("\naccess denied\n"), "{answer:?}");
+}
+
+#[test]
+fn a_wrong_host_is_said_on_the_first_line() {
+    let mut sandbox = remote();
+    fake_rclone(
+        &mut sandbox,
+        r#"[ "$1" = lsjson ] && exit 1
+        echo '2026/01/02 03:04:05 NOTICE: :sftp{r2Qn-}: No host key validation is being performed.' >&2
+        echo '2026/01/02 03:04:05 CRITICAL: Failed to create file system for ":sftp,host=nosuchhost.invalid:/x": NewFs: couldn'"'"'t connect SSH: dial tcp: lookup nosuchhost.invalid: no such host' >&2
+        exit 1"#,
+    );
+    let answer = sandbox.answer(&["diff", "sftp://nosuchhost.invalid/x", "right"]);
+    let said: Vec<&str> = answer.errors.lines().collect();
+    let failure = said.iter().find(|line| line.starts_with("Failed")).unwrap();
+    assert_eq!(
+        *failure,
+        "Failed to mount sftp://nosuchhost.invalid/x: lookup nosuchhost.invalid: no such host"
+    );
+    assert!(
+        answer.errors.contains("No host key validation"),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_wrong_remote_folder_is_said_as_a_mount_that_failed() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = remote();
+    let answer = sandbox.answer(&["check", "left", "x:nowhere"]);
+    let expected = "Mounting x:nowhere...\nFailed to mount x:nowhere: directory not found";
+    answer.assert(1, "", expected);
+    assert_eq!(leftovers(&sandbox), [""; 0]);
 }
 
 #[test]

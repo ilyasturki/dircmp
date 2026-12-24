@@ -54,7 +54,7 @@ mod unix {
     use signal_hook::iterator::{Handle, Signals};
 
     use super::super::uploads::Uploads;
-    use super::super::{Remote, Report, refusal, report};
+    use super::super::{Remote, Report, cause, refusal, report};
 
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
@@ -89,7 +89,7 @@ mod unix {
             let failed = |why: String| format!("Failed to mount {label}: {why}");
             let mut point = self.start(spec, label, true)?;
             eprintln!("Mounting {label}...");
-            let remote = Remote::new(spec.to_owned());
+            let remote = Remote::new(spec.to_owned(), label.to_owned());
 
             let started = Instant::now();
             let mut retried = false;
@@ -224,7 +224,9 @@ mod unix {
                         None => "rclone was killed.".to_owned(),
                     };
                     Progress::Ended(match said.filter(|said| !said.is_empty()) {
-                        Some(said) => format!("{how}\n{said}"),
+                        // What the last line says first, rclone's whole log after it.
+                        Some(said) if cause(&said) == said => said,
+                        Some(said) => format!("{}\n{said}", cause(&said)),
                         None => format!(
                             "{how} Check that the remote path is valid and credentials are configured."
                         ),

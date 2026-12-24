@@ -21,6 +21,7 @@ const MISSING: &str = "rclone is required for remote paths but was not found.\nI
 #[derive(Debug)]
 pub struct Remote {
     spec: String,
+    label: String,
     first_listing: Mutex<Option<Listing>>,
 }
 
@@ -34,10 +35,11 @@ impl Eq for Remote {}
 
 impl Remote {
     #[cfg(unix)]
-    fn new(spec: String) -> Self {
+    fn new(spec: String, label: String) -> Self {
         let first = Listing::start(&spec).ok();
         Self {
             spec,
+            label,
             first_listing: Mutex::new(first),
         }
     }
@@ -48,11 +50,19 @@ impl Remote {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        // Only the first listing is part of opening the folder.
+        let opening = first.is_some();
         let listing = match first {
             Some(listing) => listing,
             None => Listing::start(&self.spec).map_err(|error| Stop::Failed(refusal(&error)))?,
         };
-        let mut folders = listing.wait(ignore, task)?;
+        let mut folders = listing.wait(ignore, task).map_err(|stop| match stop {
+            Stop::Failed(why) if opening => {
+                Stop::Failed(format!("Failed to mount {}: {why}", self.label))
+            }
+            Stop::Failed(why) => Stop::Failed(format!("rclone could not list the files: {why}")),
+            stop => stop,
+        })?;
         let mut pending = vec![(Tree::ROOT, String::new())];
         while let Some((folder, path)) = pending.pop() {
             let children: Vec<NewEntry> = folders.remove(&path).unwrap_or_default();
@@ -77,6 +87,29 @@ fn refusal(error: &io::Error) -> String {
         io::ErrorKind::NotFound => MISSING.to_owned(),
         _ => format!("rclone failed to start: {error}"),
     }
+}
+
+// The cause in rclone's last line, without the date, the level and what wraps it, short enough to
+// show beside an address at 100 columns.
+fn cause(said: &str) -> &str {
+    let mut cause = said.lines().last().unwrap_or_default();
+    if cause.starts_with(|first: char| first.is_ascii_digit()) {
+        cause = cause.split_once(": ").map_or(cause, |(_, rest)| rest);
+    }
+    // The quoted remote holds colons of its own.
+    if cause.starts_with("Failed to create file system for ") {
+        cause = cause.split_once("\": ").map_or(cause, |(_, rest)| rest);
+    }
+    if let Some((_, rest)) = cause.split_once("error in ListJSON: ") {
+        cause = rest;
+    }
+    while cause.len() > 48 {
+        let Some((_, rest)) = cause.split_once(": ") else {
+            break;
+        };
+        cause = rest;
+    }
+    cause
 }
 
 type Report = thread::JoinHandle<String>;

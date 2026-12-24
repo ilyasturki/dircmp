@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Report, report};
+use super::{Report, cause, report};
 use crate::engine::{Matcher, Stop, Task, is_staging};
 use crate::model::{Kind, NewEntry};
 
@@ -47,7 +47,7 @@ impl Listing {
     }
 
     pub fn wait(mut self, ignore: &Matcher, task: &Task) -> Result<Folders, Stop> {
-        let failed = |why: String| Stop::Failed(format!("rclone could not list the files: {why}"));
+        let failed = Stop::Failed;
         let output = loop {
             task.check()?;
             match self.output.recv_timeout(CANCEL_CHECK) {
@@ -63,7 +63,7 @@ impl Listing {
         if !status.success() {
             let report = self.report.take().and_then(|report| report.join().ok());
             let report = report.unwrap_or_default();
-            return Err(failed(report.lines().last().unwrap_or_default().to_owned()));
+            return Err(failed(cause(&report).to_owned()));
         }
         let listed: Vec<Value> =
             serde_json::from_slice(&output).map_err(|error| failed(error.to_string()))?;
