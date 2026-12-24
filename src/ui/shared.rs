@@ -57,10 +57,7 @@ struct Scan {
 impl Shared {
     pub fn new(paths: Paths, launch: Launch) -> Self {
         let config = Config::load(&paths);
-        let pair_file = PairFile::new(
-            &paths,
-            launch.roots.as_ref().map(|root| root.path.as_path()),
-        );
+        let pair_file = PairFile::new(&paths, launch.roots.as_ref().map(Root::lasting_name));
         Self {
             keymap: Keymap::new(&Overrides::load(&paths)),
             dates: DateFormat::new(config.date_locale.as_deref()),

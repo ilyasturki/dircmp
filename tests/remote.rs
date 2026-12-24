@@ -3,6 +3,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+use dircmp::settings::{PairFile, Paths};
+use dircmp::side::Sides;
+
 use crate::support::{BINARY, Sandbox, finish};
 
 fn can_mount() -> bool {
@@ -80,6 +83,41 @@ fn a_remote_opens_on_screen_and_its_mount_goes_on_quit() {
     screen.press("q");
     assert!(screen.wait_exit().success());
     assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_copy_to_a_remote_is_there_after_quitting_at_once() {
+    if !can_mount() {
+        return;
+    }
+    let sandbox = remote();
+    let mut screen = sandbox.open_with(&["x:left", "x:right"], 100, 24);
+    screen.wait_for("1 different file");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert_eq!(
+        fs::read(sandbox.path("right/p/changed")).unwrap(),
+        b"1\n2\n"
+    );
+}
+
+#[test]
+fn a_remote_pair_keeps_its_ignore_patterns_between_runs() {
+    if !can_mount() {
+        return;
+    }
+    let sandbox = remote();
+    let paths = Paths {
+        config: sandbox.path("config/dircmp"),
+        data: sandbox.path("data/dircmp"),
+        cache: sandbox.path("cache/dircmp"),
+    };
+    let pair = Sides::new(Path::new("x:left"), Path::new("x:right"));
+    PairFile::new(&paths, pair).append("changed").unwrap();
+    let answer = sandbox.answer(&["check", "--stat", "x:left", "x:right"]);
+    assert_eq!((answer.code, answer.out.as_str()), (Some(0), "Identical\n"));
 }
 
 #[test]

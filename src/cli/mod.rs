@@ -133,7 +133,7 @@ fn compare(roots: &Sides<Root>, args: &Args) -> Result<Comparison, Failure> {
         Matcher::none()
     } else {
         let paths = Paths::from_env();
-        let pair = PairFile::new(&paths, roots.as_ref().map(|root| root.path.as_path()));
+        let pair = PairFile::new(&paths, roots.as_ref().map(Root::lasting_name));
         let saved = IgnorePatterns::load(&paths, &pair);
         Matcher::new(saved.iter().chain(args.ignore.iter().map(String::as_str)))
     };

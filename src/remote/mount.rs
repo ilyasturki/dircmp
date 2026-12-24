@@ -78,12 +78,7 @@ mod unix {
         pub(super) fn mount(&self, spec: &str, label: &str) -> Result<(PathBuf, Remote), String> {
             self.unmount_on_signals();
             let failed = |why: String| format!("Failed to mount {label}: {why}");
-            let point = create_point().map_err(|error| failed(error.to_string()))?;
-            let mount = Mount::start(spec, point.clone()).map_err(|error| {
-                let _ = fs::remove_dir(&point);
-                refusal(&error)
-            })?;
-            active(&self.active).push(mount);
+            let point = self.start(spec, label)?;
             eprintln!("Mounting {label}...");
             let remote = Remote::new(spec.to_owned());
 
@@ -102,6 +97,19 @@ mod unix {
                     Progress::Waiting => thread::sleep(POLL),
                 }
             }
+        }
+
+        // Locked from the folder's creation on, so that a signal finds all there is to remove.
+        fn start(&self, spec: &str, label: &str) -> Result<PathBuf, String> {
+            let mut mounts = active(&self.active);
+            let point =
+                create_point().map_err(|error| format!("Failed to mount {label}: {error}"))?;
+            let mount = Mount::start(spec, point.clone()).map_err(|error| {
+                let _ = fs::remove_dir(&point);
+                refusal(&error)
+            })?;
+            mounts.push(mount);
+            Ok(point)
         }
 
         pub fn leave_signals(&self) {
@@ -141,7 +149,15 @@ mod unix {
     impl Mount {
         fn start(spec: &str, point: PathBuf) -> io::Result<Self> {
             let mut rclone = Command::new("rclone")
-                .args(["mount", "--vfs-cache-mode", "full", "--", spec])
+                // Any delay, and quitting right after a copy leaves it in rclone's cache.
+                .args([
+                    "mount",
+                    "--vfs-cache-mode",
+                    "full",
+                    "--vfs-write-back",
+                    "0s",
+                ])
+                .args(["--", spec])
                 .arg(&point)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

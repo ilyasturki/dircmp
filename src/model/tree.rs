@@ -30,6 +30,13 @@ pub struct Root {
     pub remote: Option<Arc<Remote>>,
 }
 
+impl Root {
+    pub fn lasting_name(&self) -> &Path {
+        // A remote's path is a mount point made anew on every run.
+        self.label.as_ref().map_or(&self.path, Path::new)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub target: PathBuf,

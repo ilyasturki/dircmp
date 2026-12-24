@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -27,13 +28,13 @@ pub(super) fn parse(argument: &OsStr) -> Option<String> {
 }
 
 fn sftp(rest: &str) -> Option<String> {
-    let (user, rest) = match rest.split_once('@') {
-        Some((user, rest)) => (Some(user).filter(|user| !user.is_empty()), rest),
-        None => (None, rest),
-    };
-    let (address, path) = match rest.find('/') {
+    let (authority, path) = match rest.find('/') {
         Some(start) => rest.split_at(start),
         None => (rest, "/"),
+    };
+    let (user, address) = match authority.rsplit_once('@') {
+        Some((user, address)) => (Some(user).filter(|user| !user.is_empty()), address),
+        None => (None, authority),
     };
     let (host, port) = match address.split_once(':') {
         Some((host, port)) => (host, Some(port)),
@@ -43,13 +44,22 @@ fn sftp(rest: &str) -> Option<String> {
     if host.is_empty() || !port.is_none_or(is_number) {
         return None;
     }
-    let mut options = format!("host={host}");
+    let mut options = format!("host={}", quoted(host));
     for (key, value) in [("user", user), ("port", port)] {
         if let Some(value) = value {
-            options += &format!(",{key}={value}");
+            options += &format!(",{key}={}", quoted(value));
         }
     }
     Some(format!(":sftp,{options}:{path}"))
+}
+
+// A bare comma would start another option, and `ssh=` runs any program.
+fn quoted(value: &str) -> Cow<'_, str> {
+    if value.contains([',', ':', '"', '\'']) {
+        format!("\"{}\"", value.replace('"', "\"\"")).into()
+    } else {
+        value.into()
+    }
 }
 
 #[cfg(test)]
@@ -65,6 +75,13 @@ mod tests {
                 "sftp://me@host:22/var/www",
                 ":sftp,host=host,user=me,port=22:/var/www",
             ),
+            ("sftp://host/backup@2024", ":sftp,host=host:/backup@2024"),
+            ("sftp://me@corp@host", ":sftp,host=host,user=me@corp:/"),
+            (
+                "sftp://host,ssh=touch x/",
+                ":sftp,host=\"host,ssh=touch x\":/",
+            ),
+            ("sftp://a\"b,c@host", ":sftp,host=host,user=\"a\"\"b,c\":/"),
             ("s3://bucket/prefix", ":s3:bucket/prefix"),
             ("gcs://bucket", ":gcs:bucket"),
             ("my-remote_2:path/to", "my-remote_2:path/to"),

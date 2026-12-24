@@ -12,7 +12,7 @@ pub use mount::Mounts;
 use listing::Listing;
 
 use crate::engine::{Matcher, Stop, Task};
-use crate::model::{NewEntry, Tree};
+use crate::model::{Kind, NewEntry, Tree};
 
 const MISSING: &str = "rclone is required for remote paths but was not found.\nInstall it from https://rclone.org/install/";
 
@@ -61,7 +61,7 @@ impl Remote {
                     "" => name.into_owned(),
                     path => format!("{path}/{name}"),
                 };
-                if folders.contains_key(&below) {
+                if tree.kind(id) == Kind::Folder && folders.contains_key(&below) {
                     pending.push((id, below));
                 }
             }
@@ -79,7 +79,7 @@ fn refusal(error: &io::Error) -> String {
 
 type Report = thread::JoinHandle<String>;
 
-// Read to the end whatever is kept: a full pipe would block rclone.
+// Read to the end: a full pipe would block rclone, and the reason it gave up comes last.
 fn report(child: &mut Child) -> Option<Report> {
     const KEPT: usize = 4096;
     let mut errors = child.stderr.take()?;
@@ -87,8 +87,8 @@ fn report(child: &mut Child) -> Option<Report> {
         let mut kept = Vec::new();
         let mut buffer = [0; 1024];
         while let Ok(length @ 1..) = errors.read(&mut buffer) {
-            let room = KEPT.saturating_sub(kept.len());
-            kept.extend_from_slice(&buffer[..length.min(room)]);
+            kept.extend_from_slice(&buffer[..length]);
+            kept.drain(..kept.len().saturating_sub(KEPT));
         }
         String::from_utf8_lossy(&kept).trim().to_owned()
     }))
