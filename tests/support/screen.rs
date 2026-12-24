@@ -21,6 +21,7 @@ pub struct Screen {
     child: Box<dyn Child + Send + Sync>,
     master: Option<Box<dyn MasterPty + Send>>,
     input: Arc<Mutex<Box<dyn Write + Send>>>,
+    last_sent: Mutex<Option<Instant>>,
     output: Shared<Output>,
     #[cfg_attr(not(unix), allow(dead_code))]
     hanging_up: Arc<AtomicBool>,
@@ -72,6 +73,7 @@ impl Screen {
             child,
             master: Some(pty.master),
             input,
+            last_sent: Mutex::new(None),
             output,
             hanging_up,
         }
@@ -137,16 +139,18 @@ impl Screen {
             let (key, after) = rest.split_at(length);
             self.send(key);
             rest = after;
-            if !rest.is_empty() {
-                std::thread::sleep(TYPING);
-            }
         }
     }
 
     pub fn send(&self, keys: &str) {
+        let mut last_sent = self.last_sent.lock().unwrap();
+        if let Some(last_sent) = last_sent.filter(|_| cfg!(windows)) {
+            std::thread::sleep(TYPING.saturating_sub(last_sent.elapsed()));
+        }
         let mut input = self.input.lock().unwrap();
         input.write_all(keys.as_bytes()).unwrap();
         input.flush().unwrap();
+        *last_sent = Some(Instant::now());
     }
 
     pub fn resize(&self, columns: u16, rows: u16) {
