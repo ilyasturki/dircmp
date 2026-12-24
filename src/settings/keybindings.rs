@@ -65,7 +65,7 @@ impl Overrides {
     pub fn unreadable(paths: &Paths) -> Option<String> {
         let path = paths.config.join(FILE);
         (path.exists() && read_json(&path).is_none())
-            .then(|| format!("Cannot read {}: default keys are used", path.display()))
+            .then(|| format!("Default keys are used. Cannot read: {}", path.display()))
     }
 
     pub fn save(&self, paths: &Paths) -> io::Result<()> {

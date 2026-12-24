@@ -710,6 +710,15 @@ fn an_unreadable_keybindings_file_is_said_and_kept_aside_before_being_replaced()
 }
 
 #[test]
+fn an_unreadable_keybindings_file_is_named_even_at_the_end_of_a_long_path() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/keybindings.json", "{ not json");
+    let screen = sandbox.open(60, 24);
+    screen.wait_for("Default keys are used. Cannot read: …");
+    screen.wait_for("keybindings.json");
+}
+
+#[test]
 fn the_key_shown_in_the_action_menu_runs_the_action() {
     let sandbox = Sandbox::new();
     sandbox.write("left/a.txt", "x");
