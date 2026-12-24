@@ -7,6 +7,7 @@ pub mod folder;
 mod icons;
 pub mod input;
 mod jobs;
+mod pasted;
 mod shared;
 mod terminal;
 mod view;

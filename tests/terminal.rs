@@ -218,17 +218,17 @@ fn a_closed_terminal_ends_a_copy_and_leaves_no_half_of_it() {
 }
 
 // As a terminal does it: the text is marked as a paste only for an app that asked for that.
-// Windows consoles hand a paste over as keys.
-#[cfg(unix)]
+// Windows consoles hand a paste over as keys, all at once.
 fn paste(screen: &crate::support::Screen, text: &str) {
     if screen.read(vt100::Screen::bracketed_paste) {
-        screen.press(&format!("\x1b[200~{text}\x1b[201~"));
+        screen.send(&format!("\x1b[200~{text}\x1b[201~"));
     } else {
-        screen.press(text);
+        let kept = |char: &char| !char.is_control() || matches!(char, '\r' | '\t');
+        let text: String = text.replace("\r\n", "\r").replace('\n', "\r");
+        screen.send(&text.chars().filter(kept).collect::<String>());
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn pasted_text_runs_no_command() {
     let sandbox = Sandbox::new();
@@ -242,7 +242,9 @@ fn pasted_text_runs_no_command() {
         assert_eq!(read("right/changed.txt"), "two two\n");
     };
 
-    for text in ["dy", "<div>", "> a quoted reply"] {
+    // As keys, two characters cannot be told from a shortcut.
+    let short = ["dy"].into_iter().filter(|_| cfg!(unix));
+    for text in short.chain(["dyes", "<div>", "> a quoted reply"]) {
         paste(&screen, text);
     }
     screen.press("?");
@@ -253,7 +255,7 @@ fn pasted_text_runs_no_command() {
 
     screen.press("d");
     screen.wait_for("Cancel (n)");
-    paste(&screen, "y");
+    paste(&screen, if cfg!(unix) { "y" } else { "yes" });
     screen.press("n");
     screen.wait_until("the dialog closed", |shown| {
         !shown.contents().contains("Cancel (n)")
@@ -264,7 +266,7 @@ fn pasted_text_runs_no_command() {
     screen.wait_until("the file screen", |shown| {
         !shown.contents().contains("1 diff")
     });
-    paste(&screen, ">q");
+    paste(&screen, if cfg!(unix) { ">q" } else { ">qq" });
     screen.press("?");
     screen.wait_for("Keybindings");
     assert!(screen.text().contains("two two"), "{}", screen.text());
@@ -274,7 +276,6 @@ fn pasted_text_runs_no_command() {
     assert!(!screen.read(vt100::Screen::bracketed_paste));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_paste_fills_the_focused_text_field() {
     let sandbox = Sandbox::new();

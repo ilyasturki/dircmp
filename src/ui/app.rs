@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io;
 use std::process::{Command as Program, ExitStatus};
 use std::time::{Duration, Instant};
@@ -5,7 +6,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::shared::Change;
-use super::{Action, Canvas, Context, Shared, Terminal, View};
+use super::{Action, Canvas, Context, Shared, Terminal, View, pasted};
 use crate::settings::ShortcutReader;
 
 const JOB_POLL: Duration = Duration::from_millis(8);
@@ -23,7 +24,40 @@ struct App {
     actions: Vec<Action>,
     quit: bool,
     resized: bool,
+    input: Input,
     signals: Signals,
+}
+
+struct Input {
+    gathered: VecDeque<Event>,
+    was_empty: Instant,
+}
+
+impl Input {
+    fn next(&mut self, wait: Duration) -> io::Result<Option<Event>> {
+        if let Some(event) = self.gathered.pop_front() {
+            return Ok(Some(event));
+        }
+        if !cfg!(windows) {
+            return read(wait);
+        }
+        let (first, behind) = match read(Duration::ZERO)? {
+            Some(first) => (Some(first), self.was_empty.elapsed()),
+            None => (read(wait)?, Duration::ZERO),
+        };
+        if let Some(first) = first {
+            self.gathered = pasted::gather(first, behind, read)?.into();
+        }
+        self.was_empty = Instant::now();
+        Ok(self.gathered.pop_front())
+    }
+}
+
+fn read(wait: Duration) -> io::Result<Option<Event>> {
+    match event::poll(wait)? {
+        true => event::read().map(Some),
+        false => Ok(None),
+    }
 }
 
 pub enum Exit {
@@ -41,6 +75,10 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         actions: Vec::new(),
         quit: false,
         resized: false,
+        input: Input {
+            gathered: VecDeque::new(),
+            was_empty: Instant::now(),
+        },
         signals,
     };
     let ended = app.drive(&mut terminal);
@@ -69,19 +107,19 @@ impl App {
             let jobs_running = self.shared.jobs.any_running()
                 || self.shared.jobs.finished() != finished
                 || self.shared.is_operating();
-            if event::poll(self.wait(jobs_running))? {
-                changed = true;
-                let frame_end = Instant::now() + FRAME;
-                loop {
-                    let views = self.views.len();
-                    self.event(&event::read()?);
-                    self.settle(terminal)?;
-                    // A dialog, or a new size, is drawn before the next key acts on it.
-                    let unseen = self.resized || self.views.len() > views;
-                    if self.quit || unseen || Instant::now() >= frame_end || !event::poll(DRAIN)? {
-                        break;
-                    }
+            let mut next = self.input.next(self.wait(jobs_running))?;
+            changed |= next.is_some();
+            let frame_end = Instant::now() + FRAME;
+            while let Some(event) = next {
+                let views = self.views.len();
+                self.event(&event);
+                self.settle(terminal)?;
+                // A dialog, or a new size, is drawn before the next key acts on it.
+                let unseen = self.resized || self.views.len() > views;
+                if self.quit || unseen || Instant::now() >= frame_end {
+                    break;
                 }
+                next = self.input.next(DRAIN)?;
             }
         }
     }

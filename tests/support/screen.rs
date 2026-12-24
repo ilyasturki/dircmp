@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const TYPING: Duration = Duration::from_millis(60);
 
 struct Output {
     parser: vt100::Parser,
@@ -117,7 +118,32 @@ impl Screen {
         }
     }
 
+    /// One key after the other: Windows takes keys that come together for a paste.
     pub fn press(&self, keys: &str) {
+        if cfg!(unix) {
+            return self.send(keys);
+        }
+        let mut rest = keys;
+        while let Some(first) = rest.chars().next() {
+            let length = match rest.starts_with("\x1b[") {
+                true => {
+                    2 + rest[2..]
+                        .find(|char: char| char.is_ascii_alphabetic())
+                        .unwrap()
+                        + 1
+                }
+                false => first.len_utf8(),
+            };
+            let (key, after) = rest.split_at(length);
+            self.send(key);
+            rest = after;
+            if !rest.is_empty() {
+                std::thread::sleep(TYPING);
+            }
+        }
+    }
+
+    pub fn send(&self, keys: &str) {
         let mut input = self.input.lock().unwrap();
         input.write_all(keys.as_bytes()).unwrap();
         input.flush().unwrap();

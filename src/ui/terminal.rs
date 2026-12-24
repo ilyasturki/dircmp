@@ -55,14 +55,18 @@ fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::Release);
     execute!(stdout(), EnterAlternateScreen, Hide).inspect_err(|_| leave())?;
-    // A Windows console without ANSI support refuses it, and sends a paste as keys anyway.
-    let _ = execute!(stdout(), EnableBracketedPaste);
+    // On Windows its marks would come as keys too, Esc first.
+    if !cfg!(windows) {
+        let _ = execute!(stdout(), EnableBracketedPaste);
+    }
     Ok(())
 }
 
 fn leave() {
     if ACTIVE.swap(false, Ordering::AcqRel) {
-        let _ = execute!(stdout(), DisableBracketedPaste);
+        if !cfg!(windows) {
+            let _ = execute!(stdout(), DisableBracketedPaste);
+        }
         let _ = execute!(stdout(), LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
         let _ = stdout().flush();

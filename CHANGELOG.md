@@ -12,7 +12,7 @@
 - An unknown option, and a missing or invalid value, are refused in one line naming it
 - Options go anywhere on the command line and take `--option=value`
 - Files are compared byte by byte, stopping at the first difference, instead of hashed
-- Pasted text goes into the text field in use, and does nothing anywhere else
+- Pasted text goes into the text field in use, and does nothing anywhere else; on Windows, where a paste comes as keys, from three characters on
 - `--no-ignore` ignores nothing, not even the `--ignore` patterns
 
 ### Fixed
