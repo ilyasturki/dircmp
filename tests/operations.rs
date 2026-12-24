@@ -199,6 +199,7 @@ fn copying_the_empty_side_of_a_row_deletes_the_other_and_undo_brings_it_back() {
 #[test]
 fn undo_after_a_swap_puts_the_file_back_in_the_folder_it_left() {
     let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "only left\n");
     sandbox.write("left/kept.txt", "same\n");
     sandbox.write("right/kept.txt", "same\n");
     let lone = sandbox.write("right/lone.txt", "only here\n");
@@ -209,9 +210,7 @@ fn undo_after_a_swap_puts_the_file_back_in_the_folder_it_left() {
 
     screen.press("zs");
     screen.wait_until("the folders swapped", |shown| {
-        let shown = shown.contents();
-        let header = shown.lines().next().unwrap_or_default();
-        header.find("right") < header.find("left")
+        find(shown, "a.txt").is_some_and(|(_, column)| column >= 50)
     });
     screen.press("u");
     screen.wait_for("lone.txt");
