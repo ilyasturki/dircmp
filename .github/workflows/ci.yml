@@ -8,47 +8,48 @@ jobs:
         runs-on: ubuntu-26.04
         steps:
             - uses: actions/checkout@v6
-            # For prettier.config.ts
-            - uses: actions/setup-node@v6
+            - uses: dtolnay/rust-toolchain@stable
               with:
-                  node-version: '22'
-            - uses: oven-sh/setup-bun@v2
-            - run: bun install --frozen-lockfile
-            - run: bun run test
-            - run: bun run typecheck
-            - run: bun run format:check
-            - run: bun run build
-            - run: bun run build:npm
-            - name: Smoke test (compiled binary)
+                  components: rustfmt, clippy
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@nextest
+            - run: cargo fmt --all --check
+            - run: cargo clippy --all-targets --locked -- -D warnings
+            - run: cargo nextest run --locked
+            - run: cargo build --release --locked
+            - name: Smoke test
               run: |
-                  ./dircmp --help
-                  ./dircmp --version
+                  ./target/release/dircmp --help
+                  ./target/release/dircmp --version
 
                   mkdir -p /tmp/dircmp-a /tmp/dircmp-b
                   echo "hello" > /tmp/dircmp-a/file.txt
                   echo "hello" > /tmp/dircmp-b/file.txt
 
-                  ./dircmp check /tmp/dircmp-a /tmp/dircmp-b
+                  ./target/release/dircmp check /tmp/dircmp-a /tmp/dircmp-b
 
                   echo "world" > /tmp/dircmp-b/file.txt
-                  ./dircmp check /tmp/dircmp-a /tmp/dircmp-b && exit 1 || true
+                  ./target/release/dircmp check /tmp/dircmp-a /tmp/dircmp-b && exit 1 || true
 
-                  ./dircmp diff --format json /tmp/dircmp-a /tmp/dircmp-b
-                  ./dircmp diff --stat /tmp/dircmp-a /tmp/dircmp-b
+                  ./target/release/dircmp diff --format json /tmp/dircmp-a /tmp/dircmp-b
+                  ./target/release/dircmp diff --stat /tmp/dircmp-a /tmp/dircmp-b
 
-                  ./dircmp completions bash | grep -q 'dircmp'
-                  ./dircmp completions zsh | grep -q 'dircmp'
-                  ./dircmp completions fish | grep -q 'dircmp'
-            - name: Smoke test (npm bundle)
-              run: |
-                  node dist/index.js --help
-                  node dist/index.js --version
-
-                  node dist/index.js check /tmp/dircmp-a /tmp/dircmp-a
-                  node dist/index.js check /tmp/dircmp-a /tmp/dircmp-b && exit 1 || true
-
-                  node dist/index.js diff --format json /tmp/dircmp-a /tmp/dircmp-b
-                  node dist/index.js diff --stat /tmp/dircmp-a /tmp/dircmp-b
+                  ./target/release/dircmp completions bash | grep -q 'dircmp'
+                  ./target/release/dircmp completions zsh | grep -q 'dircmp'
+                  ./target/release/dircmp completions fish | grep -q 'dircmp'
+    platforms:
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [macos-latest, windows-latest]
+        runs-on: ${{ matrix.os }}
+        steps:
+            - uses: actions/checkout@v6
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@nextest
+            - run: cargo build --locked
+            - run: cargo nextest run --locked
     nix-build:
         runs-on: ubuntu-26.04
         steps:
