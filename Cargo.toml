@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "Side-by-side directory and file diff for your terminal"
 authors = ["Ilyas Turki"]
 license = "MIT"
-homepage = "https://github.com/ilyasturki/dircmp"
 repository = "https://github.com/ilyasturki/dircmp"
 readme = "README.md"
 keywords = ["tui", "terminal", "diff", "directory", "compare"]
