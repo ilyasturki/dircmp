@@ -6,6 +6,8 @@ mod icons;
 pub mod input;
 mod jobs;
 mod shared;
+#[cfg(test)]
+mod sizes;
 mod terminal;
 mod view;
 pub mod widgets;

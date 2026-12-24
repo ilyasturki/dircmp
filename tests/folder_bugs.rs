@@ -466,7 +466,11 @@ fn narrow_panels_keep_the_names_and_cut_them_with_an_ellipsis() {
     sandbox.write("left/a/b/c/d/e/f/g/h/i/j/k/l/m/n/deepest", "x");
     let screen = sandbox.open(44, 40);
 
-    screen.wait_for("a-rather-…");
+    screen.wait_until("the long name cut at the end, with no size left", |shown| {
+        find(shown, "a-rather-long-").is_some()
+            && find(shown, "…").is_some()
+            && find(shown, "1 B").is_none()
+    });
     screen.press("zR");
     screen.wait_for("deep");
     screen.wait_until("every row on one line inside its panel", |shown| {

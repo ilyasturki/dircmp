@@ -260,3 +260,88 @@ fn a_tree_of_thousands_of_files_is_searched_filtered_and_jumped_through() {
         listed.iter().all(|name| find(shown, name).is_some()) && find(shown, "00000").is_none()
     });
 }
+
+#[test]
+fn a_narrow_panel_drops_the_date_then_the_size_for_every_row() {
+    // Each panel of 80 columns has 38 for a row.
+    for (long, size) in [(20, true), (31, false)] {
+        let sandbox = Sandbox::new();
+        let name = format!("{}.txt", "n".repeat(long));
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/{name}"), "seven b");
+            sandbox.write(&format!("{side}/a.txt"), "seven b");
+        }
+        let screen = sandbox.open(80, 24);
+        screen.wait_until("whole names and no date", |shown| {
+            let text = shown.contents();
+            text.contains(&name)
+                && text.contains("a.txt")
+                && text.contains("7 B") == size
+                && !text.contains(':')
+        });
+    }
+}
+
+#[test]
+fn the_reason_a_folder_cannot_be_read_wraps() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "x\n");
+    sandbox.write("right/a.txt", "x\n");
+    let screen = sandbox.open(30, 12);
+    screen.wait_for("a.txt");
+
+    std::fs::rename(sandbox.path("right"), sandbox.path("gone")).unwrap();
+    screen.press("r");
+    screen.wait_until("the whole reason", |shown| {
+        let words = shown.contents().replace('\n', " ");
+        words.contains("Error:") && words.contains("No such file or directory")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_empty_side_of_a_one_sided_row_is_red_and_an_identical_broken_link_dimmed() {
+    let sandbox = Sandbox::new();
+    for side in ["left", "right"] {
+        sandbox.write(&format!("{side}/same.txt"), "same\n");
+        std::os::unix::fs::symlink("nowhere", sandbox.path(&format!("{side}/broken"))).unwrap();
+    }
+    sandbox.write("right/only.txt", "right\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("only.txt");
+    // Rows: broken@, only.txt, same.txt
+    screen.press("j");
+
+    let red = vt100::Color::Idx(1);
+    screen.wait_until("a red bar on the side without the entry", |shown| {
+        find(shown, "only.txt").is_some_and(|(row, _)| {
+            let cell = shown.cell(row, 10).unwrap();
+            cell.inverse() && cell.fgcolor() == red
+        })
+    });
+    screen.read(|shown| {
+        let (row, column) = find(shown, "broken@").unwrap();
+        let icon = shown.cell(row, column + "broken@ ".len() as u16).unwrap();
+        assert_eq!((icon.fgcolor(), icon.dim()), (red, true));
+    });
+}
+
+#[test]
+fn a_refused_undo_keeps_the_name_of_the_file_in_sight() {
+    let sandbox = Sandbox::new();
+    let deep = "a-long-folder-name/".repeat(5);
+    sandbox.write(&format!("{deep}left/precious.txt"), "left\n");
+    sandbox.write(&format!("{deep}right/precious.txt"), "right, longer\n");
+    let roots = [format!("{deep}left"), format!("{deep}right")];
+    let screen = sandbox.open_with(&[&roots[0], &roots[1]], 100, 24);
+    screen.wait_for("1 diff");
+    screen.press(">");
+    screen.wait_for("0 diffs");
+
+    sandbox.write(&format!("{deep}right/precious.txt"), "changed since\n");
+    screen.press("u");
+    screen.wait_until("why, and which file", |shown| {
+        let text = shown.contents();
+        text.contains("Not undone. It changed since:") && text.contains("/right/precious.txt")
+    });
+}

@@ -1,0 +1,228 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+
+use super::dialogs::SortDialog;
+use super::dialogs::{self, Asking, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore};
+use super::file::{FilePair, FileScreen};
+use super::folder::FolderScreen;
+use super::{Action, Canvas, Context, Launch, Shared, View};
+use crate::command::Command;
+use crate::engine::Operation;
+use crate::model::{Comparison, NodeId, Root};
+use crate::settings::Paths;
+use crate::side::{Side, Sides};
+
+struct App {
+    folder: tempfile::TempDir,
+    long: String,
+    shared: Shared,
+}
+
+impl App {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let long = "very-long-name-".repeat(12);
+        for side in ["left", "right"] {
+            let root = folder.path().join(side);
+            std::fs::create_dir_all(root.join("folder/deeper")).unwrap();
+            std::fs::write(root.join("folder/deeper/same.txt"), "same\n").unwrap();
+            std::fs::write(root.join(&long), format!("{side} {long}\n").repeat(9)).unwrap();
+        }
+        std::fs::write(folder.path().join("left/folder/only-left 🎉.txt"), "1\n").unwrap();
+        let paths = Paths {
+            config: folder.path().join("config"),
+            data: folder.path().join("data"),
+            cache: folder.path().join("cache"),
+        };
+        let launch = Launch {
+            roots: Sides::from_fn(|side| Root {
+                path: folder.path().join(name(side)),
+                ..Root::default()
+            }),
+            ignore: true,
+            extra_ignore: Vec::new(),
+            follow_links: false,
+        };
+        let shared = Shared::new(paths, launch);
+        Self {
+            folder,
+            long,
+            shared,
+        }
+    }
+
+    fn scanned() -> Self {
+        let mut app = Self::new();
+        app.shared.rescan();
+        app.settle(&mut FolderScreen::default());
+        app
+    }
+
+    fn file(&self, side: Side) -> PathBuf {
+        self.folder.path().join(name(side)).join(&self.long)
+    }
+
+    // The first entry of the folders that the left side can delete.
+    fn entry(&self) -> (&Comparison, NodeId) {
+        let comparison = self.shared.comparison.as_ref().unwrap();
+        let id = comparison
+            .children(Comparison::ROOT)
+            .iter()
+            .find(|&&id| Operation::delete(comparison, id, Side::Left).is_some());
+        (comparison, *id.unwrap())
+    }
+
+    fn context<'a>(shared: &'a mut Shared, actions: &'a mut Vec<Action>) -> Context<'a> {
+        Context { shared, actions }
+    }
+
+    fn command(&mut self, view: &mut dyn View, command: Command) {
+        view.command(
+            command,
+            &mut Self::context(&mut self.shared, &mut Vec::new()),
+        );
+    }
+
+    fn keys(&mut self, view: &mut dyn View, keys: impl IntoIterator<Item = KeyCode>) {
+        for code in keys {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            view.key(key, &mut Self::context(&mut self.shared, &mut Vec::new()));
+        }
+    }
+
+    // Polls `view` until the jobs it started have ended.
+    fn settle(&mut self, view: &mut dyn View) {
+        let started = Instant::now();
+        loop {
+            let running = self.shared.jobs.any_running();
+            self.shared.poll_comparison();
+            view.poll(&mut Self::context(&mut self.shared, &mut Vec::new()));
+            if !running && !self.shared.is_scanning() {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the jobs never ended");
+            std::thread::yield_now();
+        }
+    }
+
+    fn draw_at_every_size(&mut self, view: &mut dyn View) {
+        for width in 1..=200 {
+            for height in 1..=12 {
+                let area = Rect::new(0, 0, width, height);
+                view.draw(&mut Canvas {
+                    area,
+                    buffer: &mut Buffer::empty(area),
+                    shared: &self.shared,
+                    on_top: true,
+                });
+            }
+        }
+    }
+}
+
+fn name(side: Side) -> &'static str {
+    match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    }
+}
+
+fn typed(text: &str) -> impl Iterator<Item = KeyCode> {
+    text.chars().map(KeyCode::Char)
+}
+
+#[test]
+fn the_folder_screen_draws_at_any_size() {
+    let mut app = App::new();
+    let mut screen = FolderScreen::default();
+    app.draw_at_every_size(&mut screen);
+
+    app.shared.rescan();
+    app.settle(&mut screen);
+    app.command(&mut screen, Command::ExpandAll);
+    app.command(&mut screen, Command::OpenSearch);
+    app.keys(&mut screen, typed("very"));
+    let long = app.long.clone();
+    app.shared
+        .show_toast(format!("Not undone. It changed since: /{long}/{long}"));
+    app.draw_at_every_size(&mut screen);
+    app.shared.error = Some(format!("/{long}: No such file or directory"));
+    app.draw_at_every_size(&mut screen);
+}
+
+#[test]
+fn the_dialogs_of_an_entry_draw_at_any_size() {
+    let mut app = App::scanned();
+    let (comparison, id) = app.entry();
+    let mut views: Vec<Box<dyn View>> = vec![
+        Box::new(ContextMenu::new(comparison, id, Side::Left)),
+        Box::new(QuickIgnore::new(&PathBuf::from(&app.long))),
+        Box::new(SortDialog::new(app.shared.sort.mode)),
+        Box::new(FilterDialog::new(app.shared.filter)),
+        Box::new(ConfirmDelete::new(
+            Operation::delete(comparison, id, Side::Left).unwrap(),
+            Asking::Delete,
+            Side::Left,
+        )),
+    ];
+    for view in &mut views {
+        app.draw_at_every_size(view.as_mut());
+    }
+}
+
+#[test]
+fn the_dialogs_that_take_text_draw_at_any_size() {
+    let mut app = App::scanned();
+    let long = app.long.clone();
+    let editing: [(Command, Vec<KeyCode>); 3] = [
+        (
+            Command::OpenKeybindings,
+            std::iter::once(KeyCode::Enter)
+                .chain(typed(&long))
+                .collect(),
+        ),
+        (
+            Command::OpenPreferences,
+            std::iter::once(KeyCode::Enter)
+                .chain(typed(&long))
+                .collect(),
+        ),
+        (
+            Command::OpenIgnore,
+            typed("a").chain(typed(&long)).collect(),
+        ),
+    ];
+    for (command, keys) in editing {
+        let mut view = dialogs::open(command, &app.shared).unwrap();
+        app.draw_at_every_size(view.as_mut());
+        app.keys(view.as_mut(), keys);
+        app.draw_at_every_size(view.as_mut());
+    }
+}
+
+#[test]
+fn help_and_release_notes_draw_at_any_size() {
+    let mut app = App::scanned();
+    for (command, search) in [
+        (Command::OpenHelp, "/pair"),
+        (Command::OpenReleaseNotes, "/fix"),
+    ] {
+        let mut view = dialogs::open(command, &app.shared).unwrap();
+        app.draw_at_every_size(view.as_mut());
+        app.keys(view.as_mut(), typed(search));
+        app.draw_at_every_size(view.as_mut());
+    }
+}
+
+#[test]
+fn the_file_screen_draws_at_any_size() {
+    let mut app = App::scanned();
+    let paths = Sides::from_fn(|side| app.file(side));
+    let mut screen = FileScreen::new(FilePair { paths, node: None });
+    app.settle(&mut screen);
+    app.draw_at_every_size(&mut screen);
+}

@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use super::FolderScreen;
 use super::rows::{self, Row};
 use crate::format;
-use crate::model::{Comparison, Direction, Kind, SortMode, Status};
+use crate::model::{Comparison, Direction, Kind, NodeId, SortMode, Status};
 use crate::settings::{FOLDER_HINTS, home};
 use crate::side::Side;
 use crate::ui::{Canvas, Shared, icons, widgets};
@@ -14,6 +14,7 @@ use crate::{text, theme};
 
 const INDENT: usize = 2;
 const MIN_NAME: usize = 8;
+const SIZE: usize = 7;
 const PAIR_MARK: &str = " [m]";
 
 impl FolderScreen {
@@ -25,24 +26,35 @@ impl FolderScreen {
             height: area.height.saturating_sub(bars),
             ..area
         };
+        // A line the screen has no room for is empty and inside it: nothing draws outside.
         let line = |index: u16| {
-            Rect {
+            let line = Rect {
                 y: area.y + panels.height + index,
                 height: 1,
                 ..area
+            };
+            if line.y < area.bottom() {
+                line
+            } else {
+                Rect {
+                    height: 0,
+                    width: 0,
+                    ..area
+                }
             }
-            .intersection(area)
         };
 
         if let Some(error) = &shared.error {
             let message = format!("Error: {}", text::escape(error));
-            canvas.buffer.set_stringn(
-                area.x,
-                area.y,
-                message,
-                usize::from(area.width),
-                Style::new().fg(theme::ERROR_TEXT),
-            );
+            let lines = text::wrap(&message, usize::from(area.width), "");
+            // The reason is at the end: it stays when the screen cannot hold it all.
+            let skipped = lines.len().saturating_sub(usize::from(area.height));
+            for (row, line) in area.rows().zip(&lines[skipped..]) {
+                let style = Style::new().fg(theme::ERROR_TEXT);
+                canvas
+                    .buffer
+                    .set_stringn(row.x, row.y, line, row.width.into(), style);
+            }
             return;
         }
         let Some(comparison) = shared.comparison.as_ref().filter(|_| !shared.is_scanning()) else {
@@ -81,13 +93,17 @@ impl FolderScreen {
                     theme::dim(),
                 );
             }
+            let shown = Panel {
+                side,
+                details: self.details_of(side, usize::from(inner.width), shared),
+            };
             for (y, (index, row)) in inner.rows().zip(self.rows.visible()) {
                 let highlight = match (index == self.rows.cursor(), focused) {
                     (false, _) => Highlight::None,
                     (true, true) => Highlight::Cursor,
                     (true, false) => Highlight::Shadow,
                 };
-                self.draw_row(canvas.buffer, y, row, side, highlight, shared);
+                self.draw_row(canvas.buffer, y, row, shown, highlight, shared);
             }
         }
 
@@ -97,18 +113,66 @@ impl FolderScreen {
         }
     }
 
+    // One choice for every row of a panel: the date goes first, then the size, and only then
+    // is a name cut.
+    fn details_of(&self, side: Side, columns: usize, shared: &Shared) -> Details {
+        let Some(comparison) = &shared.comparison else {
+            return Details::None;
+        };
+        let tree = comparison.tree(side);
+        let (mut names, mut date) = (0, 0);
+        for (_, row) in self.rows.visible() {
+            let Some(entry) = comparison.entry(row.id, side) else {
+                continue;
+            };
+            let kind = tree.kind(entry);
+            let icon = icons::entry(
+                &text::name(tree.name(entry)),
+                kind,
+                self.rows.is_expanded(row.id),
+                shared.config.nerd_font,
+            );
+            let slash = usize::from(matches!(kind, Kind::Folder | Kind::Symlink));
+            let broken = tree.link(entry).is_some_and(|link| link.broken);
+            let mark = self.marks_width(row.id, broken, comparison.error(row.id, side).is_some());
+            let name = text::width(&text::name(tree.name(entry))) + slash;
+            names = names.max(row.depth * INDENT + text::width(icon) + 1 + name + mark + 1);
+            if kind != Kind::Unreadable {
+                date = date.max(text::width(&shared.dates.format(tree.modified_ms(entry))));
+            }
+        }
+        if names + SIZE + 2 + date <= columns {
+            Details::Date(date)
+        } else if names + SIZE <= columns {
+            Details::Size
+        } else {
+            Details::None
+        }
+    }
+
+    fn marks_width(&self, id: NodeId, broken: bool, failed: bool) -> usize {
+        let error = if failed || broken { 2 } else { 0 };
+        let pair = if self.mark.is_some_and(|mark| mark.id == id) {
+            PAIR_MARK.len()
+        } else {
+            0
+        };
+        error + pair
+    }
+
     fn draw_row(
         &self,
         buffer: &mut Buffer,
         area: Rect,
         row: Row,
-        side: Side,
+        panel: Panel,
         highlight: Highlight,
         shared: &Shared,
     ) {
         let Some(comparison) = &shared.comparison else {
             return;
         };
+        let Panel { side, details } = panel;
         let selected = highlight == Highlight::Cursor;
         match highlight {
             Highlight::None => {}
@@ -120,6 +184,10 @@ impl FolderScreen {
             }
         }
         let Some(entry) = comparison.entry(row.id, side) else {
+            // The bar on the side that misses the entry is red.
+            if selected {
+                buffer.set_style(area, Style::new().fg(theme::ERROR_TEXT));
+            }
             return;
         };
         let tree = comparison.tree(side);
@@ -139,7 +207,8 @@ impl FolderScreen {
         if kind == Kind::Folder {
             style = style.add_modifier(Modifier::BOLD);
         }
-        if !failed && !paired && comparison.status(row.id) == Status::Identical {
+        let identical = !failed && !paired && comparison.status(row.id) == Status::Identical;
+        if identical {
             style = style.add_modifier(Modifier::DIM);
         }
         let colored = color.map_or(style, |color| style.fg(color));
@@ -162,11 +231,7 @@ impl FolderScreen {
         }
 
         let columns = usize::from(area.width);
-        let date = match kind {
-            Kind::Unreadable => String::new(),
-            _ => shared.dates.format(tree.modified_ms(entry)),
-        };
-        let size = format!("{:>7}", format::size(tree.size(entry)));
+        let size = format!("{:>SIZE$}", format::size(tree.size(entry)));
         let mark = if failed || broken { 2 } else { 0 };
         let marked = self.mark.is_some_and(|mark| mark.id == row.id);
         let pair_mark = if marked { PAIR_MARK.len() } else { 0 };
@@ -174,11 +239,17 @@ impl FolderScreen {
         let room = MIN_NAME.min(text::width(&name)) + mark + pair_mark + 1;
         // Deep rows give up indentation before their name.
         let start = (row.depth * INDENT).min(columns.saturating_sub(lead + room)) + lead;
-        let needed = start + room;
-        let details = [format!("{size}  {date}"), size, String::new()]
-            .into_iter()
-            .find(|details| needed + text::width(details) <= columns)
-            .unwrap_or_default();
+        let details = match details {
+            Details::Date(width) => {
+                let date = match kind {
+                    Kind::Unreadable => String::new(),
+                    _ => shared.dates.format(tree.modified_ms(entry)),
+                };
+                format!("{size}  {date:>width$}")
+            }
+            Details::Size => size,
+            Details::None => String::new(),
+        };
         let details_width = text::width(&details);
         let name_end = columns
             .saturating_sub(details_width + mark + pair_mark + usize::from(details_width > 0));
@@ -209,7 +280,10 @@ impl FolderScreen {
         }
         if mark > 0 {
             let after_name = (start + text::width(&name) + pair_mark).min(name_end) + 1;
-            let error = Style::new().fg(theme::ERROR_TEXT);
+            let mut error = Style::new().fg(theme::ERROR_TEXT);
+            if identical {
+                error = error.add_modifier(Modifier::DIM);
+            }
             put(after_name, icons::error(nerd_font), columns, error);
         }
         put(columns - details_width, &details, columns, name_style);
@@ -306,6 +380,20 @@ impl FolderScreen {
             ),
         );
     }
+}
+
+#[derive(Clone, Copy)]
+struct Panel {
+    side: Side,
+    details: Details,
+}
+
+#[derive(Clone, Copy)]
+enum Details {
+    // The width of the widest date.
+    Date(usize),
+    Size,
+    None,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
