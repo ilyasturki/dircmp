@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::ops::Range;
 
 use crate::command::Motion;
@@ -258,12 +259,10 @@ impl Rows {
             .iter()
             .map(|row| {
                 under.truncate(row.depth);
-                let named = under.last() == Some(&true)
-                    || query.is_empty()
-                    || Side::ALL.into_iter().any(|side| {
-                        let name = text::name(comparison.name(row.id, side));
-                        !matches(&name, &query).is_empty()
-                    });
+                let named = under.last() == Some(&true) || query.is_empty() || {
+                    let [left, right] = Side::ALL.map(|side| comparison.name(row.id, side));
+                    is_named(left, &query) || (right != left && is_named(right, &query))
+                };
                 under.push(named);
                 named
             })
@@ -320,6 +319,18 @@ fn walk(comparison: &Comparison, sort: &Sort, open: impl Fn(NodeId) -> bool) -> 
         }
     }
     rows
+}
+
+fn is_named(name: &OsStr, query: &[char]) -> bool {
+    let bytes = name.as_encoded_bytes();
+    // Printable ASCII is shown as it is: searched in place, it costs a frame nothing.
+    if bytes.iter().all(|byte| matches!(byte, b' '..=b'~')) && query.iter().all(char::is_ascii) {
+        return bytes.windows(query.len()).any(|at| {
+            let mut pairs = at.iter().zip(query);
+            pairs.all(|(byte, &wanted)| char::from(byte.to_ascii_lowercase()) == wanted)
+        });
+    }
+    !matches(&text::name(name), query).is_empty()
 }
 
 pub(super) fn fold(text: &str) -> Vec<char> {

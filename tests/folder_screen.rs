@@ -191,3 +191,26 @@ fn the_screen_answers_keys_while_a_big_copy_runs() {
     screen.wait_for("Focus left panel");
     assert!(!sandbox.path("right/folder").exists(), "the copy had ended");
 }
+
+#[test]
+fn search_finds_plain_and_accented_names_whatever_the_case() {
+    let sandbox = Sandbox::new();
+    for name in ["Report.TXT", "été.txt", "other.md"] {
+        sandbox.write(&format!("left/{name}"), "x");
+        sandbox.write(&format!("right/{name}"), "x");
+    }
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("other.md");
+
+    screen.press("/rePORT.t");
+    screen.wait_until("only the report", |shown| {
+        find(shown, "Report.TXT").is_some() && find(shown, "other.md").is_none()
+    });
+
+    screen.press("\x1b");
+    screen.wait_for("other.md");
+    screen.press("/ÉT");
+    screen.wait_until("only the accented name", |shown| {
+        find(shown, "été.txt").is_some() && find(shown, "other.md").is_none()
+    });
+}
