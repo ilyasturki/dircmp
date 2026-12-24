@@ -60,7 +60,7 @@ impl FolderScreen {
 
         self.sync(shared);
         self.rows
-            .resize(usize::from(panels.height.saturating_sub(2)).max(1));
+            .resize(usize::from(panels.height.saturating_sub(3)).max(1));
         for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
             let focused = canvas.on_top && shared.focus == side && self.search.is_none();
             let inner = widgets::panel(

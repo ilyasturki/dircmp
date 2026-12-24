@@ -123,3 +123,29 @@ fn m_on_an_entry_of_another_folder_drops_the_mark() {
         !shown.contents().contains("[pair:") && shown.contents().contains("same.txt")
     });
 }
+
+#[test]
+fn a_long_folder_keeps_the_old_blank_line_and_pages_by_what_it_shows() {
+    let sandbox = Sandbox::new();
+    for side in ["left", "right"] {
+        for index in 1..=60 {
+            sandbox.write(&format!("{side}/f{index:02}"), "x\n");
+        }
+    }
+    let screen = sandbox.open(80, 20);
+    screen.wait_for("f15");
+    assert!(!screen.text().contains("f16"));
+
+    screen.press("G");
+    screen.wait_until("the last 15", |shown| {
+        find(shown, "f46").is_some() && find(shown, "f45").is_none()
+    });
+
+    screen.press("zt");
+    screen.press("gg");
+    screen.wait_for("f01");
+    screen.press("\x04\x04\x04");
+    screen.wait_until("three half pages of 7 rows further", |shown| {
+        find(shown, "f22").is_some() && find(shown, "f23").is_none()
+    });
+}
