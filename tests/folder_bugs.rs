@@ -221,6 +221,60 @@ fn a_nested_one_sided_file_is_copied_under_its_folders_and_undone_without_leftov
 }
 
 #[test]
+fn copying_a_folder_asks_before_removing_and_keeps_ignored_entries() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/d/a", "new\n");
+    sandbox.write("right/d/a", "old\n");
+    sandbox.write("right/d/extra", "extra\n");
+    sandbox.write("right/d/node_modules/kept", "kept\n");
+    let screen = sandbox.open(100, 20);
+    screen.wait_for("d/");
+
+    screen.press(">");
+    screen.wait_for("Delete 1 file only in d from right panel?");
+    screen.press("n");
+    screen.wait_until("the question closed", |shown| {
+        find(shown, "Delete 1 file").is_none()
+    });
+    assert_eq!(read(&sandbox, "right/d/a"), "old\n");
+    assert_eq!(read(&sandbox, "right/d/extra"), "extra\n");
+
+    screen.press(">");
+    screen.wait_for("Delete 1 file only in d from right panel?");
+    screen.press("y");
+    screen.wait_for("0 diffs");
+
+    assert_eq!(read(&sandbox, "right/d/a"), "new\n");
+    assert!(!sandbox.path("right/d/extra").exists());
+    assert_eq!(read(&sandbox, "right/d/node_modules/kept"), "kept\n");
+}
+
+#[test]
+fn copying_a_file_over_a_folder_of_the_same_name_asks_first() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/x", "a file\n");
+    sandbox.write("right/x/inside", "in the folder\n");
+    let screen = sandbox.open(100, 20);
+    screen.wait_for("x/");
+
+    screen.press("j>");
+    screen.wait_for("Delete x from right panel?");
+    screen.wait_for("1 file will go with it");
+    screen.press("n");
+    screen.wait_until("the question closed", |shown| {
+        find(shown, "Delete x").is_none()
+    });
+    assert!(sandbox.path("right/x").is_dir());
+
+    screen.press(">");
+    screen.wait_for("Delete x from right panel?");
+    screen.press("y");
+    screen.wait_for("0 diffs");
+
+    assert!(sandbox.path("right/x").is_file());
+}
+
+#[test]
 fn a_pairing_survives_a_swap_and_a_refresh() {
     let sandbox = Sandbox::new();
     let screen = paired(&sandbox, 100);
