@@ -86,7 +86,7 @@ impl Sandbox {
         self.start(&program, &args, 100, 24)
     }
 
-    fn start(&self, program: &Path, args: &[&str], columns: u16, rows: u16) -> Screen {
+    pub fn start(&self, program: &Path, args: &[&str], columns: u16, rows: u16) -> Screen {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd::<&Path>(&self.root);

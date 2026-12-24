@@ -1,3 +1,5 @@
 tests/fixtures/** linguist-vendored
 tests/fixtures/right/edge-cases/line-ending-diff.md -text
 tests/settings/** -text
+*.sh text eol=lf
+bin/dircmp.js text eol=lf

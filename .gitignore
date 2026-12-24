@@ -7,3 +7,4 @@ result
 .dev/
 .prod/
 .claude/worktrees
+bin/dircmp-*

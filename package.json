@@ -19,47 +19,16 @@
         "directory",
         "compare",
         "file-manager",
-        "ink"
+        "folder"
     ],
     "bin": {
         "dircmp": "bin/dircmp.js"
     },
     "files": [
         "bin",
-        "dist",
         "CHANGELOG.md"
     ],
     "engines": {
-        "node": ">=22"
-    },
-    "scripts": {
-        "dev": "XDG_CONFIG_HOME=./.dev/config XDG_DATA_HOME=./.dev/data tsx src/index.tsx",
-        "dev:watch": "XDG_CONFIG_HOME=./.dev/config XDG_DATA_HOME=./.dev/data tsx --watch src/index.tsx",
-        "dev:prod": "XDG_CONFIG_HOME=./.prod/config XDG_DATA_HOME=./.prod/data tsx src/index.tsx",
-        "format": "prettier --write '**/*.{js,ts,jsx,tsx,vue,css,scss,html,json,md,yml}'",
-        "format:check": "prettier --check '**/*.{js,ts,jsx,tsx,vue,css,scss,html,json,md,yml}'",
-        "build": "bun scripts/build-binary.ts --outfile dircmp",
-        "build:npm": "bun build src/index.tsx --outfile dist/index.js --target=node --define process.env.DEV='\"false\"'",
-        "prepublishOnly": "bun run build:npm",
-        "test": "bun test",
-        "typecheck": "tsc --noEmit",
-        "version": "./scripts/update-nix-hash.sh && git add flake.nix CHANGELOG.md README.md"
-    },
-    "dependencies": {
-        "diff": "^9.0.0",
-        "ignore": "^7.0.17",
-        "ink": "^8.0.0",
-        "meow": "^14.1.0",
-        "react": "^19.3.1"
-    },
-    "devDependencies": {
-        "@ianvs/prettier-plugin-sort-imports": "^4.7.1",
-        "@types/bun": "^1.4.5",
-        "@types/node": "^26.6.11",
-        "@types/react": "^19.3.3",
-        "prettier": "^3.10.1",
-        "react-devtools-core": "^8.0.0",
-        "tsx": "^4.23.15",
-        "typescript": "^7.0.2"
+        "node": ">=18"
     }
 }
