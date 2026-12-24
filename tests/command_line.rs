@@ -240,12 +240,16 @@ fn spellings_that_1_5_2_took_still_answer() {
     let sandbox = differing();
     let help = sandbox.answer(&["--help"]);
     let diff = sandbox.answer(&["diff", "--help"]);
-    assert_eq!(sandbox.answer(&["-V"]), help);
+    for same in [&["-V"][..], &["check", "-V"], &["diff", "-V"], &["-hV"]] {
+        assert_eq!(sandbox.answer(same), help, "{same:?}");
+    }
     assert_eq!(sandbox.answer(&["-help"]), help);
     assert_eq!(sandbox.answer(&["diff", "-help"]), diff);
     let plain = sandbox.answer(&["diff", "left", "right"]);
-    let refused = sandbox.answer(&["diff", "left", "right", "--no-follow-symlinks"]);
-    assert_eq!((refused.code, &refused), (Some(0), &plain));
+    for option in ["--no-follow-symlinks", "-V"] {
+        let same = sandbox.answer(&["diff", "left", "right", option]);
+        assert_eq!((same.code, &same), (Some(0), &plain), "{option}");
+    }
 }
 
 #[cfg(unix)]

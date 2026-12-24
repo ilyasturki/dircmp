@@ -51,6 +51,8 @@ impl Args {
         while let Some(arg) = parser.next()? {
             match arg {
                 Arg::Short('h') => args.help = true,
+                // 1.5.2 took it for nothing, and so printed the help when nothing else was given.
+                Arg::Short('V') => {}
                 Arg::Short('v') => args.version = true,
                 Arg::Long("help") => args.help = switch(&mut parser, "--help")?,
                 Arg::Long("version") => args.version = switch(&mut parser, "--version")?,
@@ -109,11 +111,10 @@ impl Args {
     }
 }
 
-// 1.5.2 took `-help` for the help, and a lone `-V` got it the help too.
+// 1.5.2 took `-help` for the help.
 fn as_before(mut given: Vec<OsString>) -> Vec<OsString> {
-    let alone = given.len() == 1;
     for argument in given.iter_mut().take_while(|argument| *argument != "--") {
-        if argument == "-help" || (alone && argument == "-V") {
+        if argument == "-help" {
             *argument = "--help".into();
         }
     }
