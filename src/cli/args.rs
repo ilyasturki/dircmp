@@ -48,10 +48,10 @@ impl Args {
         let mut args = Self::default();
         while let Some(arg) = parser.next()? {
             match arg {
-                Arg::Short('h') | Arg::Long("help") => args.help = switch(&mut parser, "--help")?,
-                Arg::Short('v') | Arg::Long("version") => {
-                    args.version = switch(&mut parser, "--version")?
-                }
+                Arg::Short('h') => args.help = true,
+                Arg::Short('v') => args.version = true,
+                Arg::Long("help") => args.help = switch(&mut parser, "--help")?,
+                Arg::Long("version") => args.version = switch(&mut parser, "--version")?,
                 Arg::Long("no-ignore" | "noIgnore") => {
                     args.no_ignore = switch(&mut parser, "--no-ignore")?
                 }

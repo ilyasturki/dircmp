@@ -231,6 +231,8 @@ fn help_and_version_are_printed() {
     assert!(diff.out.contains("$ dircmp diff --format flat"), "{diff:?}");
     let check = sandbox.answer(&["check", "-h"]);
     assert!(check.out.contains("Silent comparison"), "{check:?}");
+    assert_eq!(sandbox.answer(&["-hv"]), sandbox.answer(&["-v"]));
+    assert_eq!(sandbox.answer(&["left", "right", "-vh"]), help);
 }
 
 #[test]
