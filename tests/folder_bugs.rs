@@ -131,9 +131,9 @@ fn a_paired_folder_hands_each_side_its_own_path_to_the_editor_the_clipboard_and_
         sandbox.path("bin").display(),
         std::env::var("PATH").unwrap()
     );
-    sandbox.set("PATH", path);
+    sandbox.set("PATH", &path);
     sandbox.set("WAYLAND_DISPLAY", "test");
-    sandbox.set("EDITOR", editor.display().to_string());
+    sandbox.set("EDITOR", &editor.display().to_string());
     sandbox.write(
         "config/dircmp/config.json",
         format!(r#"{{"diffCommand": "{}"}}"#, viewer.display()),
@@ -610,7 +610,7 @@ fn the_list_is_compared_again_after_the_editor() {
     sandbox.write("left/a.txt", "one\n");
     sandbox.write("right/a.txt", "two\n");
     let editor = sandbox.script("editor", "echo two > \"$1\"");
-    sandbox.set("EDITOR", editor.display().to_string());
+    sandbox.set("EDITOR", &editor.display().to_string());
     let screen = sandbox.open(100, 20);
     screen.wait_for("1 diff");
 
@@ -633,7 +633,7 @@ fn a_missing_editor_and_a_failing_one_are_said() {
     let screen = sandbox.open(100, 20);
     screen.wait_for("a.txt");
     screen.press("e");
-    screen.wait_for("Editor failed");
+    screen.wait_for("The editor false failed");
     screen.press("q");
 
     sandbox.set("EDITOR", "no-such-editor");

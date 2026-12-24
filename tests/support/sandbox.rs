@@ -93,7 +93,7 @@ impl Sandbox {
         }
     }
 
-    pub fn set(&mut self, name: &str, value: impl Into<String>) {
+    pub fn set(&mut self, name: &str, value: &str) {
         self.env.retain(|(set, _)| set != name);
         self.env.push((name.into(), value.into()));
     }
