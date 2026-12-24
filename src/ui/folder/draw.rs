@@ -85,7 +85,7 @@ impl FolderScreen {
                     (true, true) => Highlight::Cursor,
                     (true, false) => Highlight::Shadow,
                 };
-                self.draw_row(canvas.buffer, y, row, side, highlight, shared, comparison);
+                self.draw_row(canvas.buffer, y, row, side, highlight, shared);
             }
         }
 
@@ -95,7 +95,6 @@ impl FolderScreen {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_row(
         &self,
         buffer: &mut Buffer,
@@ -104,8 +103,10 @@ impl FolderScreen {
         side: Side,
         highlight: Highlight,
         shared: &Shared,
-        comparison: &Comparison,
     ) {
+        let Some(comparison) = &shared.comparison else {
+            return;
+        };
         let selected = highlight == Highlight::Cursor;
         match highlight {
             Highlight::None => {}
