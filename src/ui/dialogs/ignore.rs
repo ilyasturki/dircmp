@@ -152,7 +152,7 @@ impl IgnoreDialog {
             } else {
                 theme::dim()
             };
-            lines.push(Line::styled(" No patterns defined ", style));
+            lines.push(Span::styled(" No patterns defined ", style).into());
         }
         for (index, pattern) in list.iter().enumerate() {
             let chosen = here && index == self.index;
@@ -168,7 +168,7 @@ impl IgnoreDialog {
                         Style::new()
                     };
                     let pattern = text::escape(pattern);
-                    lines.push(Line::styled(format!(" {pattern} "), style));
+                    lines.push(Span::styled(format!(" {pattern} "), style).into());
                 }
             }
         }

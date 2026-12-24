@@ -62,7 +62,7 @@ impl FolderScreen {
         self.rows
             .resize(usize::from(panels.height.saturating_sub(2)).max(1));
         for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
-            let focused = canvas.on_top && shared.focus == side;
+            let focused = canvas.on_top && shared.focus == side && self.search.is_none();
             let inner = widgets::panel(
                 canvas.buffer,
                 panel,
@@ -197,8 +197,12 @@ impl FolderScreen {
             put(column, &shown[range], name_end, found);
         }
         if marked {
-            let magenta = name_style.fg(theme::ENTRY_PAIR_MARK);
-            put(start + text::width(&shown), PAIR_MARK, columns, magenta);
+            let magenta = name_style
+                .fg(theme::ENTRY_PAIR_MARK)
+                .remove_modifier(Modifier::BOLD | Modifier::DIM);
+            let after_name = start + text::width(&shown);
+            put(after_name, " ", columns, name_style);
+            put(after_name + 1, PAIR_MARK.trim_start(), columns, magenta);
         }
         if mark > 0 {
             let after_name = (start + text::width(&name) + pair_mark).min(name_end) + 1;
