@@ -63,6 +63,7 @@
 
 ### Performance
 
+- Moving, filtering, searching and expanding the folder tree stay instant on tens of thousands of files
 - Scanning and comparing use every core, both sides at once
 - Comparing large files takes a small, constant amount of memory
 - Ignored folders are never read
