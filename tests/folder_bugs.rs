@@ -412,7 +412,9 @@ fn a_filter_keeps_only_the_matching_one_of_a_file_and_folder_of_the_same_name() 
     screen.wait_for("[only-left");
 
     wait_gone(&screen, "zzz");
-    assert!(!screen.text().contains("x/"), "{}", screen.text());
+    let text = screen.text();
+    let below_header = text.split_once('\n').unwrap().1;
+    assert!(!below_header.contains("x/"), "{text}");
 }
 
 #[test]

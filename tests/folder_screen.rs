@@ -229,14 +229,16 @@ fn a_tree_of_thousands_of_files_is_searched_filtered_and_jumped_through() {
     let screen = sandbox.open(100, 24);
     screen.wait_for("many/");
 
+    let [changed, nested] = ["many/05000 ·", "other/deep/inside ·"]
+        .map(|path| path.replace('/', std::path::MAIN_SEPARATOR_STR));
     screen.press("]c");
-    screen.wait_for("many/05000 ·");
+    screen.wait_for(&changed);
     screen.press("]c");
-    screen.wait_for("other/deep/inside ·");
+    screen.wait_for(&nested);
     screen.press("]c");
     screen.wait_for("only in left");
     screen.press("[c");
-    screen.wait_for("other/deep/inside ·");
+    screen.wait_for(&nested);
 
     screen.press("zMgg");
     screen.press("zR");
