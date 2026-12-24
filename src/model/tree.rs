@@ -50,6 +50,8 @@ pub struct NewEntry {
     pub size: u64,
     pub modified_ms: i64,
     pub link: Option<Link>,
+    // The same number for what several followed links lead to, read once.
+    pub read: Option<u32>,
     pub error: Option<String>,
 }
 
@@ -72,6 +74,7 @@ pub struct Tree {
     child_ids: Vec<EntryId>,
     links: HashMap<EntryId, Link>,
     errors: HashMap<EntryId, String>,
+    reads: Vec<u32>,
 }
 
 impl Tree {
@@ -93,6 +96,7 @@ impl Tree {
             child_ids: Vec::new(),
             links: HashMap::new(),
             errors: HashMap::new(),
+            reads: vec![0],
         }
     }
 
@@ -185,6 +189,10 @@ impl Tree {
         self.errors.get(&id).map(String::as_str)
     }
 
+    pub(crate) fn read(&self, id: EntryId) -> Option<u32> {
+        self.reads.get(id.index()).copied()
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len() - 1
     }
@@ -234,6 +242,7 @@ impl Tree {
         names: &[OsString],
         update: &Tree,
     ) -> impl Fn(EntryId) -> EntryId + use<> {
+        self.reads.clear();
         let offset = self.entries.len() as u32 - 1;
         let moved = move |id: EntryId| EntryId(id.0 + offset);
         let shift = self.child_ids.len() as u32;
@@ -298,6 +307,11 @@ impl Tree {
 
     fn push(&mut self, parent: EntryId, new: NewEntry) -> EntryId {
         let id = EntryId(self.entries.len() as u32);
+        if let Some(read) = new.read
+            && self.reads.len() == self.entries.len()
+        {
+            self.reads.push(read);
+        }
         self.entries.push(Entry {
             name: new.name.into(),
             parent,

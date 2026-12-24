@@ -262,18 +262,94 @@ mod unix {
     }
 
     #[test]
-    fn links_that_double_at_every_folder_are_not_read_without_end() {
+    fn a_folder_reached_through_many_links_differs_in_each() {
+        let sandbox = Sandbox::new();
+        let mut expected = Vec::new();
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/shared/sub/cfg"), side);
+            for number in 1..=12 {
+                fs::create_dir(sandbox.path(&format!("{side}/pkg{number:02}"))).unwrap();
+                link(
+                    &sandbox,
+                    "../shared",
+                    &format!("{side}/pkg{number:02}/shared"),
+                );
+            }
+        }
+        let folders = (1..=12).map(|number| format!("pkg{number:02}/shared"));
+        for folder in folders.chain(["shared".to_owned()]) {
+            expected.extend(
+                folder
+                    .strip_suffix("/shared")
+                    .map(|above| format!("M {above}/")),
+            );
+            expected.push(format!("M {folder}/"));
+            expected.push(format!("M {folder}/sub/"));
+            expected.push(format!("M {folder}/sub/cfg  +1 -1"));
+        }
+        assert_eq!(flat(&sandbox, &["--follow-symlinks"]), expected);
+    }
+
+    #[test]
+    fn the_twelfth_link_leading_elsewhere_is_followed_too() {
+        let sandbox = Sandbox::new();
+        sandbox.write("A/f", "a");
+        sandbox.write("B/f", "b");
+        for side in ["left", "right"] {
+            for number in 1..=12 {
+                let elsewhere = side == "right" && number == 12;
+                fs::create_dir(sandbox.path(&format!("{side}/p{number:02}"))).unwrap();
+                link(
+                    &sandbox,
+                    if elsewhere { "../../B" } else { "../../A" },
+                    &format!("{side}/p{number:02}/dep"),
+                );
+            }
+        }
+        assert_eq!(
+            flat(&sandbox, &["--follow-symlinks"]),
+            ["M p12/", "M p12/dep/", "M p12/dep/f  +1 -1"]
+        );
+    }
+
+    #[test]
+    fn a_folder_ignored_by_one_path_is_seen_by_another() {
         let sandbox = Sandbox::new();
         for side in ["left", "right"] {
-            for depth in 0..16 {
-                sandbox.write(&format!("{side}/d{depth}/file"), "x");
-                sandbox.write(&format!("{side}/d{}/file", depth + 1), "x");
+            sandbox.write(&format!("{side}/shared/cfg"), side);
+            for name in ["a", "b"] {
+                fs::create_dir(sandbox.path(&format!("{side}/{name}"))).unwrap();
+                link(&sandbox, "../shared", &format!("{side}/{name}/to"));
+            }
+        }
+        let ignored = [
+            "--follow-symlinks",
+            "--ignore=/a/to/cfg",
+            "--ignore=/shared",
+        ];
+        assert_eq!(
+            flat(&sandbox, &ignored),
+            ["M b/", "M b/to/", "M b/to/cfg  +1 -1"]
+        );
+    }
+
+    fn double_at_every_folder(sandbox: &Sandbox, depth: usize) {
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/d{depth}/file"), "x");
+            for above in 0..depth {
+                sandbox.write(&format!("{side}/d{above}/file"), "x");
                 for name in ["a", "b"] {
-                    let target = format!("../d{}", depth + 1);
-                    link(&sandbox, &target, &format!("{side}/d{depth}/{name}"));
+                    let target = format!("../d{}", above + 1);
+                    link(sandbox, &target, &format!("{side}/d{above}/{name}"));
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_file_reached_through_many_links_is_read_once() {
+        let sandbox = Sandbox::new();
+        double_at_every_folder(&sandbox, 12);
         let request = Request {
             roots: Sides::from_fn(|side| {
                 Arc::new(Root {
@@ -293,13 +369,29 @@ mod unix {
         };
         let task = Task::default();
         let comparison = run(&request, &task).unwrap();
-        // Read through every link, each side would hold 2^16 folders.
-        assert!(task.scanned() < 2000, "{} entries", task.scanned());
         let counts = comparison.counts(dircmp::model::Comparison::ROOT);
         assert_eq!(counts.total(), 0);
-        let tree = comparison.tree(Side::Left);
-        let followed = tree.find(Path::new("d0/a/a/file"));
-        assert!(followed.is_some(), "the first links are followed");
+        assert_eq!(task.compared(), 13);
+        let deepest = Path::new("d0/a/b/a/b/a/b/a/b/a/b/a/b/file");
+        assert!(comparison.tree(Side::Left).find(deepest).is_some());
+    }
+
+    #[test]
+    fn links_that_double_without_end_are_refused_by_name() {
+        let sandbox = Sandbox::new();
+        double_at_every_folder(&sandbox, 40);
+        let folder = fs::canonicalize(sandbox.path("left")).unwrap();
+        let refused = format!(
+            "Links repeat more than a million entries: {}/d",
+            folder.display()
+        );
+        for command in ["check", "diff"] {
+            let answer = sandbox.answer(&[command, "--follow-symlinks", "left", "right"]);
+            assert_eq!((answer.code, answer.out.as_str()), (Some(1), ""));
+            assert!(answer.errors.starts_with(&refused), "{}", answer.errors);
+        }
+        let screen = sandbox.open_with(&["--follow-symlinks", "left", "right"], 100, 24);
+        screen.wait_for("Links repeat more than a million entries");
     }
 
     #[test]

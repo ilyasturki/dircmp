@@ -56,6 +56,14 @@ impl Folder {
     }
 }
 
+impl Found {
+    pub fn settle_identity(&mut self, folder: &Identity, name: &OsStr) {
+        if self.file_type == FileType::Folder {
+            self.identity = folder.join(name);
+        }
+    }
+}
+
 // Windows refuses access to what is being deleted until it is gone: a refusal counts once it lasts.
 fn settled<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for pause in [1, 4, 16] {

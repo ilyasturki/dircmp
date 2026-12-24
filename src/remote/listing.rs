@@ -111,6 +111,7 @@ fn sort_out(listed: &[Value], ignore: &Matcher, task: &Task) -> Result<Folders, 
                     .and_then(|time| time.parse::<jiff::Timestamp>().ok())
                     .map_or(0, jiff::Timestamp::as_millisecond),
                 link: None,
+                read: None,
                 error: None,
             });
     }

@@ -1,13 +1,15 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::folder::{FileType, Folder, Found, Identity};
 use super::operations::is_staging;
-use super::reason::{is_gone, reason};
-use super::workers::{self, Visited, for_each};
+use super::reason::{is_gone, reason, refused};
+use super::workers::{self, Visited};
 use super::{Matcher, Stop, Task};
 use crate::model::{EntryId, Kind, Link, NewEntry, Root, Tree};
 
@@ -18,11 +20,7 @@ pub struct ScanOptions {
 }
 
 pub fn scan(root: &Arc<Root>, options: &ScanOptions, task: &Task) -> Result<Tree, Stop> {
-    let scanner = Scanner {
-        root,
-        options,
-        task,
-    };
+    let scanner = Scanner::new(root, options, task);
     let Some(remote) = &root.remote else {
         return scanner.scan(Path::new(""), None);
     };
@@ -39,11 +37,7 @@ pub fn scan_names(
     options: &ScanOptions,
     task: &Task,
 ) -> Result<Tree, Stop> {
-    let scanner = Scanner {
-        root,
-        options,
-        task,
-    };
+    let scanner = Scanner::new(root, options, task);
     scanner.scan(parent, Some(names))
 }
 
@@ -51,29 +45,39 @@ struct Scanner<'a> {
     root: &'a Arc<Root>,
     options: &'a ScanOptions,
     task: &'a Task,
+    known: Mutex<HashMap<Identity, Arc<Contents>>>,
+    read: AtomicU32,
+    repeated: AtomicUsize,
 }
+
+// Links between a few folders can unfold into more entries than any machine holds.
+const MOST_REPEATED: usize = 1_000_000;
 
 struct Visit {
     folder: PathBuf,
+    identity: Option<Identity>,
     above: Option<Arc<Ancestor>>,
-    followed: Option<Followed>,
 }
-
-// A folder reached through a link: the entry at `index`, and what it was before being followed.
-struct Followed {
-    index: usize,
-    identity: Identity,
-    link: Found,
-    target: PathBuf,
-}
-
-// Links to one another, folders would be read without end: past this many times through links, a
-// folder's row stays a link.
-const MOST_FOLLOWED: u8 = 8;
 
 struct Ancestor {
     identity: Identity,
     above: Option<Arc<Ancestor>>,
+}
+
+// What a folder holds, whichever path leads to it.
+#[derive(Default)]
+struct Contents {
+    items: Vec<Item>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct Item {
+    name: OsString,
+    found: Result<Found, String>,
+    link: Option<Link>,
+    target: Option<Found>,
+    read: Option<u32>,
 }
 
 #[derive(Default)]
@@ -83,7 +87,18 @@ struct Listing {
     vanished: bool,
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
+    fn new(root: &'a Arc<Root>, options: &'a ScanOptions, task: &'a Task) -> Self {
+        Self {
+            root,
+            options,
+            task,
+            known: Mutex::default(),
+            read: AtomicU32::new(0),
+            repeated: AtomicUsize::new(0),
+        }
+    }
+
     fn scan(&self, base: &Path, names: Option<&[OsString]>) -> Result<Tree, Stop> {
         let path = self.path(base);
         let unreadable = |error| Stop::Failed(format!("{}: {}", path.display(), reason(&error)));
@@ -93,19 +108,20 @@ impl Scanner<'_> {
             let mut outer: Vec<&Path> = base.ancestors().skip(1).collect();
             while let Some(ancestor) = outer.pop() {
                 let folder = Folder::open(&self.path(ancestor)).map_err(unreadable)?;
-                above = below(above, &folder).map_err(unreadable)?;
+                let identity = folder.identity().map_err(unreadable)?;
+                above = Some(Arc::new(Ancestor { identity, above }));
             }
+            let identity = folder.identity().map_err(unreadable)?;
+            above = Some(Arc::new(Ancestor { identity, above }));
         }
-        let visit = Visit {
-            folder: base.to_owned(),
-            above,
-            followed: None,
-        };
-        let top = self.list(&mut folder, visit, names).map_err(unreadable)?;
-        let listings = match self.options.follow_links {
-            true => self.walk_by_level(top)?,
-            false => workers::walk(top, |visit| self.visit(visit))?,
-        };
+        let contents = self.read(&mut folder, base, names);
+        let top = self.list(
+            contents.items,
+            contents.error,
+            base.to_owned(),
+            above.as_ref(),
+        );
+        let listings = workers::walk(top, |visit| self.visit(visit))?;
         let mut tree = Tree::new(self.root.clone(), base.to_owned());
         fill(&mut tree, listings);
         Ok(tree)
@@ -113,8 +129,13 @@ impl Scanner<'_> {
 
     fn visit(&self, visit: Visit) -> Result<(Listing, Vec<Visit>), Stop> {
         self.task.check()?;
-        let listed = Folder::open(&self.path(&visit.folder))
-            .and_then(|mut folder| self.list(&mut folder, visit, None));
+        let listed = match self.options.follow_links {
+            true => self.visit_known(&visit)?,
+            false => Folder::open(&self.path(&visit.folder)).map(|mut folder| {
+                let contents = self.read(&mut folder, &visit.folder, None);
+                self.list(contents.items, contents.error, visit.folder, None)
+            }),
+        };
         Ok(listed.unwrap_or_else(|error| {
             let listing = Listing {
                 vanished: is_gone(&error),
@@ -125,55 +146,62 @@ impl Scanner<'_> {
         }))
     }
 
-    // Which links are followed is settled a level at a time, in the order of the names: the same
-    // on both sides, whichever folder the threads finish first.
-    fn walk_by_level(&self, top: (Listing, Vec<Visit>)) -> Result<Vec<Visited<Listing>>, Stop> {
-        let mut walked = Vec::new();
-        let mut followed: HashMap<Identity, u8> = HashMap::new();
-        let mut level = vec![top];
-        while !level.is_empty() {
-            let first_of_next = walked.len() + level.len();
-            let mut next = Vec::new();
-            for (mut listing, visits) in level {
-                let first_below = first_of_next + next.len();
-                for visit in visits {
-                    if let Some(link) = &visit.followed {
-                        let times = followed.entry(link.identity.to_owned()).or_default();
-                        if *times == MOST_FOLLOWED {
-                            unfollow(&mut listing.entries[link.index], link);
-                            continue;
-                        }
-                        *times += 1;
-                    }
-                    next.push(Mutex::new(Some(visit)));
-                }
-                walked.push(Visited {
-                    found: listing,
-                    first_below,
-                });
+    fn visit_known(&self, visit: &Visit) -> Result<io::Result<(Listing, Vec<Visit>)>, Stop> {
+        let known = visit.identity.as_ref().and_then(|identity| {
+            let contents = self.known().get(identity)?.clone();
+            Some((identity.to_owned(), contents, true))
+        });
+        let found = known.map_or_else(|| self.read_new(&visit.folder), Ok);
+        let (identity, contents, repeated) = match found {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        };
+        let above = Arc::new(Ancestor {
+            identity,
+            above: visit.above.clone(),
+        });
+        let items = contents.items.iter().cloned();
+        let listed = self.list(
+            items,
+            contents.error.clone(),
+            visit.folder.clone(),
+            Some(&above),
+        );
+        if repeated {
+            let count = listed.0.entries.len();
+            if self.repeated.fetch_add(count, Ordering::Relaxed) + count > MOST_REPEATED {
+                let path = self.path(&visit.folder);
+                let path = path.canonicalize().unwrap_or(path);
+                return Err(refused(&path, "Links repeat more than a million entries"));
             }
-            let listed: Vec<_> = next.iter().map(|_| Mutex::new(None)).collect();
-            for_each(
-                next.len(),
-                || (),
-                |(), index| {
-                    let visit = next[index]
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    if let Some(visit) = visit {
-                        let found = self.visit(visit)?;
-                        *listed[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
-                    }
-                    Ok(())
-                },
-            )?;
-            level = listed
-                .into_iter()
-                .filter_map(|found| found.into_inner().unwrap_or_else(PoisonError::into_inner))
-                .collect();
         }
-        Ok(walked)
+        Ok(Ok(listed))
+    }
+
+    fn read_new(&self, relative: &Path) -> io::Result<(Identity, Arc<Contents>, bool)> {
+        let mut folder = Folder::open(&self.path(relative))?;
+        let identity = folder.identity()?;
+        if let Some(contents) = self.known().get(&identity) {
+            return Ok((identity, contents.clone(), true));
+        }
+        let mut contents = self.read(&mut folder, relative, None);
+        for item in &mut contents.items {
+            if let Ok(found) = &mut item.found {
+                found.settle_identity(&identity, &item.name);
+            }
+        }
+        let contents = Arc::new(contents);
+        match self.known().entry(identity.to_owned()) {
+            Entry::Occupied(known) => Ok((identity, known.get().clone(), true)),
+            Entry::Vacant(place) => {
+                place.insert(contents.clone());
+                Ok((identity, contents, false))
+            }
+        }
+    }
+
+    fn known(&self) -> MutexGuard<'_, HashMap<Identity, Arc<Contents>>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn path(&self, relative: &Path) -> PathBuf {
@@ -184,17 +212,8 @@ impl Scanner<'_> {
         }
     }
 
-    fn list(
-        &self,
-        folder: &mut Folder,
-        visit: Visit,
-        names: Option<&[OsString]>,
-    ) -> io::Result<(Listing, Vec<Visit>)> {
-        let above = match self.options.follow_links {
-            true => below(visit.above, folder)?,
-            false => None,
-        };
-        let mut listing = Listing::default();
+    fn read(&self, folder: &mut Folder, relative: &Path, names: Option<&[OsString]>) -> Contents {
+        let mut contents = Contents::default();
         let mut found = Vec::new();
         match names {
             Some(names) => {
@@ -217,7 +236,7 @@ impl Scanner<'_> {
                     match name {
                         Ok(name) => found.push(name),
                         Err(error) => {
-                            listing.error = Some(reason(&error));
+                            contents.error = Some(reason(&error));
                             break;
                         }
                     }
@@ -225,124 +244,124 @@ impl Scanner<'_> {
                 found.retain(|(name, _)| !is_staging(name));
             }
         }
-        let mut path = visit.folder;
-        let mut entries = Vec::with_capacity(found.len());
+        found.sort_unstable_by(|(a, _), (b, _)| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        contents.items.reserve_exact(found.len());
+        let mut path = relative.to_owned();
         for (name, known) in found {
             path.push(&name);
-            let entry = self.read_entry(folder, name, known, &path, above.as_deref());
-            path.pop();
-            entries.extend(entry);
-        }
-        self.task.add_scanned(entries.len() as u64);
-        entries.sort_unstable_by(|(a, _), (b, _)| {
-            let (a, b) = (a.name.as_encoded_bytes(), b.name.as_encoded_bytes());
-            a.cmp(b)
-        });
-        let mut folders = Vec::new();
-        listing.entries.reserve_exact(entries.len());
-        for (index, (entry, mut followed)) in entries.into_iter().enumerate() {
-            if entry.kind == Kind::Folder {
-                if let Some(followed) = &mut followed {
-                    followed.index = index;
-                }
-                folders.push(Visit {
-                    folder: path.join(&entry.name),
-                    above: above.clone(),
-                    followed,
-                });
+            // Followed, a folder may be reached by another path, which is not ignored.
+            let is_ignored = |found| !self.options.follow_links && self.is_ignored(&path, found);
+            if !known.is_some_and(is_ignored) {
+                contents
+                    .items
+                    .extend(self.read_item(folder, name).filter(|item| {
+                        known.is_some()
+                            || !(item.found.as_ref()).is_ok_and(|found| is_ignored(found.file_type))
+                    }));
             }
-            listing.entries.push(entry);
+            path.pop();
         }
-        Ok((listing, folders))
+        contents
     }
 
-    fn read_entry(
-        &self,
-        folder: &Folder,
-        name: OsString,
-        known: Option<FileType>,
-        relative: &Path,
-        above: Option<&Ancestor>,
-    ) -> Option<(NewEntry, Option<Followed>)> {
-        let is_ignored = |found: FileType| {
-            self.options
-                .ignore
-                .is_ignored(relative, found == FileType::Folder)
-        };
-        if known.is_some_and(is_ignored) {
-            return None;
-        }
-        let mut found = match folder.find(&name) {
-            Ok(found) => found,
+    fn read_item(&self, folder: &Folder, name: OsString) -> Option<Item> {
+        let found = match folder.find(&name) {
             Err(error) if is_gone(&error) => return None,
-            Err(error) => {
-                let unreadable = NewEntry {
-                    name,
-                    kind: Kind::Unreadable,
-                    size: 0,
-                    modified_ms: 0,
-                    link: None,
-                    error: Some(reason(&error)),
-                };
-                return Some((unreadable, None));
-            }
+            found => found.map_err(|error| reason(&error)),
         };
-        if known.is_none() && is_ignored(found.file_type) {
-            return None;
-        }
         let mut link = None;
-        let mut followed = None;
-        if found.file_type == FileType::Symlink {
-            let target = folder.find_target(&name);
-            let broken = target.is_err();
-            match target {
-                Ok(target) if self.options.follow_links && !closes_loop(above, &target) => {
-                    if target.file_type == FileType::Folder {
-                        followed = Some(Followed {
-                            index: 0,
-                            identity: target.identity.to_owned(),
-                            target: folder.read_link(&name).unwrap_or_default(),
-                            link: found,
+        let mut target = None;
+        if found
+            .as_ref()
+            .is_ok_and(|found| found.file_type == FileType::Symlink)
+        {
+            target = folder.find_target(&name).ok();
+            link = Some(Link {
+                target: folder.read_link(&name).unwrap_or_default(),
+                broken: target.is_none(),
+            });
+        }
+        Some(Item {
+            name,
+            found,
+            link,
+            target,
+            read: (self.options.follow_links).then(|| self.read.fetch_add(1, Ordering::Relaxed)),
+        })
+    }
+
+    fn list(
+        &self,
+        items: impl IntoIterator<Item = Item>,
+        error: Option<String>,
+        mut path: PathBuf,
+        above: Option<&Arc<Ancestor>>,
+    ) -> (Listing, Vec<Visit>) {
+        let mut folders = Vec::new();
+        let mut entries = Vec::new();
+        for item in items {
+            let Item {
+                name,
+                found,
+                mut link,
+                target,
+                read,
+            } = item;
+            path.push(&name);
+            if self.options.follow_links
+                && let Ok(found) = &found
+                && self.is_ignored(&path, found.file_type)
+            {
+                path.pop();
+                continue;
+            }
+            let followed = target.filter(|target| {
+                self.options.follow_links && !closes_loop(above.map(Arc::as_ref), target)
+            });
+            if followed.is_some() {
+                link = None;
+            }
+            let mut entry = NewEntry {
+                name,
+                kind: Kind::Unreadable,
+                size: 0,
+                modified_ms: 0,
+                link,
+                read,
+                error: None,
+            };
+            match followed.map_or(found, Ok) {
+                Ok(found) => {
+                    entry.kind = found.file_type.kind();
+                    entry.modified_ms = found.modified_ms;
+                    if matches!(found.file_type, FileType::File | FileType::Symlink) {
+                        entry.size = found.size;
+                    }
+                    if found.file_type == FileType::Folder {
+                        folders.push(Visit {
+                            folder: path.clone(),
+                            identity: self.options.follow_links.then_some(found.identity),
+                            above: above.cloned(),
                         });
                     }
-                    found = target;
                 }
-                _ => {
-                    link = Some(Link {
-                        target: folder.read_link(&name).unwrap_or_default(),
-                        broken,
-                    });
-                }
+                Err(error) => entry.error = Some(error),
             }
+            path.pop();
+            entries.push(entry);
         }
-        let entry = NewEntry {
-            name,
-            kind: found.file_type.kind(),
-            size: match found.file_type {
-                FileType::File | FileType::Symlink => found.size,
-                FileType::Folder | FileType::Special => 0,
-            },
-            modified_ms: found.modified_ms,
-            link,
-            error: None,
+        self.task.add_scanned(entries.len() as u64);
+        let listing = Listing {
+            entries,
+            error,
+            vanished: false,
         };
-        Some((entry, followed))
+        (listing, folders)
     }
-}
 
-fn unfollow(entry: &mut NewEntry, followed: &Followed) {
-    entry.kind = followed.link.file_type.kind();
-    entry.size = followed.link.size;
-    entry.modified_ms = followed.link.modified_ms;
-    entry.link = Some(Link {
-        target: followed.target.clone(),
-        broken: false,
-    });
-}
-
-fn below(above: Option<Arc<Ancestor>>, folder: &Folder) -> io::Result<Option<Arc<Ancestor>>> {
-    let identity = folder.identity()?;
-    Ok(Some(Arc::new(Ancestor { identity, above })))
+    fn is_ignored(&self, relative: &Path, found: FileType) -> bool {
+        (self.options.ignore).is_ignored(relative, found == FileType::Folder)
+    }
 }
 
 fn closes_loop(above: Option<&Ancestor>, target: &Found) -> bool {

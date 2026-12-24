@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -34,9 +35,23 @@ pub(super) fn compare_contents(
     comparison: &Comparison,
     task: &Task,
 ) -> Result<Vec<Difference>, Stop> {
+    let mut first_of: HashMap<Sides<u32>, NodeId> = HashMap::new();
+    let mut repeats: Vec<(NodeId, NodeId)> = Vec::new();
+    let mut is_repeat = |id: NodeId| {
+        let read = |side: Side| comparison.tree(side).read(comparison.entry(id, side)?);
+        let (Some(left), Some(right)) = (read(Side::Left), read(Side::Right)) else {
+            return false;
+        };
+        let first = *first_of.entry(Sides::new(left, right)).or_insert(id);
+        if first != id {
+            repeats.push((first, id));
+        }
+        first != id
+    };
     let (large, small): (Vec<_>, Vec<_>) = comparison
         .nodes()
         .filter_map(|id| Some((id, same_size(comparison, id)?)))
+        .filter(|&(id, _)| !is_repeat(id))
         .map(|(id, size)| Candidate { id, size })
         .partition(|candidate| candidate.size > LARGE);
     let paths = |id| Sides::from_fn(|side| comparison.absolute_path(id, side));
@@ -62,7 +77,29 @@ pub(super) fn compare_contents(
     for &Candidate { id, size } in &large {
         record(id, same_large(&paths(id), size, task)?);
     }
-    Ok(found.into_inner().unwrap_or_else(PoisonError::into_inner))
+    let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if !repeats.is_empty() {
+        let firsts: HashMap<NodeId, usize> = (found.iter().enumerate())
+            .map(|(index, (id, _))| (*id, index))
+            .collect();
+        for (first, id) in repeats {
+            if let Some(&index) = firsts.get(&first) {
+                let result = match &found[index].1 {
+                    Ok(same) => Ok(*same),
+                    Err((side, error)) => Err((*side, again(error))),
+                };
+                found.push((id, result));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn again(error: &io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(error.kind(), error.to_string()),
+    }
 }
 
 pub(super) fn apply(comparison: &mut Comparison, found: Vec<Difference>) {

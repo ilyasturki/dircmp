@@ -68,6 +68,10 @@ impl Folder {
     }
 }
 
+impl Found {
+    pub fn settle_identity(&mut self, _folder: &Identity, _name: &OsStr) {}
+}
+
 fn identity(stat: &Stat) -> Identity {
     (stat.st_dev, stat.st_ino)
 }

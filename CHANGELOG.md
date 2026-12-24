@@ -19,7 +19,7 @@
 
 - On Windows, a file or folder deleted while the folders are read is left out instead of reported as "Permission denied"
 - With the trash on another disk, a folder holding a socket or a pipe is refused before anything moves, and the message names it
-- `--follow-symlinks` no longer grows without end on folders that link to one another: past eight times, a linked folder's row stays a link
+- `--follow-symlinks` stops with an error naming the folder when links between folders repeat more than a million entries, instead of growing without end
 - Folders renamed or deleted while they are compared are left out instead of counting as modified with « No such file or directory »
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first
 - `--no-follow-symlinks`, `-V` and `diff -help` are accepted again, as in 1.5.2
@@ -89,6 +89,7 @@
 - Scanning and comparing use every core, both sides at once
 - Comparing large files takes a small, constant amount of memory
 - Ignored folders are never read
+- With `--follow-symlinks`, a folder that several links lead to is read and compared once
 - `dircmp diff` and the change counts finish quickly on large rewritten files
 - The file diff stays quick on very large files and long lines: opening, moving and copying a hunk no longer slow down with the size
 
