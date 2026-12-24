@@ -14,7 +14,7 @@ Terminal TUI for comparing two directories side by side.
 
 I was a heavy Beyond Compare and Meld user, but coming from vim, their UX never felt right — my hands expect `hjkl`, not a mouse. I couldn't find a TUI directory differ worth using, so I built one for myself. Keybindings are vim-style by default and fully customizable.
 
-A note on the stack: dircmp is TypeScript + Ink + React. Go or Rust would be better suited for walking large trees, but TypeScript let me ship quickly. Performance on monorepo-scale trees hasn't been seriously stress-tested, and binary-file handling is minimal — it flags that files differ, but doesn't show you how.
+A note on the stack: I first wrote dircmp in TypeScript + Ink to ship quickly, then rewrote it in Rust + ratatui, because walking large trees deserves better. It's now a single native program. Binary-file handling is still minimal — it flags that files differ, but doesn't show you how.
 
 ## Features
 
@@ -43,6 +43,8 @@ npx @ilyasturki/dircmp <left-dir> <right-dir>
 npm install -g @ilyasturki/dircmp
 ```
 
+The package carries the native binaries for Linux, macOS and Windows; Node only starts them.
+
 ### Homebrew
 
 ```sh
@@ -52,7 +54,8 @@ brew install ilyasturki/dircmp/dircmp
 ### Arch Linux (AUR)
 
 ```sh
-yay -S dircmp
+yay -S dircmp      # builds from source
+yay -S dircmp-bin  # prebuilt binary
 ```
 
 ### Nix
@@ -73,11 +76,13 @@ Then add it to your installed packages:
 
 ```nix
 environment.systemPackages = [
-  inputs.dircmp.packages.${pkgs.system}.default
+  inputs.dircmp.packages.${pkgs.stdenv.hostPlatform.system}.default
 ];
 ```
 
 ### Build from source
+
+You need a [Rust toolchain](https://rustup.rs) (1.88 or newer).
 
 ```sh
 git clone https://github.com/ilyasturki/dircmp.git

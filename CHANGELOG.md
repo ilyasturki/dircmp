@@ -4,7 +4,7 @@
 
 ### Changed
 
-- dircmp is rewritten in Rust: one small native program
+- dircmp is rewritten in Rust as a single native program: no Node needed outside npm
 - An unknown option is refused instead of ignored
 
 ### Fixed
