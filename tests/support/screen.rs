@@ -194,7 +194,10 @@ impl Screen {
     }
 
     pub fn text(&self) -> String {
-        self.read(vt100::Screen::contents)
+        self.read(|screen| {
+            let rows: Vec<String> = screen.rows(0, screen.size().1.into()).collect();
+            rows.join("\n").trim_end().to_owned()
+        })
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&vt100::Screen) -> T) -> T {
