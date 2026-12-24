@@ -48,6 +48,18 @@
 - The scan duration no longer covers the footer of the file diff
 - A long message keeps the name of the file, and a narrow footer keeps the hunk number
 - Opening a file diff no longer stays on "Loading..." until a key is pressed
+- Closing the terminal window or cutting ssh quits dircmp instead of leaving it running on a full core
+- A burst of keys no longer freezes the screen until the next one
+- Editing, copying a path and opening an external diff inside paired folders use each side's own path
+- Swapped panels and pairings stay through every refresh
+- Quick ignore hides exactly the entry chosen, whatever characters its name holds
+- The cursor stays on its entry, and on screen, through sorting, filtering, searching and resizing
+- `]c` and `[c` no longer get stuck on a file and a folder of the same name
+- A compared folder that disappears is said, and `r` reads it again
+- Names stay readable in deep trees and with accents, CJK characters or control characters
+- Dialogs scroll when taller than the terminal and follow its size
+- A missing or failing editor, a taken key and an unreadable `keybindings.json` are said
+- `Ctrl+u` and `Ctrl+w` edit text fields, and the action menu's keys work
 
 ### Performance
 

@@ -94,7 +94,7 @@ impl View for FolderScreen {
         let focused = self
             .rows
             .focused()
-            .filter(|_| !context.shared.is_scanning());
+            .filter(|_| !context.shared.is_scanning() && context.shared.error.is_none());
         let shared = &mut *context.shared;
         match command {
             Command::Quit => context.push(Action::Quit),

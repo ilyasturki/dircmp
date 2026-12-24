@@ -126,6 +126,7 @@ impl Shared {
     fn scan_again(&mut self, announced: bool) {
         self.ignore = IgnorePatterns::load(&self.paths, &self.pair_file);
         self.refresh.clear();
+        self.error = None;
         let request = self.request();
         let job = self.jobs.start(move |task| engine::run(&request, task));
         self.scan = Some(Scan {
@@ -298,7 +299,6 @@ impl Shared {
                     return Some(Change::Scanned(self.comparison.replace(comparison)));
                 }
                 Err(Stop::Cancelled) => return None,
-                Err(Stop::Failed(error)) if self.comparison.is_some() => self.show_toast(error),
                 Err(Stop::Failed(error)) => self.error = Some(error),
             }
             return Some(Change::Unchanged);

@@ -47,7 +47,7 @@ impl QuickIgnore {
                 add(" (path)", anchored.clone());
                 add(" (name)", escape(name));
             } else {
-                add("", escape(name));
+                add("", anchored.clone());
             }
         }
         Self {

@@ -170,8 +170,11 @@ impl FolderScreen {
         let mark = if failed || broken { 2 } else { 0 };
         let marked = self.mark.is_some_and(|mark| mark.id == row.id);
         let pair_mark = if marked { PAIR_MARK.len() } else { 0 };
-        let start = row.depth * INDENT + text::width(icon) + 1;
-        let needed = start + MIN_NAME.min(text::width(&name)) + mark + pair_mark + 1;
+        let lead = text::width(icon) + 1;
+        let room = MIN_NAME.min(text::width(&name)) + mark + pair_mark + 1;
+        // Deep rows give up indentation before their name.
+        let start = (row.depth * INDENT).min(columns.saturating_sub(lead + room)) + lead;
+        let needed = start + room;
         let details = [format!("{size}  {date}"), size, String::new()]
             .into_iter()
             .find(|details| needed + text::width(details) <= columns)
