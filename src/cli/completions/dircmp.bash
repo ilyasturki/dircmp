@@ -23,7 +23,7 @@ _dircmp() {
     esac
 
     if [[ "$cur" == -* ]]; then
-        local opts="--help --version --no-ignore --ignore"
+        local opts="--help --version --no-ignore --ignore --follow-symlinks"
         case "$subcmd" in
             diff)  opts="$opts --format --only --stat" ;;
             check) opts="$opts --stat" ;;

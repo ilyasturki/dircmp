@@ -1,26 +1,352 @@
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
 use crate::support::Sandbox;
 
-#[test]
-fn check_and_diff_report_what_differs() {
+const USAGE: &str = "Usage: dircmp [diff|check] <left-dir> <right-dir>
+Run 'dircmp --help' for more information.";
+
+fn differing() -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.write("left/same.txt", "same\n");
     sandbox.write("right/same.txt", "same\n");
+    sandbox.write("left/p/changed.txt", "1\n2\n");
+    sandbox.write("right/p/changed.txt", "1\n3\n4\n");
+    sandbox.write("left/p/left.txt", "left");
+    sandbox.write("right/right.txt", "right");
+    sandbox
+}
 
-    let check = sandbox.run(&["check", "left", "right"]);
-    assert_eq!(check.status.code(), Some(0), "{check:?}");
+fn entries(sandbox: &Sandbox, options: &[&str]) -> Value {
+    let answer =
+        sandbox.answer(&[&["diff", "--format", "json", "left", "right"], options].concat());
+    assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+    serde_json::from_str(&answer.out).unwrap()
+}
 
-    sandbox.write("left/changed.txt", "one\n");
-    sandbox.write("right/changed.txt", "two\n");
-    sandbox.write("left/folder/only.txt", "left\n");
+fn native(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
 
-    let check = sandbox.run(&["check", "left", "right"]);
-    assert_eq!(check.status.code(), Some(1), "{check:?}");
+#[test]
+fn check_answers_with_its_exit_code() {
+    let sandbox = differing();
+    let summary = "1 modified, 1 only in left, 1 only in right";
+    sandbox
+        .answer(&["check", "left", "right"])
+        .assert(1, "", "");
+    sandbox
+        .answer(&["check", "--stat", "left", "right"])
+        .assert(1, summary, "");
+    sandbox.answer(&["check", "left", "left"]).assert(0, "", "");
+    sandbox
+        .answer(&["check", "--stat", "left", "left"])
+        .assert(0, "Identical", "");
+    sandbox
+        .answer(&["diff", "--stat", "left", "right"])
+        .assert(0, summary, "");
+}
 
-    let diff = sandbox.run(&["diff", "left", "right"]);
-    let listed = String::from_utf8(diff.stdout).unwrap();
-    assert!(listed.contains("changed.txt"), "{listed}");
-    assert!(listed.contains("folder"), "{listed}");
-    assert!(!listed.contains("same.txt"), "{listed}");
+#[test]
+fn diff_draws_a_tree_a_list_or_json() {
+    let sandbox = differing();
+    let (left, right) = (sandbox.path("left"), sandbox.path("right"));
+    let tree = format!(
+        "{}  ↔  {}\n\n  M p/\n  M   changed.txt  (4 B → 6 B, +2 -1)\n  -   left.txt  (4 B)\n  \
+         + right.txt  (5 B)\n\n1 modified, 1 only in left, 1 only in right",
+        left.display(),
+        right.display()
+    );
+    let [changed, only] = ["p/changed.txt", "p/left.txt"].map(native);
+    sandbox
+        .answer(&["diff", "left", "right"])
+        .assert(0, &tree, "");
+    let flat = format!("M p/\nM {changed}  +2 -1\n- {only}\n+ right.txt");
+    sandbox
+        .answer(&["diff", "--format=flat", "left", "right"])
+        .assert(0, &flat, "");
+    assert_eq!(
+        entries(&sandbox, &[]),
+        json!([
+            {"path": changed, "status": "modified", "type": "file",
+             "leftSize": 4, "rightSize": 6, "linesAdded": 2, "linesRemoved": 1},
+            {"path": only, "status": "only-left", "type": "file", "leftSize": 4},
+            {"path": "right.txt", "status": "only-right", "type": "file", "rightSize": 5},
+        ])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn json_gives_the_targets_of_links() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/file", "x");
+    std::os::unix::fs::symlink("file", sandbox.path("left/link")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", sandbox.path("right/link")).unwrap();
+    assert_eq!(
+        entries(&sandbox, &["--only=modified"]),
+        json!([{"path": "link", "status": "modified", "type": "symlink",
+                "leftSize": 4, "rightSize": 9,
+                "leftLinkTarget": "file", "rightLinkTarget": "elsewhere"}])
+    );
+    let followed = entries(&sandbox, &["--follow-symlinks", "--only=left-only"]);
+    assert_eq!(
+        followed[1],
+        json!({"path": "link", "status": "only-left", "type": "file", "leftSize": 1})
+    );
+}
+
+#[test]
+fn only_finds_entries_nested_in_folders_present_on_both_sides() {
+    let sandbox = differing();
+    let left = native("p/left.txt");
+    for name in ["left-only", "only-left"] {
+        let flat = ["diff", "--format=flat", "--only", name, "left", "right"];
+        sandbox.answer(&flat).assert(0, &format!("- {left}"), "");
+    }
+    let tree = sandbox.answer(&["diff", "--only=left-only", "left", "right"]);
+    assert_eq!(
+        tree.lines()[2..],
+        ["  M p/", "  -   left.txt  (4 B)", "", "1 only in left"]
+    );
+    let stat = |only| ["diff", "--stat", "--only", only, "left", "right"];
+    sandbox
+        .answer(&stat("left-only"))
+        .assert(0, "1 only in left", "");
+    sandbox
+        .answer(&stat("right-only"))
+        .assert(0, "1 only in right", "");
+    sandbox
+        .answer(&stat("modified"))
+        .assert(0, "1 modified", "");
+    let listed = entries(&sandbox, &["--only=right-only"]);
+    assert_eq!(listed[0]["path"], "right.txt");
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn options_go_anywhere_and_take_an_equals_sign() {
+    let sandbox = differing();
+    let expected = format!("M {}  +2 -1", native("p/changed.txt"));
+    for line in [
+        "diff --format flat --only modified --ignore p.x left right",
+        "--format=flat diff left --only=modified right",
+        "diff left right --only modified --format flat --stat=false",
+        "diff --stat --no-stat --format=flat --only=modified -- left right",
+    ] {
+        let arguments: Vec<&str> = line.split(' ').collect();
+        let answer = sandbox.answer(&arguments);
+        assert_eq!(answer.lines(), ["M p/", expected.as_str()], "{line}");
+    }
+}
+
+#[test]
+fn a_bad_command_line_is_refused_in_one_line_naming_the_culprit() {
+    let sandbox = differing();
+    let refused = [
+        (
+            "diff --format foo left right",
+            "Invalid --format value: \"foo\". Must be one of: tree, flat, json",
+        ),
+        (
+            "diff --only foo left right",
+            "Invalid --only value: \"foo\". Must be one of: modified, left-only, right-only",
+        ),
+        (
+            "diff --only= left right",
+            "Invalid --only value: \"\". Must be one of: modified, left-only, right-only",
+        ),
+        ("diff left right --only", "Missing value for --only"),
+        ("diff left right --ignore", "Missing value for --ignore"),
+        (
+            "diff left right --ignore --stat",
+            "Missing value for --ignore",
+        ),
+        (
+            "diff --format json --format flat left right",
+            "--format can only be given once",
+        ),
+        (
+            "check left right --folow-symlinks",
+            "invalid option '--folow-symlinks'",
+        ),
+        (
+            "check --folow-symlinks left right",
+            "invalid option '--folow-symlinks'",
+        ),
+        ("check left right -x", "invalid option '-x'"),
+        (
+            "check --stat=maybe left right",
+            "Invalid value for --stat: \"maybe\"",
+        ),
+    ];
+    for (line, message) in refused {
+        let arguments: Vec<&str> = line.split(' ').collect();
+        let answer = sandbox.answer(&arguments);
+        let found = (answer.code, answer.out.as_str(), answer.errors.trim_end());
+        assert_eq!(found, (Some(1), "", message), "{line}");
+    }
+    sandbox.answer(&["diff", "left"]).assert(1, "", USAGE);
+    sandbox
+        .answer(&["left", "right", "left"])
+        .assert(1, "", USAGE);
+}
+
+#[test]
+fn paths_that_cannot_be_compared_are_named() {
+    let sandbox = differing();
+    let missing = format!("Path not found: {}", sandbox.path("nowhere").display());
+    sandbox
+        .answer(&["diff", "nowhere", "right"])
+        .assert(1, "", &missing);
+    sandbox.answer(&["left", "nowhere"]).assert(1, "", &missing);
+    let mixed = "Cannot compare a file with a directory";
+    sandbox
+        .answer(&["diff", "left/same.txt", "right"])
+        .assert(1, "", mixed);
+}
+
+#[test]
+fn help_and_version_are_printed() {
+    let sandbox = Sandbox::new();
+    let version = env!("CARGO_PKG_VERSION");
+    sandbox.answer(&["--version"]).assert(0, version, "");
+    sandbox.answer(&["-v"]).assert(0, version, "");
+    sandbox
+        .answer(&["check", "--stat", "--version", "left", "right"])
+        .assert(0, "Identical", "");
+    let help = sandbox.answer(&["--help"]);
+    assert!(help.out.contains("Options for check"), "{help:?}");
+    for same in [
+        &["-h"][..],
+        &[],
+        &["diff"],
+        &["check"],
+        &["left", "right", "-h"],
+    ] {
+        assert_eq!(sandbox.answer(same), help, "{same:?}");
+    }
+    let diff = sandbox.answer(&["diff", "left", "right", "--help"]);
+    assert!(diff.out.contains("$ dircmp diff --format flat"), "{diff:?}");
+    let check = sandbox.answer(&["check", "-h"]);
+    assert!(check.out.contains("Silent comparison"), "{check:?}");
+}
+
+#[test]
+fn completions_offer_every_option_of_the_help() {
+    let sandbox = Sandbox::new();
+    let help = sandbox.answer(&["--help"]).out;
+    let options: Vec<&str> = help
+        .split_whitespace()
+        .filter(|word| word.starts_with("--") && word.len() > 2)
+        .map(|word| word.trim_matches(|char: char| !char.is_ascii_lowercase()))
+        .collect();
+    assert!(options.contains(&"follow-symlinks"));
+    for shell in ["bash", "zsh", "fish"] {
+        let script = sandbox.answer(&["completions", shell]);
+        assert_eq!(script.code, Some(0));
+        for option in &options {
+            assert!(script.out.contains(option), "{shell} lacks {option}");
+        }
+    }
+    let usage = "Usage: dircmp completions <shell>\n  Shells: bash, zsh, fish";
+    sandbox.answer(&["completions"]).assert(1, "", usage);
+    sandbox
+        .answer(&["completions", "tcsh"])
+        .assert(1, "", usage);
+}
+
+#[test]
+fn two_files_are_compared_byte_by_byte() {
+    let sandbox = Sandbox::new();
+    let pairs: [(&str, &[u8], &[u8], &str); 5] = [
+        ("text", b"1\n2\n", b"1\n3\n", "- 2\n+ 3"),
+        ("ending", b"a", b"a\n", "- a\n+ a"),
+        ("windows", b"a\r\n", b"a\n", "- a\r\n+ a"),
+        ("binary", b"a\0b\n", b"a\0c\n", "Binary files differ"),
+        ("same", b"\0\xff", b"\0\xff", "Files are identical"),
+    ];
+    for (name, left, right, expected) in pairs {
+        let sides = [
+            sandbox.write(&format!("left/{name}"), left),
+            sandbox.write(&format!("right/{name}"), right),
+        ];
+        let [left, right] = sides.each_ref().map(|path| path.to_str().unwrap());
+        let diff = sandbox.answer(&["diff", left, right]);
+        assert_eq!((diff.code, diff.errors.as_str()), (Some(0), ""), "{name}");
+        let shown = diff.out.replace("\x1b[0m", "").replace('\r', "\\r");
+        let shown: Vec<&str> = shown
+            .lines()
+            .map(|line| {
+                line.rsplit_once('m')
+                    .filter(|(start, _)| start.starts_with('\x1b'))
+                    .map_or(line, |(_, rest)| rest)
+            })
+            .collect();
+        assert_eq!(shown.join("\n"), expected.replace('\r', "\\r"), "{name}");
+
+        let same = name == "same";
+        let summary = if same { "Identical" } else { "1 modified" };
+        let check = sandbox.answer(&["check", "--stat", left, right]);
+        check.assert(i32::from(!same), summary, "");
+    }
+
+    sandbox.write("left/latin", b"\xe9\n");
+    sandbox.write("right/latin", b"\xe8\n");
+    let latin = sandbox.run(&["diff", "left/latin", "right/latin"]);
+    let has = |bytes: &[u8]| latin.stdout.windows(bytes.len()).any(|part| part == bytes);
+    assert!(has(b"- \xe9") && has(b"+ \xe8"), "{latin:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_named_in_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.write("right/file", "x");
+    let locked = sandbox.write("left/file", "y");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let named = format!("Permission denied: {}", locked.display());
+    for mode in ["diff", "check"] {
+        sandbox
+            .answer(&[mode, "left/file", "right/file"])
+            .assert(1, "", &named);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn control_characters_in_names_never_reach_the_terminal() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/clear\x1b[2J", "x");
+    sandbox.write("left/new\nline", "x");
+    for format in ["flat", "tree"] {
+        let answer = sandbox.answer(&["diff", "--format", format, "left", "right"]);
+        assert!(!answer.out.contains("\x1b[2J"), "{answer:?}");
+        assert!(answer.out.contains("clear\\u{1b}[2J"), "{answer:?}");
+        assert!(answer.out.contains("new\\nline"), "{answer:?}");
+    }
+    let paths = entries(&sandbox, &[]);
+    assert_eq!(paths[0]["path"], "clear\x1b[2J");
+    assert_eq!(paths[1]["path"], "new\nline");
+}
+
+#[test]
+fn a_large_rewritten_file_never_holds_diff_back() {
+    let sandbox = Sandbox::new();
+    let numbers = |from: u32| {
+        (from..from + 60_000)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    sandbox.write("left/big", numbers(1));
+    sandbox.write("right/big", numbers(100_001));
+    let started = Instant::now();
+    let answer = sandbox.answer(&["diff", "--format=flat", "left", "right"]);
+    assert!(answer.lines()[0].starts_with("M big"), "{answer:?}");
+    assert!(started.elapsed() < Duration::from_secs(15));
 }
 
 #[test]

@@ -12,6 +12,7 @@ _dircmp() {
         '(-v --version)'{-v,--version}'[Show version number]'
         '--no-ignore[Don'"'"'t apply ignore patterns]'
         '*--ignore[Add an ignore pattern]:pattern:'
+        '--follow-symlinks[Follow symbolic links as their targets]'
     )
 
     _arguments -C \

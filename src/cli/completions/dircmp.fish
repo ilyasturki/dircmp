@@ -37,6 +37,7 @@ complete -c dircmp -s h -l help -d 'Show help message'
 complete -c dircmp -s v -l version -d 'Show version number'
 complete -c dircmp -l no-ignore -d "Don't apply ignore patterns"
 complete -c dircmp -l ignore -x -d 'Add an ignore pattern'
+complete -c dircmp -l follow-symlinks -d 'Follow symbolic links as their targets'
 
 # diff options
 complete -c dircmp -n '__dircmp_subcmd = diff' -l format -x -a 'tree flat json' -d 'Output format'

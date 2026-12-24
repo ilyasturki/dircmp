@@ -1,0 +1,395 @@
+use std::fs;
+use std::time::{Duration, Instant};
+
+use crate::support::{Answer, Sandbox};
+
+fn check(sandbox: &Sandbox, options: &[&str]) -> Answer {
+    sandbox.answer(&[&["check", "--stat", "left", "right"], options].concat())
+}
+
+fn flat(sandbox: &Sandbox, options: &[&str]) -> Vec<String> {
+    let answer = sandbox.answer(&[&["diff", "--format=flat", "left", "right"], options].concat());
+    assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+    answer.lines()
+}
+
+#[test]
+fn an_empty_folder_counts_the_same_everywhere() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/shared/file", "same");
+    sandbox.write("right/shared/file", "same");
+    fs::create_dir_all(sandbox.path("left/shared/deep/empty")).unwrap();
+    fs::create_dir(sandbox.path("right/bare")).unwrap();
+    sandbox.write("left/new/a/one", "1");
+    sandbox.write("left/new/a/two", "2");
+
+    let summary = "3 only in left, 1 only in right";
+    check(&sandbox, &[]).assert(1, summary, "");
+    let stat = sandbox.answer(&["diff", "--stat", "left", "right"]);
+    stat.assert(0, summary, "");
+    assert_eq!(
+        flat(&sandbox, &[]),
+        [
+            "+ bare/",
+            "- new/",
+            "- new/a/",
+            "- new/a/one",
+            "- new/a/two",
+            "M shared/",
+            "- shared/deep/",
+            "- shared/deep/empty/",
+        ]
+    );
+    let json = sandbox.answer(&["diff", "--format=json", "left", "right"]);
+    let paths: Vec<serde_json::Value> = serde_json::from_str(&json.out).unwrap();
+    let paths: Vec<&str> = paths
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    let empty =
+        ["bare", "shared/deep/empty"].map(|path| path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    assert!(
+        empty.iter().all(|path| paths.contains(&path.as_str())),
+        "{paths:?}"
+    );
+    assert_eq!(paths.len(), 4);
+}
+
+#[test]
+fn a_file_and_a_folder_of_the_same_name_are_two_entries() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/name", "file");
+    sandbox.write("right/name/inside", "file");
+    assert_eq!(flat(&sandbox, &[]), ["+ name/", "+ name/inside", "- name"]);
+}
+
+#[test]
+fn names_are_listed_folders_first_ignoring_case_and_accents() {
+    let sandbox = Sandbox::new();
+    for name in [
+        "a10", "a2", "B", "a", "_x", "Zed", ".hidden", "é", "e", "f10", "F9", "zz/in",
+    ] {
+        sandbox.write(&format!("left/{name}"), "x");
+    }
+    let expected = [
+        "- zz/",
+        "- zz/in",
+        "- _x",
+        "- .hidden",
+        "- a",
+        "- a10",
+        "- a2",
+        "- B",
+        "- e",
+        "- é",
+        "- f10",
+        "- F9",
+        "- Zed",
+    ];
+    assert_eq!(flat(&sandbox, &[]), expected);
+}
+
+#[test]
+fn a_difference_is_found_wherever_it_is_in_the_file() {
+    let sandbox = Sandbox::new();
+    let mut contents = vec![7; 40 << 20];
+    for (name, position) in [
+        ("first", 0),
+        ("middle", 20_000_001),
+        ("last", contents.len() - 1),
+    ] {
+        sandbox.write(&format!("left/{name}"), &contents);
+        contents[position] = 8;
+        sandbox.write(&format!("right/{name}"), &contents);
+        contents[position] = 7;
+    }
+    sandbox.write("left/same", &contents);
+    sandbox.write("right/same", &contents);
+    check(&sandbox, &[]).assert(1, "3 modified", "");
+}
+
+#[test]
+fn thousands_of_folders_are_compared_in_a_moment() {
+    let sandbox = Sandbox::new();
+    for number in 0..8000 {
+        for side in ["left", "right"] {
+            let folder = sandbox.path(&format!("{side}/{number}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("file"), "x").unwrap();
+        }
+    }
+    let started = Instant::now();
+    check(&sandbox, &[]).assert(0, "Identical", "");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn entries_that_come_and_go_during_the_scan_never_stop_it() {
+    let sandbox = Sandbox::new();
+    for number in 0..3000 {
+        sandbox.write(&format!("left/stable/{number}"), "x");
+        sandbox.write(&format!("right/stable/{number}"), "x");
+    }
+    let churned = sandbox.path("left/churned");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let answers = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for number in 0..50 {
+                    let folder = churned.join(number.to_string());
+                    fs::create_dir_all(&folder).unwrap();
+                    fs::write(folder.join("file"), "x").unwrap();
+                }
+                fs::remove_dir_all(&churned).unwrap();
+            }
+        });
+        let answers: Vec<Answer> = (0..30).map(|_| check(&sandbox, &[])).collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        answers
+    });
+    for answer in answers {
+        assert_eq!(answer.errors, "");
+        let found = answer.out.trim_end();
+        assert!(
+            found == "Identical" || found.ends_with(" only in left"),
+            "{found}"
+        );
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::*;
+
+    struct Locked(PathBuf);
+
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    fn lock(sandbox: &Sandbox, path: &str, mode: u32) -> Locked {
+        let path = sandbox.path(path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        Locked(path)
+    }
+
+    fn link(sandbox: &Sandbox, target: &str, path: &str) {
+        symlink(target, sandbox.path(path)).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_named_and_never_identical() {
+        let sandbox = Sandbox::new();
+        let mut locked = Vec::new();
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/file"), format!("{side:5}"));
+            sandbox.write(&format!("{side}/folder/inside"), "x");
+            sandbox.write(&format!("{side}/closed/inside"), "x");
+        }
+        sandbox.write("left/lonely/inside", "x");
+        for path in [
+            "left/file",
+            "right/file",
+            "left/folder",
+            "right/folder",
+            "left/lonely",
+        ] {
+            locked.push(lock(&sandbox, path, 0o000));
+        }
+        locked.push(lock(&sandbox, "right/closed", 0o600));
+
+        let answer = check(&sandbox, &[]);
+        assert_eq!(answer.code, Some(1));
+        assert_eq!(answer.out, "3 modified, 1 only in left\n");
+        for path in [
+            "left/file",
+            "left/folder",
+            "left/lonely",
+            "right/closed/inside",
+        ] {
+            let named = format!("{}: Permission denied", sandbox.path(path).display());
+            assert!(
+                answer.errors.lines().any(|line| line == named),
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_opened_is_refused() {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/file", "x");
+        let _locked = lock(&sandbox, "right", 0o000);
+        let named = format!("{}: Permission denied", sandbox.path("right").display());
+        for mode in ["check", "diff"] {
+            sandbox
+                .answer(&[mode, "left", "right"])
+                .assert(1, "", &named);
+        }
+    }
+
+    #[test]
+    fn pipes_and_sockets_are_never_opened_nor_taken_for_files() {
+        let sandbox = Sandbox::new();
+        let make_pipe = |path: &str| {
+            let made = Command::new("mkfifo").arg(sandbox.path(path)).status();
+            assert!(made.unwrap().success());
+        };
+        make_pipe("left/both");
+        make_pipe("right/both");
+        make_pipe("left/pipe");
+        sandbox.write("right/pipe", "");
+        let _socket = UnixListener::bind(sandbox.path("left/socket")).unwrap();
+        sandbox.write("right/socket", "");
+        assert_eq!(
+            flat(&sandbox, &[]),
+            ["- pipe", "+ pipe", "- socket", "+ socket"]
+        );
+    }
+
+    #[test]
+    fn links_are_compared_by_their_target() {
+        let sandbox = Sandbox::new();
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/target"), "x");
+            sandbox.write(&format!("{side}/folder/inside"), side);
+            link(&sandbox, "target", &format!("{side}/same"));
+            link(&sandbox, "nowhere", &format!("{side}/same-broken"));
+            link(&sandbox, "folder", &format!("{side}/same-folder"));
+            link(
+                &sandbox,
+                &format!("nowhere-{side}"),
+                &format!("{side}/broken"),
+            );
+        }
+        link(&sandbox, "target", "left/moved");
+        link(&sandbox, "folder", "right/moved");
+        link(&sandbox, "target", "left/replaced");
+        sandbox.write("right/replaced", "x");
+        assert_eq!(
+            flat(&sandbox, &[]),
+            [
+                "M folder/",
+                "M folder/inside  +1 -1",
+                "M broken@",
+                "M moved@",
+                "- replaced@",
+                "+ replaced",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_followed_link_is_what_it_leads_to_and_a_broken_one_stays_a_link() {
+        let sandbox = Sandbox::new();
+        sandbox.write("a/inside", "one\n");
+        sandbox.write("b/inside", "two\n");
+        link(&sandbox, "../a", "left/folder");
+        link(&sandbox, "../b", "right/folder");
+        link(&sandbox, "../a/inside", "left/same");
+        link(&sandbox, "../left/../a/inside", "right/same");
+        link(&sandbox, "nowhere-a", "left/broken");
+        link(&sandbox, "nowhere-b", "right/broken");
+        link(&sandbox, "nowhere", "left/facing-empty");
+        sandbox.write("right/facing-empty", "");
+        link(&sandbox, "itself", "left/itself");
+        link(&sandbox, "itself", "right/itself");
+        link(&sandbox, "/dev/zero", "left/device");
+        link(&sandbox, "/dev/zero", "right/device");
+        assert_eq!(
+            flat(&sandbox, &["--follow-symlinks"]),
+            [
+                "M folder/",
+                "M folder/inside  +1 -1",
+                "M broken@",
+                "- facing-empty@",
+                "+ facing-empty",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_folder_above_is_listed_once() {
+        let sandbox = Sandbox::new();
+        for side in ["left", "right"] {
+            sandbox.write(&format!("{side}/file"), side);
+            fs::create_dir(sandbox.path(&format!("{side}/below"))).unwrap();
+            link(&sandbox, "..", &format!("{side}/below/up"));
+            link(&sandbox, ".", &format!("{side}/here"));
+            link(&sandbox, ".", &format!("{side}/again"));
+        }
+        assert_eq!(flat(&sandbox, &["--follow-symlinks"]), ["M file  +1 -1"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        use crate::support::{BINARY, finish};
+
+        use super::*;
+
+        #[test]
+        fn names_and_targets_of_any_bytes_are_told_apart() {
+            let sandbox = Sandbox::new();
+            let name = |side: &str, name: &[u8]| sandbox.path(side).join(OsStr::from_bytes(name));
+            fs::write(name("left", b"bad\xff"), "one\n").unwrap();
+            fs::write(name("right", b"bad\xff"), "two\n").unwrap();
+            fs::write(name("left", b"bad\xfe"), "x").unwrap();
+            for side in ["left", "right"] {
+                fs::create_dir(name(side, b"dir\xff")).unwrap();
+                fs::write(name(side, b"dir\xff/file"), "same").unwrap();
+            }
+            symlink(OsStr::from_bytes(b"to\xfe"), name("left", b"link")).unwrap();
+            symlink(OsStr::from_bytes(b"to\xff"), name("right", b"link")).unwrap();
+            assert_eq!(
+                flat(&sandbox, &[]),
+                ["- bad\u{fffd}", "M bad\u{fffd}  +1 -1", "M link@"]
+            );
+        }
+
+        #[test]
+        fn a_tree_deeper_than_the_longest_path_is_compared_to_its_end() {
+            let sandbox = Sandbox::new();
+            for side in ["left", "right"] {
+                let script = "n=$(printf 'n%.0s' $(seq 250)); \
+                    for i in $(seq 18); do mkdir $n && cd -P $n || exit 1; done; printf $0 > f";
+                let made = Command::new("bash")
+                    .args(["-c", script, &side[..1]])
+                    .current_dir(sandbox.path(side))
+                    .status();
+                assert!(made.unwrap().success());
+            }
+            check(&sandbox, &[]).assert(1, "1 modified", "");
+        }
+
+        #[test]
+        fn huge_files_are_compared_in_little_memory() {
+            let sandbox = Sandbox::new();
+            let size = |path: &str, megabytes: u64| {
+                let file = fs::File::create(sandbox.path(path)).unwrap();
+                file.set_len(megabytes << 20).unwrap();
+            };
+            for side in ["left", "right"] {
+                size(&format!("{side}/beyond-4g"), 4300);
+                size(&format!("{side}/large"), 1100);
+            }
+            let start = fs::File::options()
+                .write(true)
+                .open(sandbox.path("right/beyond-4g"));
+            std::os::unix::fs::FileExt::write_at(&start.unwrap(), b"x", 0).unwrap();
+
+            let limited = "ulimit -v 1000000; exec \"$0\" check --stat left right";
+            let answer = finish(sandbox.command("sh").args(["-c", limited, BINARY]));
+            Answer::from(answer).assert(1, "1 modified", "");
+        }
+    }
+}

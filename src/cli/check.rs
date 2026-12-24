@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::Failure;
-use crate::diff;
+use crate::engine::{self, Task};
 use crate::model::{Comparison, Counts};
 use crate::side::{Side, Sides};
 
@@ -24,8 +24,7 @@ pub(super) fn files(
     files: &Sides<PathBuf>,
     stat: bool,
 ) -> Result<ExitCode, Failure> {
-    let contents = Sides::try_from_fn(|side| diff::read(&files[side]))?;
-    let different = contents[Side::Left] != contents[Side::Right];
+    let different = !engine::same_files(files, &Task::default())?;
     if stat {
         writeln!(
             out,

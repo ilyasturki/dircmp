@@ -1,16 +1,58 @@
+use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 use tempfile::TempDir;
 
-use super::Screen;
+use super::{Answer, Screen};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_dircmp");
+pub const BINARY: &str = env!("CARGO_BIN_EXE_dircmp");
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn finish(command: &mut Command) -> Output {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut out, mut errors) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let read = |pipe: &mut dyn Read| {
+        let mut content = Vec::new();
+        pipe.read_to_end(&mut content).unwrap();
+        content
+    };
+    std::thread::scope(|threads| {
+        let stdout = threads.spawn(move || read(&mut out));
+        let stderr = threads.spawn(move || read(&mut errors));
+        let deadline = Instant::now() + PATIENCE;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("no answer within {PATIENCE:?}: {command:?}");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        Output {
+            status,
+            stdout: stdout.join().unwrap(),
+            stderr: stderr.join().unwrap(),
+        }
+    })
+}
 
 pub struct Sandbox {
     root: PathBuf,
     env: Vec<(String, String)>,
+    limit_memory: bool,
     _folder: TempDir,
 }
 
@@ -46,6 +88,7 @@ impl Sandbox {
         Self {
             root,
             env,
+            limit_memory: true,
             _folder: folder,
         }
     }
@@ -65,14 +108,44 @@ impl Sandbox {
         path
     }
 
-    pub fn run(&self, args: &[&str]) -> Output {
-        Command::new(BINARY)
-            .args(args)
+    pub fn set(&mut self, name: &str, value: &str) {
+        self.env.retain(|(known, _)| known != name);
+        self.env.push((name.to_owned(), value.to_owned()));
+    }
+
+    // rclone inherits the limit, and Go reserves more than it.
+    #[cfg(unix)]
+    pub fn lift_memory_limit(&mut self) {
+        self.limit_memory = false;
+    }
+
+    fn launcher(&self) -> (&'static str, Vec<&'static str>) {
+        if self.limit_memory && cfg!(target_os = "linux") {
+            // An endless scan must fail its test, not exhaust the machine.
+            let script = "ulimit -v 2000000; exec \"$0\" \"$@\"";
+            ("/bin/sh", vec!["-c", script, BINARY])
+        } else {
+            (BINARY, Vec::new())
+        }
+    }
+
+    pub fn run<A: AsRef<OsStr>>(&self, args: &[A]) -> Output {
+        let (program, before) = self.launcher();
+        let mut command = self.command(program);
+        finish(command.args(before).args(args))
+    }
+
+    pub fn answer<A: AsRef<OsStr>>(&self, args: &[A]) -> Answer {
+        self.run(args).into()
+    }
+
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
             .current_dir(&self.root)
             .env_clear()
-            .envs(self.env.iter().cloned())
-            .output()
-            .unwrap()
+            .envs(self.env.iter().cloned());
+        command
     }
 
     pub fn open(&self, columns: u16, rows: u16) -> Screen {
@@ -80,7 +153,9 @@ impl Sandbox {
     }
 
     pub fn open_with(&self, args: &[&str], columns: u16, rows: u16) -> Screen {
-        self.start(BINARY.as_ref(), args, columns, rows)
+        let (program, mut before) = self.launcher();
+        before.extend(args);
+        self.start(program.as_ref(), &before, columns, rows)
     }
 
     #[cfg(unix)]

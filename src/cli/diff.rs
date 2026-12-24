@@ -1,17 +1,22 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
-use super::args::Args;
+use super::args::Format;
 use super::{Failure, check};
 use crate::diff::{self, FileDifference, LineCounts};
-use crate::engine::Task;
+use crate::engine::{self, Stop, Task};
 use crate::model::{Comparison, Counts, Kind, NodeId, Sort, Status};
 use crate::side::{Side, Sides};
 use crate::theme::{self, BOLD, DIM, RESET};
 use crate::{format, text};
+
+// Both files are held in memory to count their lines.
+const MOST_COUNTED: u64 = 100 << 20;
+const SMALL: u64 = 1 << 20;
 
 struct Line {
     id: NodeId,
@@ -19,52 +24,52 @@ struct Line {
     lines: Option<LineCounts>,
 }
 
+pub(super) fn summary(
+    out: &mut impl Write,
+    comparison: &Comparison,
+    only: Option<Status>,
+) -> Result<ExitCode, Failure> {
+    writeln!(out, "{}", check::summary(&counts(comparison, only)))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(super) fn folders(
     out: &mut impl Write,
     comparison: &Comparison,
-    args: &Args,
+    format: Format,
     only: Option<Status>,
 ) -> Result<ExitCode, Failure> {
-    let mut lines = different(comparison, only);
-    let mut counts = Counts::default();
-    for line in &lines {
-        if !comparison.is_folder(line.id) {
-            match comparison.status(line.id) {
-                Status::Identical => {}
-                Status::Modified => counts.modified += 1,
-                Status::Only(side) => counts.only[side] += 1,
-            }
-        }
-    }
-    let summary = check::summary(&counts);
-    if args.stat {
-        writeln!(out, "{summary}")?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let format = args.format.as_deref().unwrap_or("tree");
-    if !["tree", "flat", "json"].contains(&format) {
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    count_lines(comparison, &mut lines);
+    let counts = counts(comparison, only);
+    let mut lines = different(comparison, format, only);
+    count_lines(comparison, &mut lines)?;
     match format {
-        "tree" => {
+        Format::Tree => {
             tree(out, comparison, &lines)?;
-            writeln!(out, "\n{DIM}{summary}{RESET}")?;
+            writeln!(out, "\n{DIM}{}{RESET}", check::summary(&counts))?;
         }
-        "flat" => flat(out, comparison, &lines)?,
-        _ => {
-            let entries = lines
-                .iter()
-                .filter(|line| !comparison.is_folder(line.id))
-                .map(|line| json(comparison, line))
-                .collect();
+        Format::Flat => flat(out, comparison, &lines)?,
+        Format::Json => {
+            let entries = lines.iter().map(|line| json(comparison, line)).collect();
             let json = serde_json::to_string_pretty(&Value::Array(entries))
                 .map_err(|error| error.to_string())?;
             writeln!(out, "{json}")?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn counts(comparison: &Comparison, only: Option<Status>) -> Counts {
+    let all = comparison.counts(Comparison::ROOT);
+    let mut counts = Counts::default();
+    if only.is_none_or(|only| only == Status::Modified) {
+        counts.modified = all.modified;
+    }
+    for side in Side::ALL {
+        if only.is_none_or(|only| only == Status::Only(side)) {
+            counts.only[side] = all.only[side];
+        }
+    }
+    counts
 }
 
 pub(super) fn files(out: &mut impl Write, files: &Sides<PathBuf>) -> Result<ExitCode, Failure> {
@@ -96,16 +101,28 @@ pub(super) fn files(out: &mut impl Write, files: &Sides<PathBuf>) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-fn different(comparison: &Comparison, only: Option<Status>) -> Vec<Line> {
+fn different(comparison: &Comparison, format: Format, only: Option<Status>) -> Vec<Line> {
     let sort = Sort::default();
+    let is_listed = |id| {
+        let status = comparison.status(id);
+        let is_leaf = comparison.children(id).is_empty();
+        if format == Format::Json && !is_leaf {
+            return false;
+        }
+        match only {
+            Some(Status::Only(side)) if status == Status::Modified && format == Format::Tree => {
+                comparison.counts(id).only[side] > 0
+            }
+            only => only.is_none_or(|only| only == status),
+        }
+    };
     let mut lines = Vec::new();
     let mut pending = vec![(Comparison::ROOT, 0)];
     while let Some((id, depth)) = pending.pop() {
-        if id != Comparison::ROOT {
-            let status = comparison.status(id);
-            if status == Status::Identical || only.is_some_and(|only| only != status) {
-                continue;
-            }
+        if comparison.status(id) == Status::Identical {
+            continue;
+        }
+        if id != Comparison::ROOT && is_listed(id) {
             lines.push(Line {
                 id,
                 depth: depth - 1,
@@ -123,21 +140,51 @@ fn different(comparison: &Comparison, only: Option<Status>) -> Vec<Line> {
     lines
 }
 
-fn count_lines(comparison: &Comparison, lines: &mut [Line]) {
-    let task = Task::default();
-    for line in lines {
-        let is_file = |side| {
-            comparison
-                .entry(line.id, side)
-                .is_some_and(|entry| comparison.tree(side).kind(entry) == Kind::File)
-        };
-        if Side::ALL.into_iter().all(is_file) {
-            let paths = Sides::from_fn(|side| comparison.absolute_path(line.id, side));
-            if let Ok(FileDifference::Lines(counts)) = diff::compare_files(&paths, &task) {
-                line.lines = Some(counts);
+fn count_lines(comparison: &Comparison, lines: &mut [Line]) -> Result<(), Stop> {
+    let mut countable: Vec<(u64, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let mut largest = 0;
+            for side in Side::ALL {
+                let tree = comparison.tree(side);
+                let entry = comparison.entry(line.id, side)?;
+                if tree.kind(entry) != Kind::File {
+                    return None;
+                }
+                largest = largest.max(tree.size(entry));
             }
+            (largest <= MOST_COUNTED).then_some((largest, index))
+        })
+        .collect();
+    countable.sort_unstable();
+    let small = countable.partition_point(|(size, _)| *size <= SMALL);
+
+    let task = Task::default();
+    let counted = Mutex::new(Vec::new());
+    let count = |index: usize| {
+        let paths = Sides::from_fn(|side| comparison.absolute_path(lines[index].id, side));
+        if let Ok(FileDifference::Lines(counts)) = diff::compare_files(&paths, &task) {
+            let mut counted = counted.lock().unwrap_or_else(PoisonError::into_inner);
+            counted.push((index, counts));
         }
+    };
+    let (small, large) = countable.split_at(small);
+    engine::for_each(
+        small.len(),
+        || (),
+        |(), nth| {
+            count(small[nth].1);
+            Ok(())
+        },
+    )?;
+    for &(_, index) in large {
+        count(index);
     }
+    for (index, counts) in counted.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        lines[index].lines = Some(counts);
+    }
+    Ok(())
 }
 
 fn tree(out: &mut impl Write, comparison: &Comparison, lines: &[Line]) -> std::io::Result<()> {

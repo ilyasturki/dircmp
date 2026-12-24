@@ -13,6 +13,7 @@ use target::Target;
 
 use crate::engine::{self, Matcher, Request, ScanOptions, Stop, Task};
 use crate::model::{CompareOptions, Comparison, Root};
+use crate::remote::Mounts;
 use crate::settings::{IgnorePatterns, PairFile, Paths};
 use crate::side::Sides;
 use crate::text;
@@ -92,15 +93,19 @@ fn run() -> Result<ExitCode, Failure> {
     let [left, right] = args.paths.as_slice() else {
         return Err(USAGE.to_owned().into());
     };
-    let only = args.only()?;
-    let target = target::resolve(Sides::new(left, right))?;
+    let (only, format) = (args.only()?, args.format()?);
+    let mounts = Mounts::default();
+    let target = target::resolve(Sides::new(left, right), &mounts)?;
     let mut out = io::BufWriter::new(stdout().lock());
     let code = match (args.mode, &target) {
         (Mode::Diff, Target::Files(files)) => diff::files(&mut out, files)?,
         (Mode::Check, Target::Files(files)) => check::files(&mut out, files, args.stat)?,
         (Mode::Diff, Target::Folders(roots)) => {
             let comparison = compare(roots, &args)?;
-            diff::folders(&mut out, &comparison, &args, only)?
+            match args.stat {
+                true => diff::summary(&mut out, &comparison, only)?,
+                false => diff::folders(&mut out, &comparison, format, only)?,
+            }
         }
         (Mode::Check, Target::Folders(roots)) => {
             let comparison = compare(roots, &args)?;
@@ -108,6 +113,7 @@ fn run() -> Result<ExitCode, Failure> {
         }
         (Mode::Interactive | Mode::Completions, _) => {
             drop(out);
+            mounts.leave_signals();
             return open(&target, args);
         }
     };
@@ -159,8 +165,7 @@ fn open(target: &Target, args: Args) -> Result<ExitCode, Failure> {
         Target::Folders(roots) => roots.clone(),
         Target::Files(files) => files.clone().map(|path| Root {
             path,
-            label: None,
-            remote: None,
+            ..Root::default()
         }),
     };
     let mut shared = Shared::new(

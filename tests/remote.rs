@@ -1,0 +1,131 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+use crate::support::{BINARY, Sandbox, finish};
+
+fn can_mount() -> bool {
+    let rclone = Command::new("rclone").arg("version").output();
+    let usable =
+        rclone.is_ok_and(|answer| answer.status.success()) && Path::new("/dev/fuse").exists();
+    if !usable {
+        eprintln!("rclone or FUSE is missing here: nothing was checked");
+    }
+    usable
+}
+
+fn remote() -> Sandbox {
+    let mut sandbox = Sandbox::new();
+    sandbox.lift_memory_limit();
+    fs::create_dir(sandbox.path("tmp")).unwrap();
+    let (temporary, target) = (sandbox.path("tmp"), sandbox.path(""));
+    sandbox.set("TMPDIR", temporary.to_str().unwrap());
+    sandbox.set("RCLONE_CONFIG_X_TYPE", "alias");
+    sandbox.set("RCLONE_CONFIG_X_REMOTE", target.to_str().unwrap());
+    sandbox.write("left/p/changed", "1\n2\n");
+    sandbox.write("right/p/changed", "1\n3\n");
+    sandbox.write("left/node_modules/hidden", "x");
+    sandbox.write("right/same", "x");
+    sandbox.write("left/same", "x");
+    sandbox
+}
+
+fn leftovers(sandbox: &Sandbox) -> Vec<String> {
+    let names = fs::read_dir(sandbox.path("tmp")).unwrap();
+    names
+        .map(|item| item.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+fn fake_rclone(sandbox: &mut Sandbox, script: &str) {
+    let program = sandbox.write("bin/rclone", format!("#!/bin/sh\n{script}\n"));
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    let folder = sandbox.path("bin");
+    let path = format!("{}:{}", folder.display(), std::env::var("PATH").unwrap());
+    sandbox.set("PATH", &path);
+}
+
+#[test]
+fn a_remote_folder_is_compared_and_its_mount_goes() {
+    if !can_mount() {
+        return;
+    }
+    let sandbox = remote();
+    let answer = sandbox.answer(&["diff", "x:left", "x:right"]);
+    let shown = "x:left  ↔  x:right\n\n  M p/\n  M   changed  (4 B → 4 B, +1 -1)\n\n1 modified";
+    let mut said: Vec<&str> = answer.errors.lines().collect();
+    said.sort_unstable();
+    assert_eq!(said, ["Mounting x:left...", "Mounting x:right..."]);
+    assert_eq!(
+        (answer.code, answer.lines().join("\n").as_str()),
+        (Some(0), shown)
+    );
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+
+    let mixed = sandbox.answer(&["check", "--stat", "left", "x:right"]);
+    assert_eq!((mixed.code, mixed.out.as_str()), (Some(1), "1 modified\n"));
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_remote_opens_on_screen_and_its_mount_goes_on_quit() {
+    if !can_mount() {
+        return;
+    }
+    let sandbox = remote();
+    let mut screen = sandbox.open_with(&["x:left", "x:right"], 100, 24);
+    screen.wait_for("1 different file");
+    assert_eq!(leftovers(&sandbox).len(), 2);
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn an_interrupted_comparison_leaves_no_mount() {
+    if !can_mount() {
+        return;
+    }
+    let sandbox = remote();
+    let interrupted = "\"$0\" diff x:left x:right >/dev/null 2>&1 & run=$!
+        until [ \"$(ls tmp | wc -l)\" = 2 ]; do :; done
+        kill -TERM $run; wait $run; echo $?";
+    let answer = finish(sandbox.command("bash").args(["-c", interrupted, BINARY]));
+    let code = String::from_utf8(answer.stdout).unwrap();
+    assert_eq!(code.trim(), "143");
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_remote_that_cannot_be_mounted_says_why() {
+    let mut sandbox = remote();
+    fake_rclone(&mut sandbox, "echo no such section >&2; exit 3");
+    let answer = sandbox.answer(&["diff", "nowhere:left", "right"]);
+    assert_eq!((answer.code, answer.out.as_str()), (Some(1), ""));
+    let expected = "Failed to mount nowhere:left: rclone exited with code 3.\nno such section\n";
+    assert!(answer.errors.ends_with(expected), "{answer:?}");
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_missing_rclone_is_said() {
+    let mut sandbox = remote();
+    sandbox.set("PATH", "/nowhere");
+    let said = "rclone is required for remote paths but was not found.\nInstall it from https://rclone.org/install/";
+    sandbox
+        .answer(&["diff", "sftp://me@host/folder", "right"])
+        .assert(1, "", said);
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_local_folder_with_a_colon_is_not_a_remote() {
+    let mut sandbox = Sandbox::new();
+    fake_rclone(&mut sandbox, "echo called >&2; exit 1");
+    sandbox.write("bk:1/file", "a");
+    sandbox.write("bk:2/file", "b");
+    sandbox
+        .answer(&["check", "--stat", "bk:1", "bk:2"])
+        .assert(1, "1 modified", "");
+}
