@@ -572,7 +572,10 @@ fn walk(
 fn is_named(name: &OsStr, query: &[char]) -> bool {
     let bytes = name.as_encoded_bytes();
     // Printable ASCII is shown as it is: searched in place, it costs a frame nothing.
-    if bytes.iter().all(|byte| matches!(byte, b' '..=b'~')) && query.iter().all(char::is_ascii) {
+    if bytes.iter().all(|byte| matches!(byte, b' '..=b'~')) {
+        if query.len() > bytes.len() || !query.iter().all(char::is_ascii) {
+            return false;
+        }
         return bytes.windows(query.len()).any(|at| {
             let mut pairs = at.iter().zip(query);
             pairs.all(|(byte, &wanted)| char::from(byte.to_ascii_lowercase()) == wanted)

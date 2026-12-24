@@ -6,6 +6,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::text;
 use crate::ui::widgets;
 
+const LAID_OUT: usize = 1 << 14;
+
 #[derive(Clone, Debug, Default)]
 pub struct TextInput {
     text: String,
@@ -77,6 +79,14 @@ impl TextInput {
         false
     }
 
+    fn boundary(&self, at: usize) -> usize {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
     fn cut_from(&mut self, start: usize) -> bool {
         let cut = start < self.cursor;
         self.text.replace_range(start..self.cursor, "");
@@ -84,19 +94,27 @@ impl TextInput {
         cut
     }
 
-    /// All of it after `label`, wrapped to `columns`, and the line the cursor is on.
+    /// The text after `label`, wrapped to `columns`, and the line the cursor is on. Of a very long
+    /// text, more than any screen holds on each side of the cursor.
     pub fn lines(&self, label: Span<'static>, columns: usize) -> (Vec<Line<'static>>, usize) {
         let mut lines = widgets::wrap(&[label], columns, "");
         let mut line = lines.pop().unwrap_or_default();
         let mut used = line.width();
         let mut cursor = 0;
+        // Whole blocks, so that the lines in sight break at the same places from key to key.
+        let block = self.cursor / LAID_OUT;
+        let first = self.boundary(block.saturating_sub(1) * LAID_OUT);
+        let last = self.boundary((block + 2) * LAID_OUT);
         let at = self.text[self.cursor..]
             .chars()
             .next()
             .map_or(String::from(" "), String::from);
-        let after = self.text.get(self.cursor + at.len()..).unwrap_or_default();
+        let after = self
+            .text
+            .get(self.cursor + at.len()..last)
+            .unwrap_or_default();
         let inverted = Style::new().add_modifier(Modifier::REVERSED);
-        let pieces = self.text[..self.cursor]
+        let pieces = self.text[first..self.cursor]
             .graphemes(true)
             .map(|piece| (piece, Style::new()))
             .chain([(at.as_str(), inverted)])
@@ -120,24 +138,44 @@ impl TextInput {
         (lines, cursor)
     }
 
+    /// `lines`, no more than `rows` of them, the cursor's among them.
+    pub fn lines_within(
+        &self,
+        label: Span<'static>,
+        columns: usize,
+        rows: usize,
+    ) -> Vec<Line<'static>> {
+        let (mut lines, cursor) = self.lines(label, columns);
+        lines.drain(..(cursor + 1).saturating_sub(rows));
+        lines.truncate(rows);
+        lines
+    }
+
     /// The part that fits in `columns` around the cursor, the cursor shown inverted.
     pub fn spans(&self, columns: usize) -> Vec<Span<'static>> {
-        let mut before = &self.text[..self.cursor];
         let at = self.text[self.cursor..]
             .chars()
             .next()
             .map_or(String::from(" "), String::from);
         let after = self.text.get(self.cursor + at.len()..).unwrap_or_default();
-        while text::width(before) + text::width(&at) > columns && !before.is_empty() {
-            let mut rest = before.chars();
-            rest.next();
-            before = rest.as_str();
-        }
-        let room = columns.saturating_sub(text::width(before) + text::width(&at));
+        let room = columns.saturating_sub(text::width(&at));
+        let mut used = 0;
+        let start = self.text[..self.cursor]
+            .grapheme_indices(true)
+            .rev()
+            .take_while(|(_, piece)| {
+                used += text::width(piece);
+                used <= room
+            })
+            .last()
+            .map_or(self.cursor, |(start, _)| start);
+        let before = &self.text[start..self.cursor];
         vec![
             before.to_owned().into(),
             Span::styled(at, Style::new().add_modifier(Modifier::REVERSED)),
-            text::cut(after, room).to_owned().into(),
+            text::cut(after, room.saturating_sub(text::width(before)))
+                .to_owned()
+                .into(),
         ]
     }
 }

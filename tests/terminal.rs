@@ -300,3 +300,31 @@ fn a_paste_fills_the_focused_text_field() {
     paste(&screen, "*.log\r\nq\n");
     screen.wait_for("Add: *.logq");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_large_paste_never_hangs_a_text_field() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/alpha.txt", "x\n");
+    let large = format!("{}END", "0123 ".repeat(200_000));
+    for (field, ready) in [
+        ("/", "1 match"),
+        ("Ia", "Add:"),
+        ("?/", "/"),
+        ("n/", "/"),
+        ("K\r", "save"),
+        (",\r", "Date locale:"),
+    ] {
+        let screen = sandbox.open(100, 30);
+        screen.wait_for("alpha.txt");
+        screen.press(field);
+        screen.wait_for(ready);
+        paste(&screen, &large);
+        screen.wait_until("the end of the text", |shown| {
+            shown
+                .contents()
+                .replace(['┃', ' ', '\n'], "")
+                .contains("3END")
+        });
+    }
+}

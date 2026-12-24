@@ -20,11 +20,14 @@ pub(super) struct Sheet {
     pub footer: Vec<Line<'static>>,
     /// The body lines that stay in sight, the last of them first.
     pub focus: Range<usize>,
+    /// The body line being typed in, which stays in sight before the rest of `focus`.
+    pub cursor: Option<usize>,
 }
 
-/// Where the body ended up: its rows on screen, and whether lines are out of sight above or below.
+/// What was drawn: whether every line of the header was, in full, and where the body ended up.
 #[derive(Default)]
 pub(super) struct Shown {
+    pub whole_header: bool,
     pub area: Rect,
     pub rows: Rect,
     pub above: bool,
@@ -55,14 +58,19 @@ impl Sheet {
         let header = self.header.len().min(rows - 1);
         let footer = self.footer.len().min(rows - header - 1);
         let body = rows - header - footer;
+        let focus = match self.cursor {
+            Some(line) if self.focus.len() > body => line..line + 1,
+            _ => self.focus,
+        };
         *offset = (*offset)
             .min(self.body.len().saturating_sub(body))
-            .min(self.focus.start)
-            .max(self.focus.end.saturating_sub(body));
+            .min(focus.start)
+            .max(focus.end.saturating_sub(body));
 
         let mut lines = area.rows();
-        let shown = self.header.iter().take(header);
-        for (line, row) in shown.zip(&mut lines) {
+        let mut whole = 0;
+        for (line, row) in self.header.iter().take(header).zip(&mut lines) {
+            whole += usize::from(line.width() <= usize::from(row.width));
             line.render(row, canvas.buffer);
         }
         for (line, row) in self
@@ -84,6 +92,7 @@ impl Sheet {
             line.render(Rect { ..row }, canvas.buffer);
         }
         Shown {
+            whole_header: whole == self.header.len(),
             area,
             rows: Rect {
                 y: area.y + u16::try_from(header).unwrap_or(u16::MAX),

@@ -1,8 +1,9 @@
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
@@ -59,6 +60,39 @@ impl QuickIgnore {
         }
     }
 
+    /// Every choice with its whole pattern, and the lines of the selected one.
+    fn lines(&self, columns: usize, shared: &Shared) -> (Vec<Line<'static>>, Range<usize>) {
+        let mut lines = Vec::new();
+        let mut focus = 0..0;
+        for (index, choice) in self.choices.iter().enumerate() {
+            let mut spans = sheet::item(&choice.label, index == self.cursor);
+            let pattern = text::escape(&choice.pattern);
+            let exists = existing(shared, &choice.pattern);
+            spans.push(Span::styled(format!("  {pattern}{exists}"), theme::dim()));
+            let start = lines.len();
+            lines.extend(widgets::wrap(&spans, columns, "    "));
+            if index == self.cursor {
+                focus = start..lines.len();
+            }
+        }
+        (lines, focus)
+    }
+
+    /// One line for each choice, its pattern cut in the middle.
+    fn short_lines(&self, columns: usize, shared: &Shared) -> Vec<Line<'static>> {
+        let choices = self.choices.iter().enumerate();
+        choices
+            .map(|(index, choice)| {
+                let mut line = Line::from(sheet::item(&choice.label, index == self.cursor));
+                let exists = existing(shared, &choice.pattern);
+                let room = columns.saturating_sub(line.width() + 2 + exists.len());
+                let pattern = text::keep_ends(&text::escape(&choice.pattern), room);
+                line.push_span(Span::styled(format!("  {pattern}{exists}"), theme::dim()));
+                line
+            })
+            .collect()
+    }
+
     fn add(&self, index: usize, context: &mut Context) {
         let Some(choice) = self.choices.get(index) else {
             return;
@@ -87,6 +121,14 @@ fn exists(shared: &Shared, pattern: &str) -> bool {
     shared.ignore.iter().any(|known| known == pattern)
 }
 
+fn existing(shared: &Shared, pattern: &str) -> &'static str {
+    if exists(shared, pattern) {
+        " (exists)"
+    } else {
+        ""
+    }
+}
+
 // A name stands for itself: what gitignore reads as syntax is escaped.
 fn escape(name: &OsStr) -> String {
     let mut escaped = String::new();
@@ -109,30 +151,31 @@ fn escape(name: &OsStr) -> String {
 
 impl View for QuickIgnore {
     fn draw(&mut self, canvas: &mut Canvas) {
-        let room = usize::from(widgets::dialog_room(canvas.area).width).max(1);
-        let mut body = Vec::new();
-        let mut focus = 0..0;
-        for (index, choice) in self.choices.iter().enumerate() {
-            let mut spans = sheet::item(&choice.label, index == self.cursor);
-            let pattern = text::escape(&choice.pattern);
-            spans.push(Span::styled(format!("  {pattern}"), theme::dim()));
-            if exists(canvas.shared, &choice.pattern) {
-                spans.push(Span::styled(" (exists)", theme::dim()));
-            }
-            let start = body.len();
-            body.extend(widgets::wrap(&spans, room, "    "));
-            if index == self.cursor {
-                focus = start..body.len();
+        let room = widgets::dialog_room(canvas.area);
+        let rows = usize::from(room.height);
+        let columns = usize::from(room.width).max(1);
+        let hints = ["j/k: navigate", "<enter>: select", "esc: close"];
+        let mut footer = sheet::hints(&hints, columns);
+        let mut title = self.title.clone();
+        let (mut body, mut focus) = self.lines(columns, canvas.shared);
+        let titles = text::wrap(&title, columns, "").len();
+        // The choice itself comes before the whole name, then before the keys.
+        if titles - 1 + body.len() + footer.len() > rows {
+            title = text::keep_ends(&title, columns);
+            body = self.short_lines(columns, canvas.shared);
+            focus = self.cursor..self.cursor + 1;
+            if body.len() + footer.len() > rows {
+                footer.clear();
             }
         }
-        let hints = ["j/k: navigate", "<enter>: select", "esc: close"];
         Sheet {
-            title: self.title.clone(),
+            title,
             width: None,
             header: Vec::new(),
             body,
-            footer: sheet::hints(&hints, usize::from(canvas.area.width.saturating_sub(6))),
+            footer,
             focus,
+            cursor: None,
         }
         .draw(canvas, &mut self.offset);
     }

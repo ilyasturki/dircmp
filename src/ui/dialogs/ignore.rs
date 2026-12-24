@@ -134,14 +134,14 @@ impl IgnoreDialog {
         });
     }
 
-    /// The lines of one section, and where the selected one landed.
+    /// The lines of one section, where the selected one landed and the one being typed in.
     fn section(
         &self,
         section: Section,
         width: usize,
         shared: &Shared,
         lines: &mut Vec<Line<'static>>,
-    ) -> Range<usize> {
+    ) -> (Range<usize>, Option<usize>) {
         let here = self.section == section;
         let title = match section {
             Section::Pair => "This comparison:",
@@ -152,6 +152,7 @@ impl IgnoreDialog {
             theme::dim().add_modifier(Modifier::BOLD),
         ));
         let mut focus = lines.len()..lines.len() + 1;
+        let mut cursor = None;
         let list = patterns(shared, section);
         let edit = self.edit.as_ref().filter(|_| here);
         if list.is_empty() && self.edit.is_none() {
@@ -166,7 +167,9 @@ impl IgnoreDialog {
             let chosen = here && index == self.index;
             let start = lines.len();
             match edit {
-                Some(edit) if chosen && !edit.adding => input_lines("Edit: ", edit, width, lines),
+                Some(edit) if chosen && !edit.adding => {
+                    cursor = input_lines("Edit: ", edit, width, lines);
+                }
                 _ => {
                     let style = if chosen && self.edit.is_none() {
                         sheet::selected()
@@ -183,21 +186,31 @@ impl IgnoreDialog {
         }
         if let Some(edit) = edit.filter(|edit| edit.adding) {
             let start = lines.len();
-            input_lines("Add: ", edit, width, lines);
+            cursor = input_lines("Add: ", edit, width, lines);
             focus = start..lines.len();
         }
-        focus
+        (focus, cursor)
     }
 }
 
-fn input_lines(label: &'static str, edit: &Edit, width: usize, lines: &mut Vec<Line<'static>>) {
+/// The line the cursor is on, unless an error is what to look at.
+fn input_lines(
+    label: &'static str,
+    edit: &Edit,
+    width: usize,
+    lines: &mut Vec<Line<'static>>,
+) -> Option<usize> {
+    let start = lines.len();
     let label = Span::styled(label, Style::new().add_modifier(Modifier::BOLD));
-    lines.extend(edit.input.lines(label, width).0);
-    if let Some(error) = &edit.error {
-        for line in text::wrap(&text::escape(error), width, "") {
-            lines.push(Line::styled(line, Style::new().fg(theme::ERROR_TEXT)));
-        }
+    let (typed, cursor) = edit.input.lines(label, width);
+    lines.extend(typed);
+    let Some(error) = &edit.error else {
+        return Some(start + cursor);
+    };
+    for line in text::wrap(&text::escape(error), width, "") {
+        lines.push(Line::styled(line, Style::new().fg(theme::ERROR_TEXT)));
     }
+    None
 }
 
 impl View for IgnoreDialog {
@@ -218,16 +231,18 @@ impl View for IgnoreDialog {
             Line::styled("Uses .gitignore syntax", theme::dim()),
         ];
         footer.extend(sheet::hints(hints, width));
+        let (focus, cursor) = match self.section {
+            Section::Pair => pair,
+            Section::Global => global,
+        };
         Sheet {
             title: "Ignore Patterns".to_owned(),
             width: Some(WIDTH),
             header: Vec::new(),
             body,
             footer,
-            focus: match self.section {
-                Section::Pair => pair,
-                Section::Global => global,
-            },
+            focus,
+            cursor,
         }
         .draw(canvas, &mut self.offset);
     }
@@ -247,9 +262,8 @@ impl View for IgnoreDialog {
                 KeyCode::Esc => self.edit = None,
                 KeyCode::Enter => self.submit(shared),
                 _ => {
-                    if edit.input.key(key) {
-                        edit.error = None;
-                    }
+                    edit.input.key(key);
+                    edit.error = None;
                 }
             }
             return;

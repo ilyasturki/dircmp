@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+const LEAST_NAME: usize = 16;
+
 pub fn width(text: &str) -> usize {
     text.width()
 }
@@ -20,7 +22,7 @@ pub fn cut(text: &str, columns: usize) -> &str {
 }
 
 pub fn ellipsize(text: &str, columns: usize) -> Cow<'_, str> {
-    if width(text) <= columns {
+    if cut(text, columns).len() == text.len() {
         text.into()
     } else if columns == 0 {
         "".into()
@@ -50,33 +52,33 @@ pub fn keep_end(path: &str, columns: usize) -> String {
     format!("…{}", &path[start..])
 }
 
-// "What happened: /a/path", too long for its row, loses the start of the path before anything else.
+pub fn keep_ends(text: &str, columns: usize) -> String {
+    if width(text) <= columns {
+        return text.to_owned();
+    }
+    let end = keep_end(text, columns.div_ceil(2));
+    format!("{}{end}", cut(text, columns - width(&end)))
+}
+
+// "What happened: /a/path", too long for its row, loses the start of the path, then the middle
+// of the name, and what happened only when the name would be unreadable.
 pub fn message(message: &str, columns: usize) -> Cow<'_, str> {
-    let split = message
-        .match_indices(": ")
-        .map(|(at, _)| (&message[..at], &message[at + 2..]))
-        .find(|(_, path)| path.contains(['/', '\\']));
-    let Some((said, path)) = split else {
-        return message.into();
-    };
     if width(message) <= columns {
         return message.into();
     }
+    let Some((said, path)) = message.split_once(": ") else {
+        return ellipsize(message, columns);
+    };
+    let least = LEAST_NAME.min(width(path)).min(columns / 2);
+    let said = ellipsize(said, columns.saturating_sub(least + 2));
+    let room = columns.saturating_sub(width(&said) + 2);
     let name = &path[path.rfind(['/', '\\']).unwrap_or(0)..];
-    let name_columns = width(name) + 1;
-    let room = columns.saturating_sub(width(said) + 2);
-    if room >= name_columns {
-        return format!("{said}: {}", keep_end(path, room)).into();
-    }
-    match columns.saturating_sub(name_columns + 2) {
-        0 => keep_end(path, columns).into(),
-        room => format!(
-            "{}: {}",
-            ellipsize(said, room),
-            keep_end(path, name_columns)
-        )
-        .into(),
-    }
+    let path = if width(name) < room {
+        keep_end(path, room)
+    } else {
+        keep_ends(name.trim_start_matches(['/', '\\']), room)
+    };
+    format!("{said}: {path}").into()
 }
 
 pub fn pad(text: &str, columns: usize) -> String {
@@ -89,8 +91,12 @@ pub fn wrap(text: &str, columns: usize, indent: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut rest = text;
     let mut prefix = "";
-    while width(prefix) + width(rest) > columns {
+    loop {
+        // Measuring all that is left for each line would make a long text endless.
         let fitting = cut(rest, columns.saturating_sub(width(prefix)));
+        if fitting.len() == rest.len() {
+            break;
+        }
         let at_word = if rest[fitting.len()..].starts_with(' ') {
             Some(fitting.len())
         } else {
@@ -145,6 +151,17 @@ mod tests {
         assert_eq!(pad("abcdef", 3), "abc");
         assert_eq!(ellipsize("日本語", 5), "日本…");
         assert_eq!(ellipsize("abc", 3), "abc");
+    }
+
+    #[test]
+    fn a_message_keeps_its_reason_and_shortens_its_name() {
+        assert_eq!(message("Not undone: a.txt", 20), "Not undone: a.txt");
+        assert_eq!(
+            message("Not undone: abcdefghijklmnopqrst.txt", 30),
+            "Not undone: abcdefghi…qrst.txt"
+        );
+        assert_eq!(message("No such file", 8), "No such…");
+        assert_eq!(keep_ends("日本語日本語", 7), "日本…語");
     }
 
     #[test]

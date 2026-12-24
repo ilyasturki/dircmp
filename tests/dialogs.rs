@@ -216,3 +216,43 @@ fn a_long_entry_in_a_text_field_shows_all_of_it_and_the_cursor() {
                 .is_some_and(|(row, column)| shown.cell(row, column).unwrap().inverse())
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn a_text_taller_than_its_dialog_follows_the_cursor() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "x");
+    let typed: String = (0..100).map(|number| format!("{number:03}")).collect();
+    let (columns, rows) = (40, 8);
+    for open in ["Ia", ",\r", "K\r", "?/", "n/"] {
+        let screen = sandbox.open(columns, rows);
+        screen.wait_for("a.txt");
+        screen.press(open);
+        screen.press(&typed);
+        screen.press(&"\x1b[D".repeat(200));
+        screen.press("@\x1b[D");
+        screen.wait_until("the cursor on what was typed last", |shown| {
+            let mut cells = (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)));
+            cells.any(|(row, column)| {
+                let cell = shown.cell(row, column);
+                cell.is_some_and(|cell| cell.inverse() && cell.contents() == "@")
+            })
+        });
+    }
+}
+
+#[test]
+fn ignoring_a_very_long_name_keeps_both_choices_in_sight() {
+    let sandbox = Sandbox::new();
+    sandbox.write(&format!("left/{}.txt", "n".repeat(111)), "x");
+    let screen = sandbox.open(40, 12);
+    screen.wait_for("nnn");
+    screen.press("i");
+    screen.wait_until("both choices, the first selected", |shown| {
+        find(shown, "▸ This comparison  /n").is_some() && find(shown, "  Global  /n").is_some()
+    });
+    screen.press("j");
+    screen.wait_until("both choices, the second selected", |shown| {
+        find(shown, "  This comparison  /n").is_some() && find(shown, "▸ Global  /n").is_some()
+    });
+}

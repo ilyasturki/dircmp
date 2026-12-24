@@ -94,6 +94,7 @@ impl View for SortDialog {
                 let line = self.cursor + usize::from(self.cursor == MODES.len());
                 line..line + 1
             },
+            cursor: None,
         }
         .draw(canvas, &mut self.offset);
     }

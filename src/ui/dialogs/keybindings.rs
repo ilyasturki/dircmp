@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -156,6 +158,7 @@ impl View for Keybindings {
             Line::styled(format!("{}{arrow}", " ".repeat(pad)), theme::dim())
         };
 
+        let typed_at = Cell::new(None);
         let (mut body, mut focus) =
             sheet::grouped(&modes, self.first, self.page, self.cursor, |index| {
                 let entry = &self.entries[index];
@@ -164,7 +167,9 @@ impl View for Keybindings {
                         format!("{}: ", entry.help),
                         Style::new().add_modifier(Modifier::BOLD),
                     );
-                    return input.lines(label, width.max(1)).0;
+                    let (lines, cursor) = input.lines(label, width.max(1));
+                    typed_at.set(Some(cursor));
+                    return lines;
                 }
                 let marker = if self.overrides.get(entry.id).is_some() {
                     "*"
@@ -204,6 +209,8 @@ impl View for Keybindings {
             body.push(arrow("▼"));
         }
 
+        let cursor = typed_at.get().filter(|_| self.error.is_none());
+        let cursor = cursor.map(|line| focus.start + line);
         let mut footer = Vec::new();
         let hints: &[&str] = if self.edit.is_some() {
             let format = "Format: key, ctrl+key, sequence (gg), or comma-separated (k, up)";
@@ -225,6 +232,7 @@ impl View for Keybindings {
             body,
             footer,
             focus,
+            cursor,
         }
         .draw(canvas, &mut self.offset);
     }
@@ -243,9 +251,8 @@ impl View for Keybindings {
                 KeyCode::Esc => (self.edit, self.error) = (None, None),
                 KeyCode::Enter => self.submit(context),
                 _ => {
-                    if input.key(key) {
-                        self.error = None;
-                    }
+                    input.key(key);
+                    self.error = None;
                 }
             }
             return;

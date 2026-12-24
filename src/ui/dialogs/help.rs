@@ -6,7 +6,7 @@ use super::sheet::{self, Sheet};
 use crate::command::Command;
 use crate::settings::{Keymap, Mode};
 use crate::ui::input::TextInput;
-use crate::ui::{Action, Canvas, Context, View};
+use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
 
 const WIDTH: u16 = 44;
@@ -96,7 +96,8 @@ impl View for Help {
         let header = match &self.search {
             Some(input) => {
                 let slash = Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX));
-                let mut header = input.lines(slash, width.max(1)).0;
+                let most = usize::from(widgets::dialog_room(canvas.area).height / 2);
+                let mut header = input.lines_within(slash, width.max(1), most.max(1));
                 let count =
                     Span::styled(format!(" {}/{}", found.len(), entries.len()), theme::dim());
                 match header.last_mut() {
@@ -155,6 +156,7 @@ impl View for Help {
             body,
             footer: Vec::new(),
             focus,
+            cursor: None,
         }
         .draw(canvas, &mut self.offset);
     }

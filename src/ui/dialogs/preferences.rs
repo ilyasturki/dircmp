@@ -146,6 +146,7 @@ impl View for Preferences {
         let width = usize::from(WIDTH.min(canvas.area.width.saturating_sub(6)));
         let mut body = Vec::new();
         let mut focus = 0..0;
+        let mut cursor = None;
         for (index, field) in FIELDS.into_iter().enumerate() {
             if index > 0 {
                 body.push(Line::default());
@@ -154,7 +155,9 @@ impl View for Preferences {
             let start = body.len();
             if let Some(input) = self.edit.as_ref().filter(|_| chosen) {
                 let label = Span::styled(format!("{}: ", field.label()), bold);
-                body.extend(input.lines(label, width.max(1)).0);
+                let (typed, line) = input.lines(label, width.max(1));
+                body.extend(typed);
+                cursor = self.error.is_none().then_some(start + line);
                 if let Some(error) = &self.error {
                     for line in text::wrap(&text::escape(error), width, "") {
                         body.push(Line::styled(line, Style::new().fg(theme::ERROR_TEXT)));
@@ -196,6 +199,7 @@ impl View for Preferences {
             body,
             footer: Vec::new(),
             focus,
+            cursor,
         }
         .draw(canvas, &mut self.offset);
     }
@@ -214,9 +218,8 @@ impl View for Preferences {
                 KeyCode::Esc => (self.edit, self.error) = (None, None),
                 KeyCode::Enter => self.submit(context),
                 _ => {
-                    if input.key(key) {
-                        self.error = None;
-                    }
+                    input.key(key);
+                    self.error = None;
                 }
             }
             return;

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use super::sheet::{self, Sheet};
 use crate::settings::CHANGELOG;
 use crate::ui::input::TextInput;
-use crate::ui::{Action, Canvas, Context, View};
+use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
 
 #[derive(Default)]
@@ -78,7 +78,8 @@ impl View for ReleaseNotes {
         let header = match &self.search {
             Some(input) => {
                 let slash = Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX));
-                let mut header = input.lines(slash, self.width.max(1)).0;
+                let most = usize::from(widgets::dialog_room(screen).height / 2);
+                let mut header = input.lines_within(slash, self.width.max(1), most.max(1));
                 let count = Span::styled(format!(" {count}"), theme::dim());
                 match header.last_mut() {
                     Some(line) if line.width() + count.width() <= self.width => {
@@ -114,6 +115,7 @@ impl View for ReleaseNotes {
             body,
             footer: Vec::new(),
             focus: 0..1,
+            cursor: None,
         }
         .draw(canvas, &mut self.offset);
     }

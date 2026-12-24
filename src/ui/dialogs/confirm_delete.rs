@@ -25,7 +25,7 @@ pub struct ConfirmDelete {
     doing: Option<String>,
     cancel: bool,
     offset: usize,
-    // As last drawn: nothing is confirmed until the question has been on screen.
+    // As last drawn: nothing is confirmed unless the whole question is on screen.
     asked: bool,
     more_below: bool,
     buttons_shown: bool,
@@ -111,10 +111,6 @@ impl View for ConfirmDelete {
             note.iter()
                 .flat_map(|note| widgets::wrap(&[note.as_str().into()], columns, "")),
         );
-        self.asked = header.len() <= usize::from(room.height)
-            && header
-                .iter()
-                .all(|line| line.width() <= usize::from(room.width));
 
         let mut body: Vec<Line> = text::wrap(&path, columns, "")
             .into_iter()
@@ -135,20 +131,15 @@ impl View for ConfirmDelete {
             };
             body.push(Line::from(Span::styled(label, style)).centered());
         }
+        let behind = canvas.buffer.clone();
+        let mut shown = sheet(header, body, self.offset).draw(canvas, &mut self.offset);
+        self.asked = shown.whole_header;
         if !self.asked {
-            header.clear();
-            body = widgets::wrap(&["Terminal too small".into()], columns, "");
+            *canvas.buffer = behind;
             self.offset = 0;
+            let body = widgets::wrap(&["Terminal too small".into()], columns, "");
+            shown = sheet(Vec::new(), body, 0).draw(canvas, &mut self.offset);
         }
-        let shown = Sheet {
-            title: "Delete".to_owned(),
-            width: None,
-            header,
-            focus: self.offset.min(body.len() - 1)..0,
-            body,
-            footer: Vec::new(),
-        }
-        .draw(canvas, &mut self.offset);
         self.more_below = shown.below;
         self.buttons_shown = self.asked && !shown.below && shown.rows.height >= 2;
         mark_scroll(canvas, &shown);
@@ -176,11 +167,23 @@ impl View for ConfirmDelete {
     }
 }
 
-// In the margin beside the rows that scroll, or beside the question when it leaves them none.
+fn sheet(header: Vec<Line<'static>>, body: Vec<Line<'static>>, offset: usize) -> Sheet {
+    Sheet {
+        title: "Delete".to_owned(),
+        width: None,
+        header,
+        focus: offset.min(body.len() - 1)..0,
+        body,
+        footer: Vec::new(),
+        cursor: None,
+    }
+}
+
+// In the margin beside the rows that scroll.
 fn mark_scroll(canvas: &mut Canvas, shown: &Shown) {
     let x = shown.area.right();
     let top = shown.rows.y;
-    let bottom = shown.rows.bottom().saturating_sub(1).max(shown.area.y);
+    let bottom = shown.rows.bottom().saturating_sub(1);
     for (mark, y, wanted) in [("↑", top, shown.above), ("↓", bottom, shown.below)] {
         if wanted && let Some(cell) = canvas.buffer.cell_mut((x, y)) {
             cell.set_symbol(mark);
