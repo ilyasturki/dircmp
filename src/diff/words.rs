@@ -1,9 +1,13 @@
 use std::ops::Range;
 
-use super::lines::changes;
+use super::lines::fast_changes;
+use super::myers;
+use crate::engine::Task;
 
 // Below this share of common characters two paired lines are unrelated: no word is singled out.
 const SIMILARITY: f64 = 0.4;
+// The old app's search (jsdiff's) is quadratic: longer lines get the fast one.
+const FEW_WORDS: usize = 2000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Words {
@@ -24,7 +28,16 @@ pub fn words(left: &[u8], right: &[u8]) -> Words {
     };
     let (left_offsets, right_offsets) = (offsets(&left_words), offsets(&right_words));
     let mut dropped = 0;
-    for (before, after) in changes(&left_words, &right_words) {
+    let changes = if left_words.len() + right_words.len() > FEW_WORDS {
+        fast_changes(&left_words, &right_words)
+    } else {
+        // Never stopped and never out of edits: nothing to report.
+        myers::changes(&left_words, &right_words, FEW_WORDS, &Task::default())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    for (before, after) in changes {
         dropped += left_words[before.clone()]
             .iter()
             .map(|token| characters(token))
@@ -128,6 +141,14 @@ mod tests {
         assert_eq!(
             changed("let été = 1;", "let hiver = 1;"),
             (vec!["été".to_owned()], vec!["hiver".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_word_replaced_and_one_added_are_singled_out_apart() {
+        assert_eq!(
+            changed("[\"a\", \"jest\"],", "[\"a\", \"vitest\", \"vite\"],").1,
+            ["vitest", ", \"vite\""]
         );
     }
 

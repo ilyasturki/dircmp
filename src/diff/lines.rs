@@ -2,10 +2,12 @@ use std::ops::Range;
 
 use imara_diff::{Algorithm, Diff, InternedInput};
 
+use super::myers;
 use crate::engine::{Stop, Task};
 
 // Above this many differing lines the minimal search takes seconds on a rewritten file.
 const MINIMAL_LINES: usize = 20_000;
+const MOST_EDITS: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -34,30 +36,18 @@ pub fn count_lines(left: &[u8], right: &[u8], task: &Task) -> Result<LineCounts,
 }
 
 pub fn diff_lines(left: &[&[u8]], right: &[&[u8]], task: &Task) -> Result<Vec<Block>, Stop> {
+    let changes = match myers::changes(left, right, MOST_EDITS, task)? {
+        Some(changes) => changes,
+        None => fast_changes(left, right),
+    };
     task.check()?;
-    let start = left.iter().zip(right).take_while(|(a, b)| a == b).count();
-    let end = left[start..]
-        .iter()
-        .rev()
-        .zip(right[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (left, right) = (
-        &left[start..left.len() - end],
-        &right[start..right.len() - end],
-    );
-    let blocks = changes(left, right)
+    Ok(changes
         .into_iter()
-        .map(|(left, right)| Block {
-            left: left.start + start..left.end + start,
-            right: right.start + start..right.end + start,
-        })
-        .collect();
-    task.check()?;
-    Ok(blocks)
+        .map(|(left, right)| Block { left, right })
+        .collect())
 }
 
-pub(super) fn changes<'a>(
+pub(super) fn fast_changes<'a>(
     left: &[&'a [u8]],
     right: &[&'a [u8]],
 ) -> Vec<(Range<usize>, Range<usize>)> {
