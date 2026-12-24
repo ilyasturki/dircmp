@@ -1,4 +1,84 @@
+use std::io;
+
+use dircmp::model::Root;
+use dircmp::settings::Paths;
+use dircmp::side::Sides;
+use dircmp::ui::{self, Canvas, Context, Launch, Shared, Terminal, View};
+use ratatui::crossterm::event::KeyEvent;
+use ratatui::style::Style;
+
 use crate::support::Sandbox;
+
+struct PanicsOnKey;
+
+impl View for PanicsOnKey {
+    fn draw(&mut self, canvas: &mut Canvas) {
+        canvas.buffer.set_string(0, 0, "app running", Style::new());
+    }
+
+    fn key(&mut self, _key: KeyEvent, _context: &mut Context) {
+        panic!("on purpose");
+    }
+}
+
+#[test]
+#[ignore = "opened in a pseudo-terminal by a_panic_restores_the_terminal"]
+fn app_that_panics() {
+    let root = |path: &str| Root {
+        path: path.into(),
+        ..Root::default()
+    };
+    let shared = Shared::new(
+        Paths::from_env(),
+        Launch {
+            roots: Sides::new(root("left"), root("right")),
+            ignore: true,
+            extra_ignore: Vec::new(),
+            follow_links: false,
+        },
+    );
+    let _ = ui::run(shared, Box::new(PanicsOnKey));
+}
+
+#[test]
+#[ignore = "opened in a pseudo-terminal by an_error_restores_the_terminal"]
+fn app_that_fails() -> io::Result<()> {
+    let mut terminal = Terminal::enter()?;
+    terminal.draw(|frame| {
+        frame
+            .buffer_mut()
+            .set_string(0, 0, "app running", Style::new());
+    })?;
+    io::stdin().read_line(&mut String::new())?;
+    Err(io::Error::other("on purpose"))
+}
+
+#[cfg(unix)]
+fn assert_restored_after(app: &str) {
+    let sandbox = Sandbox::new();
+    let mut screen = sandbox.open_test(app);
+    screen.wait_for("app running");
+    assert!(screen.read(|shown| shown.alternate_screen() && shown.hide_cursor()));
+
+    screen.press("\n");
+
+    assert!(!screen.wait_exit().success());
+    assert!(screen.read(|shown| !shown.alternate_screen() && !shown.hide_cursor()));
+    let text = screen.text();
+    assert!(text.contains("on purpose"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_panic_restores_the_terminal() {
+    assert_restored_after("terminal::app_that_panics");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_restores_the_terminal() {
+    assert_restored_after("terminal::app_that_fails");
+}
 
 #[test]
 fn a_resize_redraws_to_the_new_size() {

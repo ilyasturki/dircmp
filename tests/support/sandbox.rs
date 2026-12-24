@@ -76,7 +76,18 @@ impl Sandbox {
     }
 
     pub fn open_with(&self, args: &[&str], columns: u16, rows: u16) -> Screen {
-        let mut command = CommandBuilder::new(BINARY);
+        self.start(BINARY.as_ref(), args, columns, rows)
+    }
+
+    #[cfg(unix)]
+    pub fn open_test(&self, name: &str) -> Screen {
+        let program = std::env::current_exe().unwrap();
+        let args = ["--exact", name, "--ignored", "--nocapture"];
+        self.start(&program, &args, 100, 24)
+    }
+
+    fn start(&self, program: &Path, args: &[&str], columns: u16, rows: u16) -> Screen {
+        let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd::<&Path>(&self.root);
         command.env_clear();
