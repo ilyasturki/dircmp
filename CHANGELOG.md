@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- dircmp is rewritten in Rust: one small native program
+- An unknown option is refused instead of ignored
+
+### Fixed
+
+- The terminal is restored when dircmp crashes or is terminated
+- On a narrow terminal, panels drop the date, then the size, and cut long names with `…`
+- Dates are not compared when `config.json` does not mention `compareDates`
+
 ## [1.5.2] - 2026-06-02
 
 ### Performance
