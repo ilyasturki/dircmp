@@ -93,9 +93,9 @@ impl History {
             Work::Write {
                 path,
                 expected,
-                content,
+                splice,
             } => {
-                let result = self.write(&path, &expected, &content);
+                let result = self.write(&path, &expected, &splice.apply(&expected));
                 (path, result, "Not saved")
             }
         };

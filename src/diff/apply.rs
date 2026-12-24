@@ -1,7 +1,22 @@
 use std::ops::Range;
+use std::sync::Arc;
+
+// A change to a file, described without building it: the screen thread never copies a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Splice {
+    pub at: Range<usize>,
+    pub source: Arc<Vec<u8>>,
+    pub from: Range<usize>,
+}
+
+impl Splice {
+    pub fn apply(&self, target: &[u8]) -> Vec<u8> {
+        replace_lines(target, self.at.clone(), &self.source[self.from.clone()])
+    }
+}
 
 // `at` covers whole lines of `target`: every byte outside it is kept.
-pub fn replace_lines(target: &[u8], at: Range<usize>, source: &[u8]) -> Vec<u8> {
+fn replace_lines(target: &[u8], at: Range<usize>, source: &[u8]) -> Vec<u8> {
     let newline: &[u8] = match target.iter().position(|&byte| byte == b'\n') {
         Some(end) if target[..end].ends_with(b"\r") => b"\r\n",
         _ => b"\n",

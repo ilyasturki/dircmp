@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command as Program;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -20,7 +21,7 @@ use self::load::{Content, Document};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
 use crate::command::Command;
-use crate::diff::{self, Layout, Row, Words};
+use crate::diff::{self, Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
 use crate::model::NodeId;
 use crate::settings::{FILE_HINTS, Mode};
@@ -302,14 +303,14 @@ impl FileScreen {
             });
         }
         let (source, target) = (&document.texts[to.other()], &document.texts[to]);
-        let content = diff::replace_lines(
-            &target.bytes,
-            target.span(&lines[to]),
-            &source.bytes[source.span(&lines[to.other()])],
-        );
+        let splice = Splice {
+            at: target.span(&lines[to]),
+            source: Arc::clone(&source.bytes),
+            from: source.span(&lines[to.other()]),
+        };
         self.awaiting = Some(shared.disk_version());
         let path = self.pair.paths[to].clone();
-        shared.operate(Operation::write(path, target.bytes.clone(), content));
+        shared.operate(Operation::write(path, Arc::clone(&target.bytes), splice));
     }
 
     fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {

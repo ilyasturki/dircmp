@@ -1,5 +1,7 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use crate::diff::Splice;
 use crate::engine::Pair;
 use crate::model::{Comparison, EntryId, Kind, NodeId, Status, Tree};
 use crate::side::{Side, Sides};
@@ -28,8 +30,8 @@ pub(super) enum Work {
     Delete(Spot),
     Write {
         path: PathBuf,
-        expected: Vec<u8>,
-        content: Vec<u8>,
+        expected: Arc<Vec<u8>>,
+        splice: Splice,
     },
     Pair(Pair),
     Unpair(Pair),
@@ -106,11 +108,11 @@ impl Operation {
         })
     }
 
-    pub fn write(path: PathBuf, expected: Vec<u8>, content: Vec<u8>) -> Self {
+    pub fn write(path: PathBuf, expected: Arc<Vec<u8>>, splice: Splice) -> Self {
         Self::quiet(Work::Write {
             path,
             expected,
-            content,
+            splice,
         })
     }
 

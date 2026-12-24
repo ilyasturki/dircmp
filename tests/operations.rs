@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use dircmp::diff::Splice;
 use dircmp::engine::{
     Matcher, Operation, Operations, Outcome, Request, ScanOptions, Setting, Stop, Task, run,
 };
@@ -430,7 +431,12 @@ fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
     let mode = || fs::metadata(&script).unwrap().permissions().mode() & 0o777;
 
     let write = |expected: &str, content: &str| {
-        Operation::write(link.clone(), expected.into(), content.into())
+        let splice = Splice {
+            at: 0..expected.len(),
+            source: Arc::new(content.into()),
+            from: 0..content.len(),
+        };
+        Operation::write(link.clone(), Arc::new(expected.into()), splice)
     };
     desk.run(write("old\n", "new\n")).unwrap();
     assert_eq!(

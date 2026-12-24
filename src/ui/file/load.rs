@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::diff::{self, Block, Words};
 use crate::engine::{Stop, Task};
@@ -13,7 +14,7 @@ pub const LONG_LINE: usize = 4096;
 const MAX_WORDS_LINE: usize = 4_000_000;
 
 pub struct Text {
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<Vec<u8>>,
     starts: Vec<usize>,
 }
 
@@ -25,7 +26,10 @@ impl Text {
             end += line.len();
             starts.push(end);
         }
-        Self { bytes, starts }
+        Self {
+            bytes: Arc::new(bytes),
+            starts,
+        }
     }
 
     pub fn len(&self) -> usize {
