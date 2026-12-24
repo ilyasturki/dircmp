@@ -1,8 +1,14 @@
+mod apply;
+mod layout;
 mod lines;
+mod words;
 
 use std::path::Path;
 
+pub use apply::replace_lines;
+pub use layout::{Layout, Row};
 pub use lines::{Block, LineCounts, count_lines, diff_lines, split_lines};
+pub use words::{Words, words};
 
 use crate::engine::{Stop, Task};
 use crate::side::Sides;

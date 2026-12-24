@@ -26,6 +26,7 @@ strip = true
 icu_collator = "2.4.1"
 icu_locale_core = "2.4.0"
 ignore = "0.4.35"
+imara-diff = { version = "0.2", default-features = false }
 jiff = "1.1.1"
 lexopt = "0.3.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
