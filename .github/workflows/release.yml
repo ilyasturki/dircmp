@@ -42,11 +42,12 @@ jobs:
             - uses: dtolnay/rust-toolchain@stable
             - uses: Swatinem/rust-cache@v2
             - uses: taiki-e/install-action@nextest
-            - run: cargo nextest run --locked
+            - run: cargo nextest run --locked --no-fail-fast
 
     build:
         needs: version
         strategy:
+            fail-fast: false
             matrix:
                 include:
                     - name: dircmp-linux-x64
