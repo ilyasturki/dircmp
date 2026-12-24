@@ -169,3 +169,25 @@ fn q_quits_while_the_folders_are_still_being_read() {
 
     assert_eq!(screen.wait_exit().exit_code(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_screen_answers_keys_while_a_big_copy_runs() {
+    let sandbox = Sandbox::new();
+    for number in 0..40_000 {
+        sandbox.write(&format!("left/folder/{number}"), "x");
+    }
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("folder/");
+
+    screen.press(">");
+    let copied = || {
+        let entries = std::fs::read_dir(sandbox.path("right")).unwrap();
+        entries.count()
+    };
+    screen.wait_on("the copy to start", || copied() > 0);
+    screen.press("?");
+
+    screen.wait_for("Focus left panel");
+    assert!(!sandbox.path("right/folder").exists(), "the copy had ended");
+}
