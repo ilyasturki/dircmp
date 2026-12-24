@@ -236,6 +236,38 @@ fn help_and_version_are_printed() {
 }
 
 #[test]
+fn spellings_that_1_5_2_took_still_answer() {
+    let sandbox = differing();
+    let help = sandbox.answer(&["--help"]);
+    let diff = sandbox.answer(&["diff", "--help"]);
+    assert_eq!(sandbox.answer(&["-V"]), help);
+    assert_eq!(sandbox.answer(&["-help"]), help);
+    assert_eq!(sandbox.answer(&["diff", "-help"]), diff);
+    let plain = sandbox.answer(&["diff", "left", "right"]);
+    let refused = sandbox.answer(&["diff", "left", "right", "--no-follow-symlinks"]);
+    assert_eq!((refused.code, &refused), (Some(0), &plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn no_follow_symlinks_compares_links_as_links() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/target", "same\n");
+    sandbox.write("right/target", "same\n");
+    sandbox.write("right/a", "same\n");
+    std::os::unix::fs::symlink("target", sandbox.path("left/a")).unwrap();
+    let code = |options: &[&str]| {
+        let line = [&["check", "left", "right"], options].concat();
+        sandbox.answer(&line).code
+    };
+    let (follow, not) = ("--follow-symlinks", "--no-follow-symlinks");
+    assert_eq!(code(&[follow]), Some(0));
+    assert_eq!(code(&[not]), Some(1));
+    assert_eq!(code(&[follow, not]), Some(1));
+    assert_eq!(code(&[not, follow]), Some(0));
+}
+
+#[test]
 fn completions_offer_every_option_of_the_help() {
     let sandbox = Sandbox::new();
     let help = sandbox.answer(&["--help"]).out;

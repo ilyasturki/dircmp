@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- `--no-follow-symlinks`, `-V` and `diff -help` are accepted again, as in 1.5.2
 - On a disk that ignores case, copying never skips or overwrites a name that differs only by case: it says so and leaves the destination as it was
 - Interrupting a remote comparison no longer prints a false result
 - Braces in an ignore pattern stand for themselves, and classes like `[a-c-e]` or `[\]]` read as git reads them

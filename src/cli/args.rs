@@ -38,8 +38,10 @@ pub(super) enum Format {
 
 impl Args {
     pub fn from_env() -> Result<Self, String> {
-        let alone = std::env::args_os().len() == 2;
-        let mut args = Self::parse(Parser::from_env()).map_err(|error| error.to_string())?;
+        let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let alone = given.len() == 1;
+        let mut args =
+            Self::parse(Parser::from_args(as_before(given))).map_err(|error| error.to_string())?;
         args.version &= alone;
         Ok(args)
     }
@@ -62,6 +64,9 @@ impl Args {
                 Arg::Long("no-stat") => args.stat = !switch(&mut parser, "--no-stat")?,
                 Arg::Long("follow-symlinks" | "followSymlinks") => {
                     args.follow_links = switch(&mut parser, "--follow-symlinks")?;
+                }
+                Arg::Long("no-follow-symlinks" | "noFollowSymlinks") => {
+                    args.follow_links = !switch(&mut parser, "--no-follow-symlinks")?;
                 }
                 Arg::Value(value) => {
                     let first = args.mode == Mode::Interactive && args.paths.is_empty();
@@ -102,6 +107,17 @@ impl Args {
             )),
         }
     }
+}
+
+// 1.5.2 took `-help` for the help, and a lone `-V` got it the help too.
+fn as_before(mut given: Vec<OsString>) -> Vec<OsString> {
+    let alone = given.len() == 1;
+    for argument in given.iter_mut().take_while(|argument| *argument != "--") {
+        if argument == "-help" || (alone && argument == "-V") {
+            *argument = "--help".into();
+        }
+    }
+    given
 }
 
 fn switch(parser: &mut Parser, option: &str) -> Result<bool, lexopt::Error> {
