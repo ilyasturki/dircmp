@@ -782,3 +782,19 @@ fn on_a_disk_that_ignores_case() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_long_copy_says_that_it_runs() {
+    let sandbox = Sandbox::new();
+    for number in 0..40_000 {
+        sandbox.write(&format!("left/folder/{number}"), "x");
+    }
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("folder/");
+
+    screen.press(">");
+    screen.wait_for("Copying folder/…");
+    screen.wait_until("the copy done and the line gone", |shown| {
+        find(shown, "0 diffs").is_some() && find(shown, "Copying").is_none()
+    });
+}

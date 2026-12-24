@@ -22,6 +22,7 @@ pub struct ConfirmDelete {
     operation: Operation,
     asking: Asking,
     side: Side,
+    doing: Option<String>,
     cancel: bool,
     offset: usize,
     // As last drawn: nothing is confirmed until the question has been on screen.
@@ -32,11 +33,12 @@ pub struct ConfirmDelete {
 
 impl ConfirmDelete {
     /// `side` is the one that loses what `operation` removes.
-    pub fn new(operation: Operation, asking: Asking, side: Side) -> Self {
+    pub fn new(operation: Operation, asking: Asking, side: Side, doing: Option<String>) -> Self {
         Self {
             operation,
             asking,
             side,
+            doing,
             cancel: true,
             offset: 0,
             asked: false,
@@ -46,7 +48,9 @@ impl ConfirmDelete {
     }
 
     fn confirm(&self, context: &mut Context) {
-        context.shared.operate(self.operation.clone());
+        context
+            .shared
+            .operate(self.operation.clone(), self.doing.clone());
         context.push(Action::Close);
     }
 

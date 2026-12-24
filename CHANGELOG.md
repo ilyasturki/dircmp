@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A copy or delete that takes a moment says what it is doing in the status bar
+
 ### Changed
 
 - dircmp is rewritten in Rust as a single native program: no Node needed outside npm

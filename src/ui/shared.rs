@@ -15,6 +15,8 @@ use crate::side::{Side, Sides};
 use crate::text;
 
 const TOAST: Duration = Duration::from_secs(4);
+// A copy or a delete that runs longer than this says so.
+const SLOW: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -49,6 +51,10 @@ pub struct Shared {
     scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
     operations: Operations,
+    // What each operation not yet answered is doing, oldest first.
+    doing: VecDeque<Option<String>>,
+    busy_since: Option<Instant>,
+    slow: bool,
     unsettled: Vec<Operation>,
     disk_version: u64,
 }
@@ -87,6 +93,9 @@ impl Shared {
             scan: None,
             refresh: VecDeque::new(),
             operations: Operations::start(paths.cache.clone()),
+            doing: VecDeque::new(),
+            busy_since: None,
+            slow: false,
             unsettled: Vec::new(),
             disk_version: 0,
             paths,
@@ -112,6 +121,25 @@ impl Shared {
 
     pub fn toast_beyond_scan(&self) -> Option<&str> {
         self.toast().filter(|_| !self.toast_is_scan)
+    }
+
+    /// What has been running long enough to say so.
+    pub fn activity(&self) -> Option<&str> {
+        self.doing.front()?.as_deref().filter(|_| self.slow)
+    }
+
+    pub(super) fn announce(&mut self, now: Instant) -> bool {
+        let due = self.busy_since.is_some_and(|since| now >= since + SLOW);
+        due && !std::mem::replace(&mut self.slow, true)
+    }
+
+    fn start_doing(&mut self, doing: Option<String>) {
+        if self.doing.is_empty() {
+            // An older message would hide what is running.
+            self.toast = None;
+            self.busy_since = Some(Instant::now());
+        }
+        self.doing.push_back(doing);
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>) {
@@ -155,7 +183,8 @@ impl Shared {
         );
     }
 
-    pub fn operate(&mut self, operation: Operation) {
+    /// `doing` is what the status bar says if it takes a while.
+    pub fn operate(&mut self, operation: Operation, doing: Option<String>) {
         if self.unsettled.contains(&operation) {
             return;
         }
@@ -164,16 +193,19 @@ impl Shared {
             ignore: self.matcher(),
             pairs: self.pairs.clone(),
         };
+        self.start_doing(doing);
         self.operations.run(operation, setting);
     }
 
     pub fn undo(&mut self) {
         self.unsettled.clear();
+        self.start_doing(Some("Undoing…".to_owned()));
         self.operations.undo();
     }
 
     pub fn redo(&mut self) {
         self.unsettled.clear();
+        self.start_doing(Some("Redoing…".to_owned()));
         self.operations.redo();
     }
 
@@ -243,6 +275,10 @@ impl Shared {
 
     fn finish(&mut self, outcome: Outcome) {
         self.disk_version += 1;
+        self.doing.pop_front();
+        if self.doing.is_empty() {
+            (self.busy_since, self.slow) = (None, false);
+        }
         match (outcome.result, outcome.reversed, &outcome.touched) {
             (Err(stop), ..) => self.show_toast(stop.to_string()),
             (Ok(()), Some(done), Some(path)) => {

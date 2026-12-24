@@ -311,12 +311,8 @@ impl FileScreen {
         };
         self.awaiting = Some(shared.disk_version());
         let [from, path] = [to.other(), to].map(|side| self.pair.paths[side].clone());
-        shared.operate(Operation::write(
-            from,
-            path,
-            Arc::clone(&target.bytes),
-            splice,
-        ));
+        let write = Operation::write(from, path, Arc::clone(&target.bytes), splice);
+        shared.operate(write, None);
     }
 
     fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
@@ -425,7 +421,7 @@ impl FileScreen {
             (format!(" {word} {at} of {of}"), format!(" {at}/{of}"))
         });
         let keymap = &shared.keymap;
-        let toast = shared.toast_beyond_scan();
+        let toast = shared.toast_beyond_scan().or(shared.activity());
         let right = match toast {
             Some(toast) => {
                 let toast = text::escape(toast);

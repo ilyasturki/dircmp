@@ -301,7 +301,10 @@ impl FolderScreen {
         }
         if let Some(input) = &self.search {
             let count = self.rows.len();
-            let matches = format!("{count} match{}", if count == 1 { "" } else { "es" });
+            let mut matches = format!("{count} match{}", if count == 1 { "" } else { "es" });
+            if let Some(activity) = shared.activity() {
+                matches = format!("{activity} {matches}");
+            }
             let room = usize::from(area.width).saturating_sub(text::width(&matches) + 2);
             let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
             spans.extend(input.spans(room));
@@ -375,7 +378,13 @@ impl FolderScreen {
             area,
             &Line::from(spans),
             &text::message(
-                &text::escape(shared.toast().unwrap_or_default()),
+                &text::escape(
+                    shared
+                        .toast_beyond_scan()
+                        .or(shared.activity())
+                        .or(shared.toast())
+                        .unwrap_or_default(),
+                ),
                 usize::from(area.width),
             ),
         );

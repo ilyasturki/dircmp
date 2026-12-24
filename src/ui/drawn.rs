@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -99,14 +99,32 @@ impl App {
         let started = Instant::now();
         loop {
             let running = self.shared.jobs.any_running();
-            self.shared.poll_comparison();
+            if self.shared.poll_comparison().is_some() {
+                view.comparison_changed(&Some, &self.shared);
+            }
             view.poll(&mut Self::context(&mut self.shared, &mut Vec::new()));
-            if !running && !self.shared.is_scanning() {
+            if !running
+                && !self.shared.jobs.any_running()
+                && !self.shared.is_scanning()
+                && !self.shared.is_operating()
+            {
                 return;
             }
             assert!(started.elapsed().as_secs() < 20, "the jobs never ended");
             std::thread::yield_now();
         }
+    }
+
+    fn shown(&self, view: &mut dyn View) -> String {
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.draw(&mut Canvas {
+            area,
+            buffer: &mut buffer,
+            shared: &self.shared,
+            on_top: true,
+        });
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
     }
 
     fn draw_at_every_size(&mut self, view: &mut dyn View) {
@@ -167,6 +185,7 @@ fn the_dialogs_of_an_entry_draw_at_any_size() {
             Operation::delete(comparison, id, Side::Left).unwrap(),
             Asking::Delete,
             Side::Left,
+            None,
         )),
     ];
     for view in &mut views {
@@ -225,4 +244,31 @@ fn the_file_screen_draws_at_any_size() {
     let mut screen = FileScreen::new(FilePair { paths, node: None });
     app.settle(&mut screen);
     app.draw_at_every_size(&mut screen);
+}
+
+// A delete is a rename into the trash: too quick to be caught running from a terminal.
+#[test]
+fn a_long_delete_says_that_it_runs() {
+    let mut app = App::new();
+    let mut screen = FolderScreen::default();
+    app.shared.rescan();
+    app.settle(&mut screen);
+
+    let mut actions = Vec::new();
+    screen.command(
+        Command::Delete,
+        &mut App::context(&mut app.shared, &mut actions),
+    );
+    let Some(Action::Open(mut dialog)) = actions.pop() else {
+        panic!("no confirmation");
+    };
+    app.shown(dialog.as_mut());
+    app.keys(dialog.as_mut(), typed("y"));
+    assert!(!app.shown(&mut screen).contains("Deleting"));
+
+    assert!(app.shared.announce(Instant::now() + Duration::from_secs(1)));
+    let shown = app.shown(&mut screen);
+    assert!(shown.contains("Deleting folder/…"), "{shown}");
+    app.settle(&mut screen);
+    assert!(!app.shown(&mut screen).contains("Deleting"));
 }

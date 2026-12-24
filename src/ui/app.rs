@@ -103,7 +103,9 @@ impl App {
     }
 
     fn poll(&mut self) -> bool {
-        let mut changed = self.shared.expire_toast(Instant::now());
+        let now = Instant::now();
+        let mut changed = self.shared.expire_toast(now);
+        changed |= self.shared.announce(now);
         if let Some(change) = self.shared.poll_comparison() {
             self.follow(&change);
             changed = true;

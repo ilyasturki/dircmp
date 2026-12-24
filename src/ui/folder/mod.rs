@@ -16,6 +16,7 @@ use crate::engine::Operation;
 use crate::model::{Comparison, Direction, Kind, NodeId, Sort, Status};
 use crate::settings::Mode;
 use crate::side::{Side, Sides};
+use crate::text;
 
 use rows::{Listing, Rows};
 use status::Details;
@@ -36,6 +37,9 @@ struct Mark {
     side: Side,
     kind: Kind,
 }
+
+// A longer name is cut in what the status bar says is running.
+const DOING_NAME: usize = 40;
 
 impl View for FolderScreen {
     fn mode(&self) -> Option<Mode> {
@@ -126,7 +130,8 @@ impl View for FolderScreen {
                     .zip(shared.comparison.as_ref())
                     .and_then(|(id, comparison)| Operation::delete(comparison, id, shared.focus));
                 let side = shared.focus;
-                ask_or_run(operation, Asking::Delete, side, context);
+                let doing = focused.and_then(|id| doing("Deleting", shared, id, side));
+                ask_or_run(operation, Asking::Delete, side, doing, context);
             }
             Command::Undo => shared.undo(),
             Command::Redo => shared.redo(),
@@ -157,7 +162,7 @@ impl View for FolderScreen {
                     && comparison.is_paired(id)
                 {
                     let pair = Sides::from_fn(|side| comparison.relative_path(id, side));
-                    shared.operate(Operation::unpair(pair));
+                    shared.operate(Operation::unpair(pair), None);
                 }
             }
             Command::MarkPair => {
@@ -231,7 +236,13 @@ impl FolderScreen {
         } else {
             Asking::Replace
         };
-        ask_or_run(operation, asking, to, context);
+        // Copying the side that misses the entry deletes the other one.
+        let doing = if comparison.entry(id, to.other()).is_some() {
+            doing("Copying", context.shared, id, to.other())
+        } else {
+            doing("Deleting", context.shared, id, to)
+        };
+        ask_or_run(operation, asking, to, doing, context);
     }
 
     /// Lists the rows again if a filter, a sort or the search changed.
@@ -286,7 +297,7 @@ impl FolderScreen {
                 let id = if at == side { id } else { other.id };
                 comparison.relative_path(id, at)
             });
-            context.shared.operate(Operation::pair(pair));
+            context.shared.operate(Operation::pair(pair), None);
         } else {
             let paths = Sides::from_fn(|at| {
                 let id = if at == side { id } else { other.id };
@@ -357,13 +368,27 @@ impl FolderScreen {
 }
 
 /// Runs `operation`, once confirmed if `side` loses something by it.
-fn ask_or_run(operation: Option<Operation>, asking: Asking, side: Side, context: &mut Context) {
+fn doing(verb: &str, shared: &Shared, id: NodeId, side: Side) -> Option<String> {
+    let comparison = shared.comparison.as_ref()?;
+    let name = text::name(comparison.name(id, side));
+    let slash = if comparison.is_folder(id) { "/" } else { "" };
+    let name = text::ellipsize(&name, DOING_NAME);
+    Some(format!("{verb} {name}{slash}…"))
+}
+
+fn ask_or_run(
+    operation: Option<Operation>,
+    asking: Asking,
+    side: Side,
+    doing: Option<String>,
+    context: &mut Context,
+) {
     match operation {
         Some(operation) if operation.removes().is_some() => {
-            let dialog = ConfirmDelete::new(operation, asking, side);
+            let dialog = ConfirmDelete::new(operation, asking, side, doing);
             context.push(Action::Open(Box::new(dialog)));
         }
-        Some(operation) => context.shared.operate(operation),
+        Some(operation) => context.shared.operate(operation, doing),
         None => {}
     }
 }
