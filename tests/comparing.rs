@@ -160,6 +160,27 @@ fn entries_that_come_and_go_during_the_scan_never_stop_it() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_windows_refuses_to_list_is_still_reported() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/shut/file", "x");
+    fs::create_dir_all(sandbox.path("right/shut")).unwrap();
+    let icacls = |options: [&str; 2]| {
+        let mut command = std::process::Command::new("icacls");
+        command.arg(sandbox.path("left/shut")).args(options);
+        assert!(command.output().unwrap().status.success());
+    };
+    // Everyone, by its identifier: the name is translated.
+    icacls(["/deny", "*S-1-1-0:(RD)"]);
+    let answer = check(&sandbox, &[]);
+    icacls(["/remove:d", "*S-1-1-0"]);
+    assert!(
+        answer.errors.contains("shut: Permission denied"),
+        "{answer:?}"
+    );
+}
+
 #[cfg(unix)]
 mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
