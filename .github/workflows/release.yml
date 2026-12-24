@@ -87,6 +87,8 @@ jobs:
 
             - name: Build
               run: |
+                  # 64 KiB pages: arm64 machines run with 4, 16 or 64.
+                  if [[ ${{ matrix.target }} == aarch64-*-linux-* ]]; then export JEMALLOC_SYS_WITH_LG_PAGE=16; fi
                   cargo build --release --locked --target ${{ matrix.target }}
                   binary=target/${{ matrix.target }}/release/dircmp
                   if [[ $RUNNER_OS == Windows ]]; then binary=$binary.exe; fi

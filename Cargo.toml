@@ -40,7 +40,7 @@ signal-hook = "0.4.6"
 
 # musl's own allocator serialises threads on one lock.
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = "3"
+tikv-jemallocator = "0.7"
 
 [[test]]
 name = "app"
