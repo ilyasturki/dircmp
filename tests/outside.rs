@@ -437,6 +437,124 @@ fn deleting_a_followed_link_leaves_what_it_leads_to() {
     assert_eq!(desk.listing("outside"), ["f: precious"]);
 }
 
+const LINKED: [(&str, &[(&str, &str)]); 6] = [
+    ("an empty folder", &[("ln", "outside/empty")]),
+    ("a folder of empty folders", &[("ln", "outside/hollow")]),
+    ("a folder with files", &[("ln", "outside/full")]),
+    (
+        "one folder several times",
+        &[
+            ("ln", "outside/full"),
+            ("two", "outside/full"),
+            ("three", "outside/empty"),
+            ("four", "outside/empty"),
+        ],
+    ),
+    ("a file", &[("ln", "outside/full/f")]),
+    ("nothing", &[("ln", "outside/missing")]),
+];
+
+fn desk_with_links(side: Side, links: &[(&str, &str)], follow_links: bool) -> Desk {
+    let mut desk = Desk::new();
+    desk.follow_links = follow_links;
+    for folder in ["outside/empty", "outside/hollow/one/deep"] {
+        fs::create_dir_all(desk.sandbox.path(folder)).unwrap();
+    }
+    desk.sandbox.write("outside/full/f", "precious");
+    desk.sandbox.write("outside/full/sub/g", "precious");
+    desk.sandbox.write(&format!("{}/d/a", side.label()), "a");
+    for (name, target) in links {
+        let link = desk.sandbox.path(&format!("{}/d/{name}", side.label()));
+        symlink(desk.sandbox.path(target), link).unwrap();
+    }
+    let other = side.other().label();
+    desk.sandbox.write(&format!("{other}/d/b"), "b");
+    desk
+}
+
+#[test]
+fn removing_a_link_or_the_folder_holding_it_takes_only_the_link_and_can_be_undone() {
+    let sides = Side::ALL.into_iter().flat_map(|side| {
+        [true, false]
+            .into_iter()
+            .flat_map(move |follow| LINKED.map(|(what, links)| (side, follow, what, links)))
+    });
+    for (side, follow, what, links) in sides {
+        for doing in ["deleting it", "deleting its folder", "copying over it"] {
+            let case = format!("{doing}, to {what}, on the {}, {follow}", side.label());
+            let mut desk = desk_with_links(side, links, follow);
+            let listing = |desk: &Desk| (desk.listing(side.label()), desk.listing("outside"));
+            let (before, outside) = listing(&desk);
+            let (operation, gone, after) = match doing {
+                "deleting it" => {
+                    let kept = |line: &&String| !line.starts_with("d/ln ");
+                    let after = before.iter().filter(kept).cloned().collect();
+                    (desk.delete(side, "d/ln"), 1, after)
+                }
+                "deleting its folder" => (desk.delete(side, "d"), links.len() + 1, Vec::new()),
+                _ => {
+                    let after = ["d/", "d/b: b"].map(str::to_owned).to_vec();
+                    (desk.copy(side.other(), "d"), links.len() + 1, after)
+                }
+            };
+
+            let announced = operation.removes().unwrap().files as usize;
+            assert_eq!(announced, gone, "{case}");
+            assert_eq!(desk.run(operation), Ok(()), "{case}");
+            assert_eq!(listing(&desk), (after.clone(), outside.clone()), "{case}");
+            assert_eq!(desk.undo(), Ok(()), "{case}");
+            assert_eq!(listing(&desk), (before, outside.clone()), "{case}");
+            assert_eq!(desk.redo(), Ok(()), "{case}");
+            assert_eq!(listing(&desk), (after, outside), "{case}");
+        }
+    }
+}
+
+#[test]
+fn what_is_added_beside_a_followed_link_or_behind_a_merged_one_is_not_removed() {
+    for (_, links) in LINKED {
+        let mut desk = desk_with_links(Side::Right, links, true);
+        let operations = [desk.delete(Side::Right, "d"), desk.copy(Side::Left, "d")];
+        desk.sandbox.write("right/d/added", "work");
+        let before = desk.listing("right");
+        for operation in operations {
+            let said = message(desk.run(operation));
+            assert!(said.contains("It changed since the comparison"), "{said}");
+            assert!(said.ends_with("added"), "{said}");
+        }
+        assert_eq!(desk.listing("right"), before);
+    }
+
+    for folder in ["empty", "hollow", "full"] {
+        let target = format!("outside/{folder}");
+        let mut desk = desk_with_links(Side::Right, &[("ln", &target)], true);
+        desk.sandbox.write("left/d/ln/new", "new");
+        let copy = desk.copy(Side::Left, "d");
+        desk.sandbox.write(&format!("{target}/added"), "work");
+        let before = desk.listing("outside");
+        let said = message(desk.run(copy));
+        assert!(said.contains("It changed since the comparison"), "{said}");
+        assert_eq!(desk.listing("outside"), before);
+    }
+}
+
+#[test]
+fn a_followed_link_to_an_empty_folder_goes_with_the_folder_deleted_on_screen() {
+    let sandbox = Sandbox::new();
+    sandbox.write("right/d/a", "a");
+    fs::create_dir(sandbox.path("outside")).unwrap();
+    symlink(sandbox.path("outside"), sandbox.path("right/d/ln")).unwrap();
+    let screen = sandbox.open_with(&["--follow-symlinks", "left", "right"], 100, 24);
+    screen.wait_for("d/");
+
+    screen.press("Ld");
+    screen.wait_for("2 files will go with it");
+    screen.press("y");
+
+    screen.wait_on("the folder to go", || !sandbox.path("right/d").exists());
+    assert!(sandbox.path("outside").is_dir());
+}
+
 #[test]
 fn a_followed_link_that_leads_elsewhere_since_is_not_gone_through() {
     let mut desk = Desk::new();

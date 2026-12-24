@@ -190,6 +190,10 @@ impl Tree {
         self.links.get(&id)
     }
 
+    pub(crate) fn is_followed(&self, id: EntryId) -> bool {
+        self.followed.contains_key(&id)
+    }
+
     // Entries a refresh replaced stay in the arena: only those still listed count.
     pub(crate) fn followed(&self) -> impl Iterator<Item = (PathBuf, &Identity)> {
         self.followed.iter().filter_map(|(&id, identity)| {

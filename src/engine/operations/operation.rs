@@ -93,7 +93,12 @@ impl Operation {
             };
             asks.then(|| Removal {
                 path: comparison.absolute_path(replaced, to),
-                kind,
+                kind: match comparison.entry(replaced, to) {
+                    Some(entry) if !comparison.is_folder(id) => {
+                        removed_kind(comparison.tree(to), entry)
+                    }
+                    _ => kind,
+                },
                 files,
             })
         });
@@ -115,7 +120,7 @@ impl Operation {
             files,
             removes: Some(Removal {
                 path: spot.path(),
-                kind: tree.kind(entry),
+                kind: removed_kind(tree, entry),
                 files,
             }),
             work: Work::Delete(spot, side),
@@ -191,11 +196,20 @@ fn lost_files(comparison: &Comparison, id: NodeId, side: Side) -> u32 {
     files
 }
 
+fn removed_kind(tree: &Tree, entry: EntryId) -> Kind {
+    if tree.is_followed(entry) {
+        Kind::Symlink
+    } else {
+        tree.kind(entry)
+    }
+}
+
+// What removing `entry` takes away: of a followed link, the link alone, as in `Plan::contents`.
 fn count_files(tree: &Tree, entry: EntryId) -> u32 {
     let mut files = 0;
     let mut pending = vec![entry];
     while let Some(id) = pending.pop() {
-        if tree.kind(id) == Kind::Folder {
+        if tree.kind(id) == Kind::Folder && !tree.is_followed(id) {
             pending.extend(tree.children(id));
         } else {
             files += 1;
