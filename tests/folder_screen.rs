@@ -177,7 +177,7 @@ fn the_screen_answers_keys_while_a_big_copy_runs() {
     for number in 0..40_000 {
         sandbox.write(&format!("left/folder/{number}"), "x");
     }
-    let mut screen = sandbox.open(100, 24);
+    let screen = sandbox.open(100, 24);
     screen.wait_for("folder/");
 
     screen.press(">");
