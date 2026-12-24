@@ -46,8 +46,8 @@ pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height
         ..screen
     };
     let area = Rect {
-        x: screen.x + (screen.width - size.width) / 2,
-        y: screen.y + (screen.height - size.height) / 2,
+        x: screen.x + (screen.width - size.width).div_ceil(2),
+        y: screen.y + (screen.height - size.height).div_ceil(2),
         ..size
     };
     if area.width < 7 || area.height < 7 {
