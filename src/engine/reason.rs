@@ -15,6 +15,13 @@ pub(crate) fn reason(error: &io::Error) -> String {
     }
 }
 
+pub(super) fn is_gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 pub(crate) fn failed(path: &Path, error: &io::Error) -> Stop {
     refused(path, &reason(error))
 }

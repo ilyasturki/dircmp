@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::folder::{FileType, Folder, Found, Identity};
 use super::operations::is_staging;
-use super::reason::reason;
+use super::reason::{is_gone, reason};
 use super::workers::{self, Visited};
 use super::{Matcher, Stop, Task};
 use crate::model::{EntryId, Kind, Link, NewEntry, Root, Tree};
@@ -251,10 +251,6 @@ fn closes_loop(above: Option<&Ancestor>, target: &Found) -> bool {
     target.file_type == FileType::Folder
         && std::iter::successors(above, |ancestor| ancestor.above.as_deref())
             .any(|ancestor| ancestor.identity == target.identity)
-}
-
-fn is_gone(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) {

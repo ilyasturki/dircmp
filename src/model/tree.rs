@@ -118,6 +118,28 @@ impl Tree {
         self.errors.insert(id, error);
     }
 
+    // The entry stays in the arena, where no folder lists it any more.
+    pub(crate) fn remove(&mut self, id: EntryId) {
+        let Entry {
+            parent, kind, size, ..
+        } = self.entries[id.0 as usize];
+        let folder = &mut self.entries[parent.0 as usize];
+        let first = folder.first_child as usize;
+        let listed = &mut self.child_ids[first..first + folder.child_count as usize];
+        let Some(index) = listed.iter().position(|&child| child == id) else {
+            return;
+        };
+        listed[index..].rotate_left(1);
+        folder.child_count -= 1;
+        if matches!(kind, Kind::File | Kind::Folder) {
+            let mut above = Some(parent);
+            while let Some(folder) = above {
+                self.entries[folder.0 as usize].size -= size;
+                above = self.parent(folder);
+            }
+        }
+    }
+
     pub fn sum_sizes(&mut self) {
         for index in (1..self.entries.len()).rev() {
             let Entry {

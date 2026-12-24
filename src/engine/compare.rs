@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::contents::compare_contents;
+use super::contents::{Difference, apply, compare_contents, without_the_gone};
 use super::{Stop, Task};
 use crate::model::{CompareOptions, Comparison, EntryId, Kind, NewNode, Tree};
 use crate::side::{Side, Sides};
@@ -15,6 +15,7 @@ pub fn compare(
     options: CompareOptions,
     task: &Task,
 ) -> Result<Comparison, Stop> {
+    let mut trees = trees;
     let partners: HashMap<EntryId, EntryId> = pairs
         .iter()
         .filter_map(|pair| {
@@ -24,6 +25,33 @@ pub fn compare(
             ))
         })
         .collect();
+    let mut comparison = layout(&trees, &partners, options, task)?;
+    if options.contents {
+        let mut found: Vec<Difference> = compare_contents(&comparison, task)?;
+        if without_the_gone(&mut trees, &comparison, &found) {
+            let rebuilt = layout(&trees, &partners, options, task)?;
+            found.retain_mut(|(id, _)| {
+                let entries = comparison.entries(*id);
+                let Some(left) = entries[Side::Left] else {
+                    return false;
+                };
+                *id = rebuilt.node_of(Side::Left, left);
+                rebuilt.entries(*id) == entries
+            });
+            comparison = rebuilt;
+        }
+        apply(&mut comparison, found);
+    }
+    comparison.summarize();
+    Ok(comparison)
+}
+
+fn layout(
+    trees: &Sides<Arc<Tree>>,
+    partners: &HashMap<EntryId, EntryId>,
+    options: CompareOptions,
+    task: &Task,
+) -> Result<Comparison, Stop> {
     let mut comparison = Comparison::new(trees.clone(), options);
     let mut pending = vec![Comparison::ROOT];
     while let Some(id) = pending.pop() {
@@ -32,14 +60,10 @@ pub fn compare(
             entry.is_some_and(|entry| trees[side].error(entry).is_some())
         };
         if comparison.is_folder(id) && !comparison.entries(id).iter().any(is_unreadable) {
-            let children = match_children(&trees, comparison.entries(id), &partners);
+            let children = match_children(trees, comparison.entries(id), partners);
             pending.extend(comparison.set_children(id, children));
         }
     }
-    if options.contents {
-        compare_contents(&mut comparison, task)?;
-    }
-    comparison.summarize();
     Ok(comparison)
 }
 

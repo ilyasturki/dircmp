@@ -190,6 +190,54 @@ mod unix {
     }
 
     #[test]
+    fn a_folder_renamed_while_it_is_compared_is_left_out_without_an_error() {
+        let sandbox = Sandbox::new();
+        // Sparse, and compared first: reading it leaves the time to rename what comes after.
+        let sparse = |path: &str, length: u64| {
+            let file = fs::File::create(sandbox.write(path, "")).unwrap();
+            file.set_len(length).unwrap();
+        };
+        for side in ["left", "right"] {
+            sparse(&format!("{side}/first"), 1 << 30);
+            sparse(&format!("{side}/folder/below/later"), 40 << 20);
+        }
+        let roots = Sides::from_fn(|side| {
+            Arc::new(Root {
+                path: sandbox.path(side.label()),
+                ..Root::default()
+            })
+        });
+        let request = Request {
+            roots,
+            scan: ScanOptions {
+                ignore: Arc::new(Matcher::none()),
+                follow_links: false,
+            },
+            pairs: Vec::new(),
+            compare: CompareOptions {
+                dates: false,
+                contents: true,
+            },
+        };
+        let task = Task::default();
+        let comparison = std::thread::scope(|threads| {
+            let running = threads.spawn(|| run(&request, &task));
+            while task.scanned() < 8 {
+                std::thread::yield_now();
+            }
+            fs::rename(sandbox.path("left/folder"), sandbox.path("left/renamed")).unwrap();
+            running.join().unwrap().unwrap()
+        });
+        assert_eq!(comparison.errors(), []);
+        let left = comparison.tree(Side::Left);
+        assert_eq!(left.find(Path::new("folder")), None);
+        assert_eq!(left.size(dircmp::model::Tree::ROOT), 1 << 30);
+        let counts = comparison.counts(dircmp::model::Comparison::ROOT);
+        assert_eq!((counts.modified, counts.only[Side::Left]), (0, 0));
+        assert_eq!(counts.only[Side::Right], 1);
+    }
+
+    #[test]
     fn a_place_inside_a_folder_that_became_unreadable_leads_nowhere() {
         let sandbox = Sandbox::new();
         sandbox.write("left/folder/inside", "x");

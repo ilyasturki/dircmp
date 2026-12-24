@@ -2,13 +2,13 @@ use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::folder::{open_file, read_at};
-use super::reason::{failed, reason};
+use super::reason::{failed, is_gone, reason};
 use super::workers::for_each;
 use super::{Stop, Task};
-use crate::model::{Comparison, Contents, Kind, NodeId};
+use crate::model::{Comparison, Contents, EntryId, Kind, NodeId, Tree};
 use crate::side::{Side, Sides};
 
 const CHUNK: usize = 64 * 1024;
@@ -27,7 +27,13 @@ struct Candidate {
     size: u64,
 }
 
-pub(super) fn compare_contents(comparison: &mut Comparison, task: &Task) -> Result<(), Stop> {
+// A file of the same size on both sides that was not found to hold the same bytes.
+pub(super) type Difference = (NodeId, Result<bool, ReadFailure>);
+
+pub(super) fn compare_contents(
+    comparison: &Comparison,
+    task: &Task,
+) -> Result<Vec<Difference>, Stop> {
     let (large, small): (Vec<_>, Vec<_>) = comparison
         .nodes()
         .filter_map(|id| Some((id, same_size(comparison, id)?)))
@@ -56,9 +62,16 @@ pub(super) fn compare_contents(comparison: &mut Comparison, task: &Task) -> Resu
     for &Candidate { id, size } in &large {
         record(id, same_large(&paths(id), size, task)?);
     }
-    let found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
-    for Candidate { id, .. } in small.iter().chain(&large) {
-        comparison.set_contents(*id, Contents::Same);
+    Ok(found.into_inner().unwrap_or_else(PoisonError::into_inner))
+}
+
+pub(super) fn apply(comparison: &mut Comparison, found: Vec<Difference>) {
+    let compared: Vec<NodeId> = comparison
+        .nodes()
+        .filter(|&id| same_size(comparison, id).is_some())
+        .collect();
+    for id in compared {
+        comparison.set_contents(id, Contents::Same);
     }
     for (id, result) in found {
         match result {
@@ -67,7 +80,38 @@ pub(super) fn compare_contents(comparison: &mut Comparison, task: &Task) -> Resu
             Err((side, error)) => comparison.set_content_error(id, side, reason(&error)),
         }
     }
-    Ok(())
+}
+
+// What was renamed or deleted since it was listed is left out, as if the scan had never seen it:
+// from the folder that left, unless the whole root did.
+pub(super) fn without_the_gone(
+    trees: &mut Sides<Arc<Tree>>,
+    comparison: &Comparison,
+    found: &[Difference],
+) -> bool {
+    let is_missing = |tree: &Tree, id: EntryId| {
+        std::fs::symlink_metadata(tree.absolute_path(id)).is_err_and(|error| is_gone(&error))
+    };
+    let mut removed = false;
+    for (id, result) in found {
+        let Err((side, error)) = result else { continue };
+        let tree = &trees[*side];
+        let Some(mut gone) = comparison.entry(*id, *side) else {
+            continue;
+        };
+        if !is_gone(error) || !is_missing(tree, gone) || !tree.root().path.is_dir() {
+            continue;
+        }
+        while let Some(parent) = tree
+            .parent(gone)
+            .filter(|&parent| parent != Tree::ROOT && is_missing(tree, parent))
+        {
+            gone = parent;
+        }
+        Arc::make_mut(&mut trees[*side]).remove(gone);
+        removed = true;
+    }
+    removed
 }
 
 fn same_size(comparison: &Comparison, id: NodeId) -> Option<u64> {
