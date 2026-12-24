@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- `--follow-symlinks` no longer grows without end on folders that link to one another: past eight times, a linked folder's row stays a link
 - Folders renamed or deleted while they are compared are left out instead of counting as modified with « No such file or directory »
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first
 - `--no-follow-symlinks`, `-V` and `diff -help` are accepted again, as in 1.5.2

@@ -238,6 +238,57 @@ mod unix {
     }
 
     #[test]
+    fn links_that_double_at_every_folder_are_not_read_without_end() {
+        let sandbox = Sandbox::new();
+        for side in ["left", "right"] {
+            for depth in 0..16 {
+                sandbox.write(&format!("{side}/d{depth}/file"), "x");
+                sandbox.write(&format!("{side}/d{}/file", depth + 1), "x");
+                for name in ["a", "b"] {
+                    let target = format!("../d{}", depth + 1);
+                    link(&sandbox, &target, &format!("{side}/d{depth}/{name}"));
+                }
+            }
+        }
+        let request = Request {
+            roots: Sides::from_fn(|side| {
+                Arc::new(Root {
+                    path: sandbox.path(side.label()),
+                    ..Root::default()
+                })
+            }),
+            scan: ScanOptions {
+                ignore: Arc::new(Matcher::none()),
+                follow_links: true,
+            },
+            pairs: Vec::new(),
+            compare: CompareOptions {
+                dates: false,
+                contents: true,
+            },
+        };
+        let task = Task::default();
+        let comparison = run(&request, &task).unwrap();
+        // Read through every link, each side would hold 2^16 folders.
+        assert!(task.scanned() < 2000, "{} entries", task.scanned());
+        let counts = comparison.counts(dircmp::model::Comparison::ROOT);
+        assert_eq!(counts.total(), 0);
+        let tree = comparison.tree(Side::Left);
+        let followed = tree.find(Path::new("d0/a/a/file"));
+        assert!(followed.is_some(), "the first links are followed");
+    }
+
+    #[test]
+    fn a_followed_link_to_a_sibling_folder_equals_a_copy_of_it() {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/real/file", "x");
+        sandbox.write("right/real/file", "x");
+        sandbox.write("right/copy/file", "x");
+        link(&sandbox, "real", "left/copy");
+        check(&sandbox, &["--follow-symlinks"]).assert(0, "Identical", "");
+    }
+
+    #[test]
     fn a_place_inside_a_folder_that_became_unreadable_leads_nowhere() {
         let sandbox = Sandbox::new();
         sandbox.write("left/folder/inside", "x");
