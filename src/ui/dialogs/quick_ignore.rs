@@ -2,10 +2,10 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 
 use super::sheet::{self, Sheet};
-use crate::ui::{Action, Canvas, Context, Shared, View};
+use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
 
 #[derive(Clone, Copy)]
@@ -109,20 +109,22 @@ fn escape(name: &OsStr) -> String {
 
 impl View for QuickIgnore {
     fn draw(&mut self, canvas: &mut Canvas) {
-        let body = self
-            .choices
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| {
-                let mut spans = sheet::item(&choice.label, index == self.cursor);
-                let pattern = text::escape(&choice.pattern);
-                spans.push(Span::styled(format!("  {pattern}"), theme::dim()));
-                if exists(canvas.shared, &choice.pattern) {
-                    spans.push(Span::styled(" (exists)", theme::dim()));
-                }
-                Line::from(spans)
-            })
-            .collect();
+        let room = usize::from(widgets::dialog_room(canvas.area).width).max(1);
+        let mut body = Vec::new();
+        let mut focus = 0..0;
+        for (index, choice) in self.choices.iter().enumerate() {
+            let mut spans = sheet::item(&choice.label, index == self.cursor);
+            let pattern = text::escape(&choice.pattern);
+            spans.push(Span::styled(format!("  {pattern}"), theme::dim()));
+            if exists(canvas.shared, &choice.pattern) {
+                spans.push(Span::styled(" (exists)", theme::dim()));
+            }
+            let start = body.len();
+            body.extend(widgets::wrap(&spans, room, "    "));
+            if index == self.cursor {
+                focus = start..body.len();
+            }
+        }
         let hints = ["j/k: navigate", "<enter>: select", "esc: close"];
         Sheet {
             title: self.title.clone(),
@@ -130,7 +132,7 @@ impl View for QuickIgnore {
             header: Vec::new(),
             body,
             footer: sheet::hints(&hints, usize::from(canvas.area.width.saturating_sub(6))),
-            focus: self.cursor,
+            focus,
         }
         .draw(canvas, &mut self.offset);
     }

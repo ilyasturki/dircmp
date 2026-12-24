@@ -65,10 +65,6 @@ impl View for Help {
             .max(1)
             .min(entries.len());
         self.cursor = self.cursor.min(found.len().saturating_sub(1));
-        self.first = self
-            .first
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(self.page));
 
         let width = usize::from(WIDTH.min(canvas.area.width.saturating_sub(6)));
         let key_width = entries
@@ -76,16 +72,41 @@ impl View for Help {
             .map(|entry| text::width(&entry.key))
             .max()
             .unwrap_or(0);
-        let search = match &self.search {
+        let room = width.saturating_sub(key_width + 2).max(1);
+        let wrapped: Vec<Vec<String>> = found
+            .iter()
+            .map(|&index| text::wrap(entries[index].help, room, ""))
+            .collect();
+        let lines = |rows: &[Vec<String>]| rows.iter().map(Vec::len).sum::<usize>();
+        self.first = self.first.min(self.cursor);
+        while self.first < self.cursor && lines(&wrapped[self.first..=self.cursor]) > self.page {
+            self.first += 1;
+        }
+        let mut used = 0;
+        let fitting = wrapped[self.first..]
+            .iter()
+            .take_while(|entry| {
+                used += entry.len();
+                used <= self.page
+            })
+            .count();
+        let count = fitting
+            .max(self.cursor + 1 - self.first)
+            .min(wrapped.len() - self.first);
+        let header = match &self.search {
             Some(input) => {
-                let count = format!(" {}/{}", found.len(), entries.len());
-                let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
-                spans.extend(input.spans(width.saturating_sub(1 + count.len())));
-                spans.push(Span::styled(count, theme::dim()));
-                Line::from(spans)
+                let slash = Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX));
+                let mut header = input.lines(slash, width.max(1)).0;
+                let count =
+                    Span::styled(format!(" {}/{}", found.len(), entries.len()), theme::dim());
+                match header.last_mut() {
+                    Some(line) if line.width() + count.width() <= width => line.push_span(count),
+                    _ => header.push(count.into()),
+                }
+                header
             }
-            None if self.query.is_empty() => Line::default(),
-            None => Line::styled(
+            None if self.query.is_empty() => vec![Line::default()],
+            None => vec![Line::styled(
                 format!(
                     "/{} ({}/{})",
                     text::escape(&self.query),
@@ -93,37 +114,44 @@ impl View for Help {
                     entries.len()
                 ),
                 theme::dim(),
-            ),
+            )],
         };
-        let (mut body, focus) = sheet::grouped(&modes, self.first, self.page, self.cursor, |row| {
+        let (mut body, focus) = sheet::grouped(&modes, self.first, count, self.cursor, |row| {
             let entry = &entries[found[row]];
             let pad = " ".repeat(key_width - text::width(&entry.key));
-            let key = format!("{pad}{} ", entry.key);
-            let used = text::width(&key) + 1 + entry.help.len();
-            let rest = " ".repeat(width.saturating_sub(used));
-            let line = Line::from(vec![
-                Span::styled(key, Style::new().fg(theme::KEYBINDING_KEY)),
-                format!(" {}{rest}", entry.help).into(),
-            ]);
-            if row == self.cursor {
-                line.style(ratatui::style::Modifier::REVERSED)
-            } else {
-                line
-            }
+            let key = Span::styled(
+                format!("{pad}{} ", entry.key),
+                Style::new().fg(theme::KEYBINDING_KEY),
+            );
+            let indent = Span::raw(" ".repeat(key_width + 1));
+            let keys = std::iter::once(key).chain(std::iter::repeat(indent));
+            wrapped[row]
+                .iter()
+                .zip(keys)
+                .map(|(help, key)| {
+                    let rest = " ".repeat(room.saturating_sub(text::width(help)));
+                    let line = Line::from(vec![key, format!(" {help}{rest}").into()]);
+                    if row == self.cursor {
+                        line.style(ratatui::style::Modifier::REVERSED)
+                    } else {
+                        line
+                    }
+                })
+                .collect()
         });
         if found.is_empty() {
             body.push(Line::styled("No matches", theme::dim()));
         }
         // The box keeps its height while the search narrows the list.
-        let shown = found.len().min(self.page);
+        let shown = lines(&wrapped[self.first..self.first + count]).max(1);
         body.extend(std::iter::repeat_n(
             Line::default(),
-            self.page - shown.max(1).min(self.page),
+            self.page.saturating_sub(shown),
         ));
         Sheet {
             title: "Keybindings".to_owned(),
             width: Some(WIDTH),
-            header: vec![search],
+            header,
             body,
             footer: Vec::new(),
             focus,

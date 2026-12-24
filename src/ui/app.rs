@@ -73,9 +73,12 @@ impl App {
                 changed = true;
                 let frame_end = Instant::now() + FRAME;
                 loop {
+                    let views = self.views.len();
                     self.event(&event::read()?);
                     self.settle(terminal)?;
-                    if self.quit || Instant::now() >= frame_end || !event::poll(DRAIN)? {
+                    // A dialog, or a new size, is drawn before the next key acts on it.
+                    let unseen = self.resized || self.views.len() > views;
+                    if self.quit || unseen || Instant::now() >= frame_end || !event::poll(DRAIN)? {
                         break;
                     }
                 }

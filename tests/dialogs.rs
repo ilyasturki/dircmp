@@ -121,3 +121,98 @@ fn a_rebound_key_acts_at_once_and_outlives_the_app() {
     screen.press("x.");
     screen.wait_for("Delete from left");
 }
+
+#[test]
+fn a_short_screen_keeps_the_question_of_a_confirmation_and_scrolls_the_rest() {
+    let sandbox = Sandbox::new();
+    sandbox.write("right/data/one", "1\n");
+    sandbox.write("right/data/two", "2\n");
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("data");
+    screen.press("\td");
+    screen.wait_for("Cancel (n)");
+
+    for rows in [11, 8, 6] {
+        screen.resize(100, rows);
+        screen.wait_until("the question and its count", |shown| {
+            shown.size().0.get() == rows
+                && find(shown, "Delete data from right panel?").is_some()
+                && find(shown, "2 files will go with it").is_some()
+        });
+    }
+    screen.wait_for("↓");
+    screen.press("jjj");
+    screen.wait_for("Cancel (n)");
+    screen.wait_for("↑");
+}
+
+#[test]
+fn a_terminal_too_small_for_the_question_confirms_nothing() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "x\n");
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("a.txt");
+    screen.press("d");
+    screen.wait_for("Delete a.txt from left panel?");
+
+    screen.resize(20, 5);
+    screen.wait_for("Terminal too");
+    screen.press("yk\r");
+    screen.wait_until("the dialog closed", |shown| {
+        find(shown, "Terminal too").is_none()
+    });
+    screen.resize(100, 30);
+    screen.wait_for("a.txt");
+    assert!(sandbox.path("left/a.txt").exists());
+}
+
+#[test]
+fn a_long_name_wraps_in_the_dialogs_that_show_it() {
+    let sandbox = Sandbox::new();
+    let name = format!("{}-the-end.txt", "long-name-".repeat(10));
+    sandbox.write(&format!("left/{name}"), "x\n");
+    let screen = sandbox.open(80, 24);
+    screen.wait_for("long-name-");
+
+    for (key, dialog) in [("d", "Cancel (n)"), (".", "Delete"), ("i", "Ignore:")] {
+        screen.press(key);
+        screen.wait_until(&format!("the whole name after {key:?}"), |shown| {
+            find(shown, dialog).is_some() && find(shown, "-the-end.txt").is_some()
+        });
+        screen.press(ESCAPE);
+        screen.wait_until("the dialog closed", |shown| {
+            find(shown, "-the-end.txt").is_none()
+        });
+    }
+}
+
+#[test]
+fn help_wraps_a_long_description() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(120, 35);
+    screen.wait_for("Scanned in");
+    screen.press("?");
+    screen.wait_for("Keybindings");
+    screen.press("/pair");
+    screen.wait_for("diff them");
+}
+
+#[test]
+fn a_long_entry_in_a_text_field_shows_all_of_it_and_the_cursor() {
+    let sandbox = Sandbox::new();
+    two_files(&sandbox);
+    let screen = sandbox.open(80, 24);
+    screen.wait_for("kept.log");
+    screen.press("I");
+    screen.wait_for("No patterns defined");
+    screen.press("a");
+    screen.wait_for("Add:");
+
+    screen.press(&format!("START{}END", "a".repeat(80)));
+    screen.press("\x1b[D\x1b[D\x1b[D");
+    screen.wait_until("both ends and the cursor on the E of END", |shown| {
+        find(shown, "START").is_some()
+            && find(shown, "END")
+                .is_some_and(|(row, column)| shown.cell(row, column).unwrap().inverse())
+    });
+}

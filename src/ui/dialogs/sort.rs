@@ -90,7 +90,10 @@ impl View for SortDialog {
             body,
             footer: sheet::hints(&hints, usize::from(canvas.area.width.saturating_sub(6))),
             // The rule sits between the modes and the last row.
-            focus: self.cursor + usize::from(self.cursor == MODES.len()),
+            focus: {
+                let line = self.cursor + usize::from(self.cursor == MODES.len());
+                line..line + 1
+            },
         }
         .draw(canvas, &mut self.offset);
     }

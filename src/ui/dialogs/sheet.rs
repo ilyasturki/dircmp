@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -16,12 +18,21 @@ pub(super) struct Sheet {
     pub header: Vec<Line<'static>>,
     pub body: Vec<Line<'static>>,
     pub footer: Vec<Line<'static>>,
-    /// The body line that stays in sight.
-    pub focus: usize,
+    /// The body lines that stay in sight, the last of them first.
+    pub focus: Range<usize>,
+}
+
+/// Where the body ended up: its rows on screen, and whether lines are out of sight above or below.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub area: Rect,
+    pub rows: Rect,
+    pub above: bool,
+    pub below: bool,
 }
 
 impl Sheet {
-    pub fn draw(self, canvas: &mut Canvas, offset: &mut usize) {
+    pub fn draw(self, canvas: &mut Canvas, offset: &mut usize) -> Shown {
         let widest = [&self.header, &self.body, &self.footer]
             .into_iter()
             .flatten()
@@ -38,7 +49,7 @@ impl Sheet {
             u16::try_from(height).unwrap_or(u16::MAX),
         );
         if area.is_empty() {
-            return;
+            return Shown::default();
         }
         let rows = usize::from(area.height);
         let header = self.header.len().min(rows - 1);
@@ -46,8 +57,8 @@ impl Sheet {
         let body = rows - header - footer;
         *offset = (*offset)
             .min(self.body.len().saturating_sub(body))
-            .min(self.focus)
-            .max((self.focus + 1).saturating_sub(body));
+            .min(self.focus.start)
+            .max(self.focus.end.saturating_sub(body));
 
         let mut lines = area.rows();
         let shown = self.header.iter().take(header);
@@ -71,6 +82,16 @@ impl Sheet {
             .zip(bottom)
         {
             line.render(Rect { ..row }, canvas.buffer);
+        }
+        Shown {
+            area,
+            rows: Rect {
+                y: area.y + u16::try_from(header).unwrap_or(u16::MAX),
+                height: u16::try_from(body).unwrap_or(u16::MAX),
+                ..area
+            },
+            above: *offset > 0,
+            below: *offset + body < self.body.len(),
         }
     }
 }
@@ -154,11 +175,11 @@ pub(super) fn grouped(
     first: usize,
     count: usize,
     focus: usize,
-    line: impl Fn(usize) -> Line<'static>,
-) -> (Vec<Line<'static>>, usize) {
+    item: impl Fn(usize) -> Vec<Line<'static>>,
+) -> (Vec<Line<'static>>, Range<usize>) {
     let bold_italic = Style::new().add_modifier(Modifier::BOLD | Modifier::ITALIC);
     let mut lines: Vec<Line> = Vec::new();
-    let mut focused = 0;
+    let mut focused = 0..0;
     for index in first..modes.len().min(first + count) {
         if index == first || modes[index - 1] != modes[index] {
             if index > first {
@@ -166,10 +187,11 @@ pub(super) fn grouped(
             }
             lines.push(Line::styled(modes[index].label(), bold_italic));
         }
+        let start = lines.len();
+        lines.extend(item(index));
         if index == focus {
-            focused = lines.len();
+            focused = start..lines.len();
         }
-        lines.push(line(index));
     }
     (lines, focused)
 }

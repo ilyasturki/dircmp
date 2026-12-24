@@ -125,7 +125,7 @@ impl View for ContextMenu {
             header: Vec::new(),
             body,
             footer: sheet::hints(&hints, usize::from(canvas.area.width.saturating_sub(6))),
-            focus: self.cursor,
+            focus: self.cursor..self.cursor + 1,
         }
         .draw(canvas, &mut self.offset);
     }

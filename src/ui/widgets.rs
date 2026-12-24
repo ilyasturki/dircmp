@@ -1,7 +1,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::settings::Keymap;
 use crate::text;
@@ -42,6 +42,40 @@ pub fn panel(buffer: &mut Buffer, area: Rect, title: &str, color: Color) -> Rect
 /// A centred box for `height` lines of `width` columns, shedding its padding before its content.
 pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height: u16) -> Rect {
     let width = width.max(u16::try_from(text::width(title)).unwrap_or(u16::MAX));
+    let unwrapped = placed(screen, width, height).1;
+    let titles = text::wrap(title, usize::from(unwrapped.width), "");
+    let more = u16::try_from(titles.len() - 1).unwrap_or(u16::MAX);
+    let (area, mut inner, title_row) = placed(screen, width, height.saturating_add(more));
+    ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, buffer);
+    if area == inner {
+        return inner;
+    }
+    frame(buffer, area, theme::BORDER_FOCUSED);
+    if let Some(row) = title_row {
+        // The content keeps a row, however long the title is.
+        let more = more.min(inner.height.saturating_sub(1));
+        for (line, y) in titles.iter().zip(row..=row + more) {
+            buffer.set_stringn(
+                inner.x,
+                y,
+                line,
+                usize::from(inner.width),
+                Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            );
+        }
+        inner.y += more;
+        inner.height -= more;
+    }
+    inner
+}
+
+/// The most a dialog on `screen` can show.
+pub fn dialog_room(screen: Rect) -> Rect {
+    placed(screen, u16::MAX, u16::MAX).1
+}
+
+// The box, what is inside it (the box itself when too small for a border) and the title's row.
+fn placed(screen: Rect, width: u16, height: u16) -> (Rect, Rect, Option<u16>) {
     let size = Rect {
         width: width.saturating_add(6).min(screen.width),
         height: height.saturating_add(6).min(screen.height),
@@ -52,32 +86,50 @@ pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height
         y: screen.y + (screen.height - size.height).div_ceil(2),
         ..size
     };
-    ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, buffer);
     if area.width < 3 || area.height < 3 {
-        return area;
+        return (area, area, None);
     }
-    let inner = frame(buffer, area, theme::BORDER_FOCUSED);
     let side = if area.width >= 12 { 3 } else { 1 };
-    let (top, bottom, titled) = match area.height {
-        9.. => (4, 2, true),
-        5.. => (2, 1, true),
-        _ => (1, 1, false),
+    let (top, bottom, title) = match area.height {
+        9.. => (4, 2, Some(2)),
+        5.. => (2, 1, Some(1)),
+        _ => (1, 1, None),
     };
-    if titled {
-        buffer.set_stringn(
-            area.x + side,
-            area.y + if top == 4 { 2 } else { 1 },
-            title,
-            usize::from(area.width - 2 * side),
-            Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        );
-    }
-    Rect {
+    let inner = Rect {
         x: area.x + side,
         y: area.y + top,
         width: area.width - 2 * side,
-        height: (area.height - top - bottom).min(inner.height),
-    }
+        height: (area.height - top - bottom).min(area.height - 2),
+    };
+    (area, inner, title.map(|row| area.y + row))
+}
+
+/// `text::wrap` for a styled line, each piece keeping its style.
+pub fn wrap(spans: &[Span], columns: usize, indent: &str) -> Vec<Line<'static>> {
+    let whole: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    let mut taken = 0;
+    text::wrap(&whole, columns, indent)
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "" } else { indent };
+            let piece = &line[prefix.len()..];
+            let start = taken + whole[taken..].find(piece).unwrap_or(0);
+            taken = start + piece.len();
+            let mut styled = vec![Span::raw(prefix.to_owned())];
+            let mut at = 0;
+            for span in spans {
+                let from = start.max(at);
+                let to = taken.min(at + span.content.len());
+                if from < to {
+                    let part = span.content[from - at..to - at].to_owned();
+                    styled.push(Span::styled(part, span.style));
+                }
+                at += span.content.len();
+            }
+            Line::from(styled)
+        })
+        .collect()
 }
 
 pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str]) {

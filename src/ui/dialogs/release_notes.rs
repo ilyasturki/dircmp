@@ -77,20 +77,25 @@ impl View for ReleaseNotes {
         let count = format!("{}/{}", found.len(), self.lines.len());
         let header = match &self.search {
             Some(input) => {
-                let mut spans = vec![Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX))];
-                let room = self.width.saturating_sub(count.len() + 2);
-                spans.extend(input.spans(room));
-                spans.push(Span::styled(format!(" {count}"), theme::dim()));
-                Line::from(spans)
+                let slash = Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX));
+                let mut header = input.lines(slash, self.width.max(1)).0;
+                let count = Span::styled(format!(" {count}"), theme::dim());
+                match header.last_mut() {
+                    Some(line) if line.width() + count.width() <= self.width => {
+                        line.push_span(count);
+                    }
+                    _ => header.push(count.into()),
+                }
+                header
             }
-            None if self.query.is_empty() => Line::styled(
+            None if self.query.is_empty() => vec![Line::styled(
                 format!("{} lines | /: search | q: close", self.lines.len()),
                 theme::dim(),
-            ),
-            None => Line::styled(
+            )],
+            None => vec![Line::styled(
                 format!("/{} ({count})", text::escape(&self.query)),
                 theme::dim(),
-            ),
+            )],
         };
         let mut body: Vec<Line> = found
             .iter()
@@ -105,10 +110,10 @@ impl View for ReleaseNotes {
         Sheet {
             title: "Release Notes".to_owned(),
             width: Some(width),
-            header: vec![header],
+            header,
             body,
             footer: Vec::new(),
-            focus: 0,
+            focus: 0..1,
         }
         .draw(canvas, &mut self.offset);
     }

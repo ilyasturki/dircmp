@@ -1,8 +1,10 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text;
+use crate::ui::widgets;
 
 #[derive(Clone, Debug, Default)]
 pub struct TextInput {
@@ -69,6 +71,42 @@ impl TextInput {
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
         cut
+    }
+
+    /// All of it after `label`, wrapped to `columns`, and the line the cursor is on.
+    pub fn lines(&self, label: Span<'static>, columns: usize) -> (Vec<Line<'static>>, usize) {
+        let mut lines = widgets::wrap(&[label], columns, "");
+        let mut line = lines.pop().unwrap_or_default();
+        let mut used = line.width();
+        let mut cursor = 0;
+        let at = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(String::from(" "), String::from);
+        let after = self.text.get(self.cursor + at.len()..).unwrap_or_default();
+        let inverted = Style::new().add_modifier(Modifier::REVERSED);
+        let pieces = self.text[..self.cursor]
+            .graphemes(true)
+            .map(|piece| (piece, Style::new()))
+            .chain([(at.as_str(), inverted)])
+            .chain(after.graphemes(true).map(|piece| (piece, Style::new())));
+        for (piece, style) in pieces {
+            let width = text::width(piece);
+            if used > 0 && used + width > columns {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            used += width;
+            if style == inverted {
+                cursor = lines.len();
+            }
+            match line.spans.last_mut() {
+                Some(span) if span.style == style => span.content.to_mut().push_str(piece),
+                _ => line.push_span(Span::styled(piece.to_owned(), style)),
+            }
+        }
+        lines.push(line);
+        (lines, cursor)
     }
 
     /// The part that fits in `columns` around the cursor, the cursor shown inverted.

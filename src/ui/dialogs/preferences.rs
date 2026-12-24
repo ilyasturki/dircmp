@@ -145,20 +145,16 @@ impl View for Preferences {
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let width = usize::from(WIDTH.min(canvas.area.width.saturating_sub(6)));
         let mut body = Vec::new();
-        let mut focus = 0;
+        let mut focus = 0..0;
         for (index, field) in FIELDS.into_iter().enumerate() {
             if index > 0 {
                 body.push(Line::default());
             }
             let chosen = index == self.cursor;
-            if chosen {
-                focus = body.len();
-            }
+            let start = body.len();
             if let Some(input) = self.edit.as_ref().filter(|_| chosen) {
-                let label = format!("{}: ", field.label());
-                let mut spans = vec![Span::styled(label.clone(), bold)];
-                spans.extend(input.spans(width.saturating_sub(label.len())));
-                body.push(Line::from(spans));
+                let label = Span::styled(format!("{}: ", field.label()), bold);
+                body.extend(input.lines(label, width.max(1)).0);
                 if let Some(error) = &self.error {
                     for line in text::wrap(&text::escape(error), width, "") {
                         body.push(Line::styled(line, Style::new().fg(theme::ERROR_TEXT)));
@@ -188,9 +184,11 @@ impl View for Preferences {
                     body.push(Line::styled(format!(" {hint}"), theme::dim()));
                 }
             }
+            // The focused field keeps its hint in sight.
+            if chosen {
+                focus = start..body.len();
+            }
         }
-        // The focused field keeps its hint in sight.
-        let focus = (focus + 1).min(body.len().saturating_sub(1));
         Sheet {
             title: "Preferences".to_owned(),
             width: Some(WIDTH),

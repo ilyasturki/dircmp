@@ -160,13 +160,11 @@ impl View for Keybindings {
             sheet::grouped(&modes, self.first, self.page, self.cursor, |index| {
                 let entry = &self.entries[index];
                 if let Some(input) = self.edit.as_ref().filter(|_| index == self.cursor) {
-                    let label = format!("{}: ", entry.help);
-                    let mut spans = vec![Span::styled(
-                        label.clone(),
+                    let label = Span::styled(
+                        format!("{}: ", entry.help),
                         Style::new().add_modifier(Modifier::BOLD),
-                    )];
-                    spans.extend(input.spans(width.saturating_sub(label.len())));
-                    return Line::from(spans);
+                    );
+                    return input.lines(label, width.max(1)).0;
                 }
                 let marker = if self.overrides.get(entry.id).is_some() {
                     "*"
@@ -181,16 +179,16 @@ impl View for Keybindings {
                     Span::styled(key.clone(), Style::new().fg(theme::KEYBINDING_KEY)),
                     " ".into(),
                 ]);
-                if index == self.cursor {
+                vec![if index == self.cursor {
                     line.style(Modifier::REVERSED)
                 } else {
                     line
-                }
+                }]
             });
         if let Some(error) = &self.error {
-            let at = focus + 1;
+            let at = focus.end;
             let lines = text::wrap(&text::escape(error), width.max(1), "");
-            focus += lines.len();
+            focus.end += lines.len();
             body.splice(
                 at..at,
                 lines
@@ -200,7 +198,7 @@ impl View for Keybindings {
         }
         if scrolls && self.first > 0 {
             body.insert(0, arrow("▲"));
-            focus += 1;
+            focus = focus.start + 1..focus.end + 1;
         }
         if scrolls && self.first + self.page < self.entries.len() {
             body.push(arrow("▼"));

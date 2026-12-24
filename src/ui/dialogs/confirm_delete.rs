@@ -2,11 +2,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::sheet::{self, Sheet};
+use super::sheet::{self, Sheet, Shown};
 use crate::engine::Operation;
 use crate::model::Kind;
 use crate::side::Side;
-use crate::ui::{Action, Canvas, Context, View};
+use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
 
 /// What is being asked for.
@@ -24,6 +24,10 @@ pub struct ConfirmDelete {
     side: Side,
     cancel: bool,
     offset: usize,
+    // As last drawn: nothing is confirmed until the question has been on screen.
+    asked: bool,
+    more_below: bool,
+    buttons_shown: bool,
 }
 
 impl ConfirmDelete {
@@ -35,6 +39,9 @@ impl ConfirmDelete {
             side,
             cancel: true,
             offset: 0,
+            asked: false,
+            more_below: false,
+            buttons_shown: false,
         }
     }
 
@@ -43,7 +50,7 @@ impl ConfirmDelete {
         context.push(Action::Close);
     }
 
-    /// The question and, when a copy takes files away, how many.
+    /// The question, the path and, when a folder takes files with it, how many.
     fn question(&self) -> Option<(Vec<Span<'static>>, String, Option<String>)> {
         let removal = self.operation.removes()?;
         let name = removal.path.file_name().unwrap_or_default();
@@ -80,8 +87,7 @@ impl ConfirmDelete {
                 side,
                 " panel?".into(),
             ];
-            let note = (self.asking == Asking::Replace && folder)
-                .then(|| format!("{files} will go with it"));
+            let note = folder.then(|| format!("{files} will go with it"));
             (spans, note)
         };
         let path = text::escape(&removal.path.to_string_lossy()).into_owned();
@@ -94,15 +100,26 @@ impl View for ConfirmDelete {
         let Some((question, path, note)) = self.question() else {
             return;
         };
-        let room = usize::from(canvas.area.width.saturating_sub(8)).max(1);
-        let mut body = vec![Line::from(question)];
-        body.extend(
-            text::wrap(&path, room, "")
-                .into_iter()
-                .map(|line| Line::styled(line, theme::dim())),
+        let room = widgets::dialog_room(canvas.area);
+        let columns = usize::from(room.width.saturating_sub(2)).max(1);
+        let mut header = widgets::wrap(&question, columns, "");
+        header.extend(
+            note.iter()
+                .flat_map(|note| widgets::wrap(&[note.as_str().into()], columns, "")),
         );
-        body.extend(note.map(Line::from));
-        body.push(Line::default());
+        self.asked = header.len() <= usize::from(room.height)
+            && header
+                .iter()
+                .all(|line| line.width() <= usize::from(room.width));
+
+        let mut body: Vec<Line> = text::wrap(&path, columns, "")
+            .into_iter()
+            .map(|line| Line::styled(line, theme::dim()))
+            .collect();
+        // The gap before the buttons goes before either of them does.
+        if header.len() + body.len() + 3 <= usize::from(room.height) {
+            body.push(Line::default());
+        }
         for (label, color, chosen) in [
             (" Confirm (y) ", theme::BUTTON_CONFIRM, !self.cancel),
             (" Cancel (n) ", theme::BUTTON_CANCEL, self.cancel),
@@ -114,27 +131,55 @@ impl View for ConfirmDelete {
             };
             body.push(Line::from(Span::styled(label, style)).centered());
         }
-        let focus = body.len() - 1 - usize::from(!self.cancel);
-        Sheet {
+        if !self.asked {
+            header.clear();
+            body = widgets::wrap(&["Terminal too small".into()], columns, "");
+            self.offset = 0;
+        }
+        let shown = Sheet {
             title: "Delete".to_owned(),
             width: None,
-            header: Vec::new(),
+            header,
+            focus: self.offset.min(body.len() - 1)..0,
             body,
             footer: Vec::new(),
-            focus,
         }
         .draw(canvas, &mut self.offset);
+        self.more_below = shown.below;
+        self.buttons_shown = self.asked && !shown.below && shown.rows.height >= 2;
+        mark_scroll(canvas, &shown);
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         match key.code {
-            KeyCode::Char('y') => self.confirm(context),
+            KeyCode::Char('y') if self.asked => self.confirm(context),
             KeyCode::Esc | KeyCode::Char('n' | 'q') => context.push(Action::Close),
-            KeyCode::Char('j') | KeyCode::Down => self.cancel = true,
-            KeyCode::Char('k') | KeyCode::Up => self.cancel = false,
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.offset += usize::from(self.more_below);
+                self.cancel = true;
+            }
+            KeyCode::Char('k') | KeyCode::Up if self.cancel && self.buttons_shown => {
+                self.cancel = false;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.offset = self.offset.saturating_sub(1);
+                self.cancel = true;
+            }
             KeyCode::Enter if self.cancel => context.push(Action::Close),
-            KeyCode::Enter => self.confirm(context),
+            KeyCode::Enter if self.asked => self.confirm(context),
             _ => {}
+        }
+    }
+}
+
+// In the margin beside the rows that scroll, or beside the question when it leaves them none.
+fn mark_scroll(canvas: &mut Canvas, shown: &Shown) {
+    let x = shown.area.right();
+    let top = shown.rows.y;
+    let bottom = shown.rows.bottom().saturating_sub(1).max(shown.area.y);
+    for (mark, y, wanted) in [("↑", top, shown.above), ("↓", bottom, shown.below)] {
+        if wanted && let Some(cell) = canvas.buffer.cell_mut((x, y)) {
+            cell.set_symbol(mark);
         }
     }
 }
