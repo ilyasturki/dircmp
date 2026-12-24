@@ -101,7 +101,13 @@ impl Desk {
             for item in fs::read_dir(folder).unwrap() {
                 let path = item.unwrap().path();
                 let kind = path.symlink_metadata().unwrap().file_type();
-                let name = path.strip_prefix(&root).unwrap().display().to_string();
+                let name: Vec<_> = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .iter()
+                    .map(|part| part.to_string_lossy())
+                    .collect();
+                let name = name.join("/");
                 found.push(if kind.is_dir() {
                     pending.push(path);
                     format!("{name}/")
