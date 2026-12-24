@@ -5,7 +5,10 @@
 ### Changed
 
 - dircmp is rewritten in Rust as a single native program: no Node needed outside npm
-- An unknown option is refused instead of ignored
+- An unknown option, and a missing or invalid value, are refused in one line naming it
+- Options go anywhere on the command line and take `--option=value`
+- Files are compared byte by byte, stopping at the first difference, instead of hashed
+- `--no-ignore` ignores nothing, not even the `--ignore` patterns
 
 ### Fixed
 
@@ -19,6 +22,14 @@
 - Copies keep the modification time, and saving a hunk keeps the file's permissions
 - A symlink in the way of a copy is replaced itself, never written through
 - Quitting during a copy finishes it first
+- A file or folder that cannot be read is shown with its reason, and never counted as identical
+- A file that disappears during the scan no longer stops it
+- Named pipes, sockets and devices are never opened
+- `--follow-symlinks` no longer loops on a link to a parent folder
+- Folders nested past the system's path length limit, and names that are not valid UTF-8, are compared
+- An extra empty folder counts as a difference in `diff`, `check` and on screen alike
+- Ignore patterns match as git's do: case included on Linux, escaped trailing spaces kept
+- Remote folders are unmounted however dircmp ends, and a local folder wins over a remote of the same name
 - The file diff stays on screen after `$EDITOR` closes, and says when no editor is set or it fails
 - Tabs, wide characters and control characters no longer break the rows of the file diff
 - A missing, unreadable or special file gets a plain message in the file diff
@@ -30,6 +41,9 @@
 
 ### Performance
 
+- Scanning and comparing use every core, both sides at once
+- Comparing large files takes a small, constant amount of memory
+- Ignored folders are never read
 - `dircmp diff` and the change counts finish quickly on large rewritten files
 - The file diff stays quick on very large files and long lines: opening, moving and copying a hunk no longer slow down with the size
 

@@ -21,7 +21,7 @@ A note on the stack: I first wrote dircmp in TypeScript + Ink to ship quickly, t
 - **See differences at a glance** — side-by-side tree with color-coded status, instant `]c`/`[c` jumps between changes, and `zR`/`zM` to fold the whole tree
 - **Diff without leaving the terminal** — unified viewer with per-hunk add/remove counts, adjustable context, soft-wrap, and line-by-line selection
 - **Resolve differences in place** — copy, delete, and sync whole entries or individual hunks between sides, with full undo/redo
-- **Trust what you see** — SHA-256 content hashing catches files that `mtime` lies about; metadata comparison is opt-in
+- **Trust what you see** — files are compared byte by byte, which catches those `mtime` lies about; metadata comparison is opt-in
 - **Compare across machines** — diff local against SFTP, S3, GCS, or any rclone remote as if it were a local path
 - **Handle real-world refactors** — manually pair renamed directories so their contents diff against each other instead of showing as two unrelated trees
 - **Filter out the noise** — gitignore-syntax patterns, global or per-directory-pair, togglable on the fly
@@ -93,7 +93,7 @@ cargo build --release
 
 ## Comparison with other tools
 
-| Tool                  | Terminal | Interactive | Recursive tree | In-place copy/delete/sync | Remote dirs | Content hashing |
+| Tool                  | Terminal | Interactive | Recursive tree | In-place copy/delete/sync | Remote dirs | Content compare |
 | --------------------- | :------: | :---------: | :------------: | :-----------------------: | :---------: | :-------------: |
 | `diff -qr`            |    ✓     |      ✗      |       ✓        |             ✗             |      ✗      |        ✗        |
 | `rsync -nai`          |    ✓     |      ✗      |       ✓        |        ✗ (re-run)         |      ✓      |    checksum     |
@@ -102,7 +102,7 @@ cargo build --release
 | `diffoscope`          |    ✓     |      ✗      |       ✓        |             ✗             |      ✗      |        ✓        |
 | `meld`                | ✗ (GUI)  |      ✓      |       ✓        |             ✓             |      ✗      |        ✗        |
 | Beyond Compare        | ✗ (GUI)  |      ✓      |       ✓        |             ✓             |      ✓      |        ✓        |
-| **dircmp**            |    ✓     |      ✓      |       ✓        |             ✓             | ✓ (rclone)  |   ✓ (SHA-256)   |
+| **dircmp**            |    ✓     |      ✓      |       ✓        |             ✓             | ✓ (rclone)  | ✓ (every byte)  |
 
 **When to reach for dircmp:** you live in the terminal (SSH, tmux, no X forwarding) and want the interactive ergonomics of a GUI differ — tree navigation, per-hunk copy, undo/redo, rename pairing — without leaving the shell. It also scripts cleanly: `dircmp check` and `dircmp diff --format json` plug into CI and pipelines.
 
@@ -156,9 +156,9 @@ dircmp ./local-dir myremote:path
 
 | Flag                 | Description                              |
 | -------------------- | ---------------------------------------- |
-| `--no-ignore`        | Don't apply ignore patterns              |
+| `--no-ignore`        | Ignore nothing, `--ignore` included      |
 | `--ignore <pattern>` | Add a custom ignore pattern (repeatable) |
-| `--follow-symlinks`  | Follow symbolic links as their targets   |
+| `--follow-symlinks`  | Compare what symbolic links lead to      |
 | `--help`, `-h`       | Show help                                |
 | `--version`, `-v`    | Show version                             |
 
@@ -281,7 +281,7 @@ Stored in `$XDG_CONFIG_HOME/dircmp/config.json` (defaults to `~/.config/dircmp/c
 | `dateLocale`      | Locale for date formatting                       |
 | `showHints`       | Show keyboard hints in the status bar            |
 | `compareDates`    | Include modification dates in file comparison    |
-| `compareContents` | Hash file contents (SHA-256) to detect changes   |
+| `compareContents` | Compare file contents byte by byte               |
 | `nerdFont`        | Use Nerd Font icons (falls back to ASCII)        |
 | `dirsFirst`       | List directories before files                    |
 | `diffCommand`     | External diff command (e.g., `nvim -d`, `delta`) |
