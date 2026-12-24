@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use dircmp::engine::{
     Matcher, Operation, Operations, Outcome, Request, ScanOptions, Setting, Stop, Task, run,
@@ -786,7 +786,9 @@ fn on_a_disk_that_ignores_case() {
 #[test]
 fn a_long_copy_says_that_it_runs() {
     let sandbox = Sandbox::new();
-    for number in 0..10_000 {
+    // As many files as this disk takes a while to write: it takes as long to copy them.
+    let planting = Instant::now();
+    for number in (0..).take_while(|_| planting.elapsed() < Duration::from_secs(1)) {
         sandbox.write(&format!("left/folder/{number}"), "x");
     }
     let screen = sandbox.open(100, 24);
