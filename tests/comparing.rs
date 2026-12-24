@@ -268,18 +268,18 @@ mod unix {
     #[test]
     fn a_folder_renamed_and_put_back_while_it_is_compared_is_identical() {
         let sandbox = Sandbox::new();
-        // Compared in the order of the names, once the scan is over.
+        // Compared in this order, level by level: reading the last leaves the time to put it back.
         for side in ["left", "right"] {
             sparse(&sandbox, &format!("{side}/first"), 1 << 30);
             sparse(&sandbox, &format!("{side}/folder/below/later"), 40 << 20);
-            sparse(&sandbox, &format!("{side}/last"), 1 << 30);
+            sparse(&sandbox, &format!("{side}/last/below/it"), 1 << 30);
         }
         let request = request(&sandbox, false);
         let task = Task::default();
         let [folder, away] = ["left/folder", "left/renamed"].map(|path| sandbox.path(path));
         let comparison = std::thread::scope(|threads| {
             let running = threads.spawn(|| run(&request, &task));
-            while task.scanned() < 10 {
+            while task.scanned() < 14 {
                 std::thread::yield_now();
             }
             fs::rename(&folder, &away).unwrap();

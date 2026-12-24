@@ -315,9 +315,11 @@ fn a_focused_file_keeps_its_counts_and_sizes_beside_a_filter() {
     screen.press("/api\r");
     screen.wait_for("api.md");
     screen.press("G");
-    screen.wait_for("docs/api.md · +1 -2 · 6 B → 4 B");
+    let file = ["docs", "api.md"].join(std::path::MAIN_SEPARATOR_STR);
+    screen.wait_for(&format!("{file} · +1 -2 · 6 B → 4 B"));
     screen.press("ggj");
-    screen.wait_for("/api.md · +1 -2 · 6 B → 4 B");
+    let end = ["", "api.md"].join(std::path::MAIN_SEPARATOR_STR);
+    screen.wait_for(&format!("{end} · +1 -2 · 6 B → 4 B"));
 }
 
 #[test]
