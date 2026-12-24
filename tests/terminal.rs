@@ -1,4 +1,4 @@
-use crate::support::{Sandbox, find};
+use crate::support::Sandbox;
 
 #[test]
 fn a_resize_redraws_to_the_new_size() {
@@ -33,6 +33,8 @@ fn a_held_key_loses_no_step() {
 #[test]
 fn an_external_program_gets_the_terminal_and_gives_it_back() {
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::support::find;
 
     let sandbox = Sandbox::new();
     sandbox.write("left/changed.txt", "one\n");
