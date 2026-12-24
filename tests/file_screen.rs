@@ -501,6 +501,10 @@ fn an_empty_file_shows_the_other_one_as_added_lines_only() {
     screen.wait_for("second");
     screen.press("aj");
     screen.wait_for("LINE 2 of 2");
+    let text = screen.text();
+    assert!(text.contains("2│ second"));
+    let numbered = |line: &str| line.chars().take(50).any(|c| c.is_ascii_digit());
+    assert!(!text.lines().skip(1).take(4).any(numbered), "{text}");
 }
 
 #[test]
