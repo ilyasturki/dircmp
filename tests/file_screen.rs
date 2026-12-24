@@ -730,3 +730,10 @@ fn a_narrow_footer_keeps_the_number_of_the_hunk() {
     screen.press("a");
     footer_line(&screen, " 2/3", "context 3");
 }
+
+#[test]
+fn a_file_pair_stops_loading_without_a_key_being_pressed() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
+    screen.wait_for("hunk 1 of 1");
+}
