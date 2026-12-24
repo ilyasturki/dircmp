@@ -1,3 +1,6 @@
+use dircmp::settings::{PairFile, Paths};
+use dircmp::side::Sides;
+
 use crate::support::Sandbox;
 
 fn listed(sandbox: &Sandbox, options: &[&str]) -> Vec<String> {
@@ -88,6 +91,41 @@ fn patterns_hide_what_git_would() {
         ),
         ["deep/x/y/z", "keep.log", "kids/keep"]
     );
+}
+
+#[test]
+fn braces_in_a_pattern_stand_for_themselves() {
+    let sandbox = plant(&["a", "b", "x{1}", "x1", "{a,b}", "{c}"]);
+    assert_eq!(
+        listed(&sandbox, &["--ignore={a,b}", "--ignore=x{1}"]),
+        ["a", "b", "x1", "{c}"]
+    );
+    sandbox.write("data/dircmp/ignore", "[{]c}\n");
+    assert_eq!(
+        listed(&sandbox, &["--ignore=\\{a,b}"]),
+        ["a", "b", "x1", "x{1}"]
+    );
+}
+
+#[test]
+fn a_byte_order_mark_does_not_lose_the_first_pattern() {
+    let sandbox = plant(&["a", "b", "c", "d"]);
+    sandbox.write("data/dircmp/ignore", b"\xef\xbb\xbfa\r\nb\r\n");
+    assert_eq!(listed(&sandbox, &[]), ["c", "d"]);
+    let roots = [sandbox.path("left"), sandbox.path("right")];
+    let pair = PairFile::new(
+        &Paths {
+            config: sandbox.path("config/dircmp"),
+            data: sandbox.path("data/dircmp"),
+            cache: sandbox.path("cache/dircmp"),
+        },
+        Sides::new(&roots[0], &roots[1]),
+    );
+    pair.append("c").unwrap();
+    let mut pairs = std::fs::read_dir(sandbox.path("data/dircmp/pairs")).unwrap();
+    let file = pairs.next().unwrap().unwrap().path();
+    std::fs::write(&file, b"\xef\xbb\xbfc\n").unwrap();
+    assert_eq!(listed(&sandbox, &[]), ["d"]);
 }
 
 #[cfg(target_os = "linux")]

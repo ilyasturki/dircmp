@@ -92,6 +92,7 @@ fn lines(patterns: &[String]) -> String {
 }
 
 fn parse(raw: &[u8]) -> Vec<String> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     String::from_utf8_lossy(raw)
         .split('\n')
         .map(trim)
