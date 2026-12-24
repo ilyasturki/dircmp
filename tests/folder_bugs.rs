@@ -537,7 +537,7 @@ fn every_screen_and_dialog_draws_at_any_size() {
         screen.redraw_at(100, 24);
         screen.press(ESC);
         screen.wait_until(&format!("{opener:?} closed"), |shown| {
-            shown.contents().matches('┓').count() == 2
+            shown.contents().matches('┓').count() == 2 && find(shown, "[all (f)]").is_some()
         });
     }
     screen.press("zMgg");
