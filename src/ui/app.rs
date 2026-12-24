@@ -116,7 +116,7 @@ impl App {
 
     fn follow(&mut self, change: &Change) {
         let previous = match change {
-            Change::Scanned(previous) => previous.as_ref(),
+            Change::Scanned(previous) => previous.as_deref(),
             Change::Edited => None,
             Change::Unchanged => return,
         };

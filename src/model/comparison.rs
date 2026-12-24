@@ -181,6 +181,14 @@ impl Comparison {
         self.options
     }
 
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.len() <= 1
+    }
+
     pub fn status(&self, id: NodeId) -> Status {
         self.node(id).status
     }

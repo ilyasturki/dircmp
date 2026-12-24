@@ -214,3 +214,47 @@ fn search_finds_plain_and_accented_names_whatever_the_case() {
         find(shown, "été.txt").is_some() && find(shown, "other.md").is_none()
     });
 }
+
+#[test]
+fn a_tree_of_thousands_of_files_is_searched_filtered_and_jumped_through() {
+    let sandbox = Sandbox::new();
+    for number in 0..11_000 {
+        sandbox.write(&format!("left/many/{number:05}"), "x");
+        sandbox.write(&format!("right/many/{number:05}"), "x");
+    }
+    sandbox.write("left/many/05000", "changed");
+    sandbox.write("left/other/deep/inside", "x");
+    sandbox.write("right/other/deep/inside", "changed");
+    sandbox.write("left/zed", "x");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("many/");
+
+    screen.press("]c");
+    screen.wait_for("many/05000 ·");
+    screen.press("]c");
+    screen.wait_for("other/deep/inside ·");
+    screen.press("]c");
+    screen.wait_for("only in left");
+    screen.press("[c");
+    screen.wait_for("other/deep/inside ·");
+
+    screen.press("zMgg");
+    screen.press("zR");
+    screen.wait_for("00000");
+    screen.press("/1099");
+    screen.wait_for("12 matches");
+    screen.press("9");
+    screen.wait_until("the one file left", |shown| {
+        find(shown, "2 matches").is_some() && find(shown, "10999").is_some()
+    });
+    screen.press("\x1b");
+    screen.wait_for("00000");
+
+    screen.press("f");
+    screen.press("j");
+    screen.press("\r");
+    screen.wait_until("only what differs", |shown| {
+        let listed = ["05000", "inside", "zed"];
+        listed.iter().all(|name| find(shown, name).is_some()) && find(shown, "00000").is_none()
+    });
+}

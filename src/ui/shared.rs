@@ -36,7 +36,7 @@ pub struct Shared {
     pub ignore_on: bool,
     pub ignore: IgnorePatterns,
     pub pairs: Vec<Pair>,
-    pub comparison: Option<Comparison>,
+    pub comparison: Option<Arc<Comparison>>,
     pub error: Option<String>,
     roots: Sides<Arc<Root>>,
     pair_file: PairFile,
@@ -191,7 +191,7 @@ impl Shared {
         self.pairs.iter_mut().for_each(Pair::swap);
         self.operations.swap_sides();
         if let Some(comparison) = &mut self.comparison {
-            comparison.swap_sides();
+            Arc::make_mut(comparison).swap_sides();
             self.edited = true;
         }
         if restart {
@@ -208,7 +208,7 @@ impl Shared {
         } else if let Some(comparison) = &mut self.comparison
             && before.compare_dates != self.config.compare_dates
         {
-            comparison.set_compare_dates(self.config.compare_dates);
+            Arc::make_mut(comparison).set_compare_dates(self.config.compare_dates);
         }
         self.edited = true;
         if let Err(error) = self.config.save(&self.paths) {
@@ -296,7 +296,9 @@ impl Shared {
                         self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
                         self.toast_is_scan = true;
                     }
-                    return Some(Change::Scanned(self.comparison.replace(comparison)));
+                    return Some(Change::Scanned(
+                        self.comparison.replace(Arc::new(comparison)),
+                    ));
                 }
                 Err(Stop::Cancelled) => return None,
                 Err(Stop::Failed(error)) => self.error = Some(error),
@@ -306,7 +308,7 @@ impl Shared {
         let result = self.refresh.front()?.poll()?;
         self.refresh.pop_front();
         let applied = match (result, &mut self.comparison) {
-            (Ok(patch), Some(comparison)) => comparison.apply(patch).is_some(),
+            (Ok(patch), Some(comparison)) => Arc::make_mut(comparison).apply(patch).is_some(),
             _ => false,
         };
         if !applied {
@@ -346,7 +348,7 @@ fn pair_scope(pair: &Pair) -> Option<Scope> {
 }
 
 pub(super) enum Change {
-    Scanned(Option<Comparison>),
+    Scanned(Option<Arc<Comparison>>),
     Edited,
     Unchanged,
 }

@@ -3,6 +3,8 @@ mod draw;
 mod rows;
 mod status;
 
+use std::sync::Arc;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::dialogs::{Asking, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore, SortDialog};
@@ -49,7 +51,9 @@ impl View for FolderScreen {
     }
 
     fn poll(&mut self, context: &mut Context) -> bool {
-        let changed = self.sync(context.shared);
+        let listed = context.shared.comparison.as_ref();
+        let mut changed = listed.is_some_and(|comparison| self.rows.poll(comparison));
+        changed |= self.sync(context.shared);
         self.details.follow(self.rows.focused(), context.shared) || changed
     }
 
@@ -223,6 +227,7 @@ impl FolderScreen {
 
     /// Lists the rows again if a filter, a sort or the search changed.
     fn sync(&mut self, shared: &Shared) -> bool {
+        self.rows.jobs.clone_from(&shared.jobs);
         let Some(comparison) = &shared.comparison else {
             return false;
         };
@@ -285,7 +290,7 @@ impl FolderScreen {
         }
     }
 
-    fn browse(&mut self, command: Command, comparison: &Comparison) {
+    fn browse(&mut self, command: Command, comparison: &Arc<Comparison>) {
         let rows = &mut self.rows;
         match command {
             Command::Move(motion) => rows.move_cursor(motion, 1),
