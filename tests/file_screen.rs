@@ -677,8 +677,11 @@ fn the_scan_duration_stays_on_the_folder_screen() {
 
     screen.press("\r");
     screen.wait_for("hunk 1 of 1");
-    screen.wait_for("context 3");
-    assert!(!screen.text().contains("Scanned in"));
+    let text = screen.text();
+    assert!(
+        text.contains("context 3") && !text.contains("Scanned in"),
+        "{text}"
+    );
 }
 
 fn footer_line(screen: &Screen, holding: &str, then: &str) {
