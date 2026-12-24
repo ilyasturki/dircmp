@@ -1,0 +1,9 @@
+{
+  "dateLocale": "fr-FR",
+  "showHints": false,
+  "compareDates": false,
+  "compareContents": true,
+  "diffCommand": "nvim -d",
+  "nerdFont": false,
+  "dirsFirst": true
+}

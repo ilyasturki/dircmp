@@ -1,0 +1,63 @@
+use std::process::Command as Program;
+use std::time::Instant;
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::KeyEvent;
+use ratatui::layout::Rect;
+
+use super::Shared;
+use crate::command::Command;
+use crate::model::NodeId;
+use crate::settings::Mode;
+
+pub enum Action {
+    Open(Box<dyn View>),
+    Close,
+    Quit,
+    Command(Command),
+    Run(Program),
+}
+
+pub struct Context<'a> {
+    pub shared: &'a mut Shared,
+    pub(super) actions: &'a mut Vec<Action>,
+}
+
+impl Context<'_> {
+    pub fn push(&mut self, action: Action) {
+        self.actions.push(action);
+    }
+}
+
+pub struct Canvas<'a> {
+    pub area: Rect,
+    pub buffer: &'a mut Buffer,
+    pub shared: &'a Shared,
+    pub on_top: bool,
+}
+
+pub trait View {
+    fn draw(&mut self, canvas: &mut Canvas);
+
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+
+    fn command(&mut self, _command: Command, _context: &mut Context) {}
+
+    fn key(&mut self, _key: KeyEvent, _context: &mut Context) {}
+
+    fn poll(&mut self, _context: &mut Context) -> bool {
+        false
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    fn covers_screen(&self) -> bool {
+        false
+    }
+
+    fn comparison_changed(&mut self, _moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {}
+}

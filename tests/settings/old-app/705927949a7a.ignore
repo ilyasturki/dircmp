@@ -1,0 +1,4 @@
+# left: /tmp/dircmp-old-app/left
+# right: /tmp/dircmp-old-app/right
+*.log
+build/

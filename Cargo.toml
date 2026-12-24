@@ -1,0 +1,47 @@
+[package]
+name = "dircmp"
+version = "1.5.2"
+edition = "2024"
+rust-version = "1.88"
+description = "Side-by-side directory and file diff for your terminal"
+authors = ["Ilyas Turki"]
+license = "MIT"
+homepage = "https://github.com/ilyasturki/dircmp"
+repository = "https://github.com/ilyasturki/dircmp"
+readme = "README.md"
+keywords = ["tui", "terminal", "diff", "directory", "compare"]
+categories = ["command-line-utilities", "filesystem"]
+autotests = false
+include = ["src/**", "CHANGELOG.md", "README.md", "LICENSE"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[dependencies]
+icu_collator = "2.4.1"
+icu_locale_core = "2.4.0"
+ignore = "0.4.35"
+jiff = "1.1.1"
+lexopt = "0.3.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+
+[target."cfg(unix)".dependencies]
+signal-hook = "0.4.6"
+
+[[test]]
+name = "app"
+path = "tests/main.rs"
+
+[dev-dependencies]
+portable-pty = "0.9.0"
+tempfile = "3.27.0"
+vt100 = "0.18.1"

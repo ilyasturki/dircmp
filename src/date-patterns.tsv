@@ -1,0 +1,41 @@
+%d/%m/%y, %H:%M	ak br cy doi el en-AE en-AG en-AI en-AT en-AU en-BB en-BE en-BM en-BS en-BW en-BZ en-CC en-CK en-CM en-CX en-CY en-CZ en-DE en-DG en-DM en-EE en-ER en-ES en-FJ en-FK en-FM en-FR en-GB en-GD en-GE en-GG en-GH en-GI en-GM en-GS en-GY en-HK en-HU en-IE en-IL en-IM en-IN en-IO en-IT en-JE en-JM en-KE en-KI en-KN en-KY en-LC en-LR en-LS en-LT en-LV en-MG en-MO en-MS en-MT en-MU en-MW en-MY en-NA en-NF en-NG en-NL en-NO en-NR en-NU en-NZ en-PG en-PK en-PL en-PN en-PT en-PW en-RO en-RW en-SB en-SC en-SD en-SG en-SH en-SI en-SK en-SL en-SS en-SX en-SZ en-TC en-TK en-TO en-TT en-TV en-TZ en-UA en-UG en-VC en-VG en-VU en-WS en-ZM en-ZW es ga gd gl ha hi ig it kea km kn kxv lo mai ml ms nl-BE pa pcm pt qu sc so sw ta tg uz vec xnr
+%d/%m/%y %H:%M	agq am asa ast bas bem bez bm ca cgg dav dje dua dyo ebu ewo fr fur gu guz haw jmc kam kde kgp ki kln ksb ksf ky lag lg ln lu luo luy mas mer mgh mt mua naq nd nmg nnh nus nyn rn rof rwk saq sbp teo to twq tzm vai vun xog yav yi yrl zh-HK zh-MO
+%y-%m-%d %H:%M	af bo bua ce csw eo ff gaa gv ii jgo kab khq ksh ku-IQ kw lij lmo lt mfe mg mgo nds oc pms prg rw se seh ses sg shi shn sn st sv szl tok vmw wae za zgh
+%d.%m.%y, %H:%M	az ba be de en-CH et fo he hy is it-CH ka kk nb nn no os pl ro ru sq tk tt uk
+%m/%d/%y, %H:%M	blo ceb chr en es-PA es-PR fil om or xh
+%d-%m-%y, %H:%M	brx en-MV es-CL ia jv kk-CN kok nl rm
+%d.%m.%y %H:%M	dsb fr-CH gsw ie ku lb lv se-FI tr
+%d/%m/%y, %H.%M	en-DK en-FI en-ID id ms-ID su
+%y-%m-%d, %H:%M	en-CA en-SE nso tn tyv
+%y/%m/%d %H:%M	ja sah yue zh
+%d-%m-%y %H:%M	fy mi te
+%m/%d/%y %H:%M	lkt ti zu
+%d.%m.%y г., %H:%M	bg mk
+%d. %m. %y %H:%M	cs sk
+%y/%m/%d, %H:%M	en-JP en-ZA
+%y. %m. %d. %H:%M	hu ko
+%d.%m.%y %H.%M	smn sv-FI
+%d‏/%m‏/%y، %H:%M	ar
+%d. %m. %y. u %H:%M	bs
+%y.%m.%d, %H:%M	cv
+%d.%m.%y, %H.%M	da
+%H:%M %m/%d/%y	ee
+%y/%m/%d (%H:%M)	eu
+%d.%m.%y klo %H.%M	fi
+%y-%m-%d %H h %M	fr-CA
+%d. %m. %y. %H:%M	hr
+%d.%m.%y %H:%M hodź.	hsb
+%d/%m %y %H:%M	kkj
+%y-%m-%d %H.%M	kl
+%y.%m.%d %H:%M	mn
+%d/%m/%y ê %H:%M	scn
+%y-%m-%d, %H.%M	si
+%d. %m. %y, %H:%M	sl
+%d.%m.%y. %H:%M	sr
+%d-%m-%y، %H:%M	syr
+%y-%m-%d، %H:%M	ug
+%d/%m/%y، %H:%M	ur
+%H:%M %d/%m/%y	vi
+%d-%m-%y - %H:%M	wo
+%d %m %y, %H:%M	yo
+%y年%m月%d日 %H:%M	zh-SG

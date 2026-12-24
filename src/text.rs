@@ -1,0 +1,113 @@
+use std::borrow::Cow;
+use std::ffi::OsStr;
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+pub fn width(text: &str) -> usize {
+    text.width()
+}
+
+pub fn cut(text: &str, columns: usize) -> &str {
+    let mut used = 0;
+    for (start, cluster) in text.grapheme_indices(true) {
+        used += width(cluster);
+        if used > columns {
+            return &text[..start];
+        }
+    }
+    text
+}
+
+pub fn ellipsize(text: &str, columns: usize) -> Cow<'_, str> {
+    if width(text) <= columns {
+        text.into()
+    } else if columns == 0 {
+        "".into()
+    } else {
+        format!("{}…", cut(text, columns - 1)).into()
+    }
+}
+
+pub fn pad(text: &str, columns: usize) -> String {
+    let mut padded = cut(text, columns).to_owned();
+    padded.extend(std::iter::repeat_n(' ', columns - width(&padded)));
+    padded
+}
+
+pub fn wrap(text: &str, columns: usize, indent: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    let mut prefix = "";
+    while width(prefix) + width(rest) > columns {
+        let fitting = cut(rest, columns.saturating_sub(width(prefix)));
+        let at_word = if rest[fitting.len()..].starts_with(' ') {
+            Some(fitting.len())
+        } else {
+            fitting.rfind(' ')
+        };
+        let end = at_word.filter(|&end| end > 0).unwrap_or(fitting.len());
+        if end == 0 {
+            break;
+        }
+        lines.push(format!("{prefix}{}", &rest[..end]));
+        rest = rest[end..].trim_start();
+        prefix = indent;
+    }
+    lines.push(format!("{prefix}{rest}"));
+    lines
+}
+
+pub fn escape(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_unsafe) {
+        return text.into();
+    }
+    let mut escaped = String::with_capacity(text.len() + 8);
+    for char in text.chars() {
+        if is_unsafe(char) {
+            escaped.extend(char.escape_default());
+        } else {
+            escaped.push(char);
+        }
+    }
+    escaped.into()
+}
+
+pub fn name(name: &OsStr) -> String {
+    escape(&name.to_string_lossy()).into_owned()
+}
+
+// Direction marks reorder the line around them, so a name could disguise itself.
+fn is_unsafe(char: char) -> bool {
+    char.is_control()
+        || matches!(char, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_measured_in_columns() {
+        assert_eq!(cut("日本語", 5), "日本");
+        assert_eq!(cut("e\u{301}te\u{301}", 1), "e\u{301}");
+        assert_eq!(pad("日本", 5), "日本 ");
+        assert_eq!(pad("abcdef", 3), "abc");
+        assert_eq!(ellipsize("日本語", 5), "日本…");
+        assert_eq!(ellipsize("abc", 3), "abc");
+    }
+
+    #[test]
+    fn long_lines_break_between_words() {
+        assert_eq!(wrap("- one two three", 9, "  "), ["- one two", "  three"]);
+        assert_eq!(wrap("abcdef", 4, ""), ["abcd", "ef"]);
+        assert_eq!(wrap("abc", 0, ""), ["abc"]);
+        assert_eq!(wrap("", 4, ""), [""]);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        assert_eq!(escape("a\x1b[31m\nb\u{202e}"), "a\\u{1b}[31m\\nb\\u{202e}");
+        assert_eq!(escape("é 日"), "é 日");
+    }
+}

@@ -1,0 +1,127 @@
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
+
+use crate::settings::Keymap;
+use crate::text;
+use crate::theme;
+
+pub fn halves(area: Rect) -> [Rect; 2] {
+    let left = area.width.div_ceil(2);
+    [
+        Rect {
+            width: left,
+            ..area
+        },
+        Rect {
+            x: area.x + left,
+            width: area.width - left,
+            ..area
+        },
+    ]
+}
+
+pub fn panel(buffer: &mut Buffer, area: Rect, title: &str, color: Color) -> Rect {
+    if area.width < 4 || area.height < 2 {
+        return Rect::ZERO;
+    }
+    let inner = frame(buffer, area, color);
+    let title = text::ellipsize(title, usize::from(area.width - 4));
+    let line = format!(" {title} ");
+    buffer.set_stringn(
+        area.x + 1,
+        area.y,
+        line,
+        usize::from(area.width - 2),
+        Style::new().fg(color),
+    );
+    inner
+}
+
+pub fn dialog(buffer: &mut Buffer, screen: Rect, title: &str, width: u16, height: u16) -> Rect {
+    let size = Rect {
+        width: (width + 6).min(screen.width),
+        height: (height + 6).min(screen.height),
+        ..screen
+    };
+    let area = Rect {
+        x: screen.x + (screen.width - size.width) / 2,
+        y: screen.y + (screen.height - size.height) / 2,
+        ..size
+    };
+    if area.width < 7 || area.height < 7 {
+        return Rect::ZERO;
+    }
+    ratatui::widgets::Widget::render(ratatui::widgets::Clear, area, buffer);
+    frame(buffer, area, theme::BORDER_FOCUSED);
+    let inner = Rect {
+        x: area.x + 3,
+        y: area.y + 4,
+        width: area.width - 6,
+        height: area.height - 6,
+    };
+    buffer.set_stringn(
+        inner.x,
+        area.y + 2,
+        title,
+        usize::from(inner.width),
+        Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+    );
+    inner
+}
+
+pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str]) {
+    let columns = usize::from(area.width);
+    let mut line = String::new();
+    for hint in keymap.hints(ids) {
+        let separator = if line.is_empty() { "" } else { " | " };
+        if text::width(&line) + separator.len() + text::width(&hint) > columns {
+            break;
+        }
+        line = line + separator + &hint;
+    }
+    buffer.set_stringn(area.x, area.y, line, columns, theme::dim());
+}
+
+pub fn centered(buffer: &mut Buffer, area: Rect, message: &str, style: Style) {
+    if area.is_empty() {
+        return;
+    }
+    let width = text::width(message).min(usize::from(area.width)) as u16;
+    buffer.set_stringn(
+        area.x + (area.width - width) / 2,
+        area.y + area.height / 2,
+        message,
+        usize::from(width),
+        style,
+    );
+}
+
+pub fn between(buffer: &mut Buffer, area: Rect, left: &Line, right: &str) {
+    let right = text::cut(right, usize::from(area.width));
+    let right_width = text::width(right) as u16;
+    let gap = u16::from(right_width > 0);
+    buffer.set_line(
+        area.x,
+        area.y,
+        left,
+        area.width.saturating_sub(right_width + gap),
+    );
+    buffer.set_stringn(
+        area.x + area.width - right_width,
+        area.y,
+        right,
+        usize::from(right_width),
+        theme::dim(),
+    );
+}
+
+fn frame(buffer: &mut Buffer, area: Rect, color: Color) -> Rect {
+    let block = ratatui::widgets::Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Thick)
+        .border_style(color);
+    let inner = block.inner(area);
+    ratatui::widgets::Widget::render(block, area, buffer);
+    inner
+}

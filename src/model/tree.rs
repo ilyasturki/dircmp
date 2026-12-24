@@ -1,0 +1,299 @@
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntryId(u32);
+
+impl EntryId {
+    pub(super) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    File,
+    Folder,
+    Symlink,
+    Special,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Root {
+    pub path: PathBuf,
+    pub label: Option<String>,
+    pub remote: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub target: PathBuf,
+    pub broken: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewEntry {
+    pub name: OsString,
+    pub kind: Kind,
+    pub size: u64,
+    pub modified_ms: i64,
+    pub link: Option<Link>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    name: Box<OsStr>,
+    parent: EntryId,
+    kind: Kind,
+    size: u64,
+    modified_ms: i64,
+    first_child: u32,
+    child_count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tree {
+    root: Arc<Root>,
+    base: PathBuf,
+    entries: Vec<Entry>,
+    child_ids: Vec<EntryId>,
+    links: HashMap<EntryId, Link>,
+    errors: HashMap<EntryId, String>,
+}
+
+impl Tree {
+    pub const ROOT: EntryId = EntryId(0);
+
+    pub fn new(root: Arc<Root>, base: PathBuf) -> Self {
+        Self {
+            root,
+            base,
+            entries: vec![Entry {
+                name: OsString::new().into(),
+                parent: Self::ROOT,
+                kind: Kind::Folder,
+                size: 0,
+                modified_ms: 0,
+                first_child: 0,
+                child_count: 0,
+            }],
+            child_ids: Vec::new(),
+            links: HashMap::new(),
+            errors: HashMap::new(),
+        }
+    }
+
+    pub fn root(&self) -> &Arc<Root> {
+        &self.root
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn set_children(&mut self, folder: EntryId, mut children: Vec<NewEntry>) -> Vec<EntryId> {
+        children.sort_unstable_by(|a, b| a.name.as_encoded_bytes().cmp(b.name.as_encoded_bytes()));
+        let ids: Vec<EntryId> = children
+            .into_iter()
+            .map(|child| self.push(folder, child))
+            .collect();
+        self.link_children(folder, &ids);
+        ids
+    }
+
+    pub fn set_error(&mut self, id: EntryId, error: String) {
+        self.errors.insert(id, error);
+    }
+
+    pub fn sum_sizes(&mut self) {
+        for index in (1..self.entries.len()).rev() {
+            let Entry {
+                kind, size, parent, ..
+            } = self.entries[index];
+            if matches!(kind, Kind::File | Kind::Folder) {
+                self.entries[parent.0 as usize].size += size;
+            }
+        }
+    }
+
+    pub fn name(&self, id: EntryId) -> &OsStr {
+        &self.entry(id).name
+    }
+
+    pub fn kind(&self, id: EntryId) -> Kind {
+        self.entry(id).kind
+    }
+
+    pub fn size(&self, id: EntryId) -> u64 {
+        self.entry(id).size
+    }
+
+    pub fn modified_ms(&self, id: EntryId) -> i64 {
+        self.entry(id).modified_ms
+    }
+
+    pub fn parent(&self, id: EntryId) -> Option<EntryId> {
+        (id != Self::ROOT).then(|| self.entry(id).parent)
+    }
+
+    pub fn children(&self, id: EntryId) -> &[EntryId] {
+        let entry = self.entry(id);
+        let first = entry.first_child as usize;
+        &self.child_ids[first..first + entry.child_count as usize]
+    }
+
+    pub fn link(&self, id: EntryId) -> Option<&Link> {
+        self.links.get(&id)
+    }
+
+    pub fn error(&self, id: EntryId) -> Option<&str> {
+        self.errors.get(&id).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn relative_path(&self, id: EntryId) -> PathBuf {
+        let mut names = Vec::new();
+        let mut current = id;
+        while let Some(parent) = self.parent(current) {
+            names.push(self.name(current));
+            current = parent;
+        }
+        let mut path = self.base.clone();
+        path.extend(names.into_iter().rev());
+        path
+    }
+
+    pub fn absolute_path(&self, id: EntryId) -> PathBuf {
+        self.root.path.join(self.relative_path(id))
+    }
+
+    pub fn child(&self, folder: EntryId, name: &OsStr) -> Option<EntryId> {
+        let children = self.children(folder);
+        children
+            .binary_search_by(|&id| {
+                self.name(id)
+                    .as_encoded_bytes()
+                    .cmp(name.as_encoded_bytes())
+            })
+            .ok()
+            .map(|index| children[index])
+    }
+
+    pub fn find(&self, relative: &Path) -> Option<EntryId> {
+        let inside = relative.strip_prefix(&self.base).ok()?;
+        inside
+            .iter()
+            .try_fold(Self::ROOT, |folder, name| self.child(folder, name))
+    }
+
+    pub(super) fn replace_children(
+        &mut self,
+        folder: EntryId,
+        names: &[OsString],
+        update: &Tree,
+    ) -> impl Fn(EntryId) -> EntryId + use<> {
+        let offset = self.entries.len() as u32 - 1;
+        let moved = move |id: EntryId| EntryId(id.0 + offset);
+        let shift = self.child_ids.len() as u32;
+
+        for entry in &update.entries[1..] {
+            self.entries.push(Entry {
+                parent: if entry.parent == Self::ROOT {
+                    folder
+                } else {
+                    moved(entry.parent)
+                },
+                first_child: entry.first_child + shift,
+                ..entry.clone()
+            });
+        }
+        self.child_ids
+            .extend(update.child_ids.iter().map(|&id| moved(id)));
+        self.links.extend(
+            update
+                .links
+                .iter()
+                .map(|(&id, link)| (moved(id), link.clone())),
+        );
+        self.errors.extend(
+            update
+                .errors
+                .iter()
+                .filter(|(id, _)| **id != Self::ROOT)
+                .map(|(&id, error)| (moved(id), error.clone())),
+        );
+
+        let mut children: Vec<EntryId> = self
+            .children(folder)
+            .iter()
+            .copied()
+            .filter(|&id| !names.iter().any(|name| name == self.name(id)))
+            .chain(update.children(Self::ROOT).iter().map(|&id| moved(id)))
+            .collect();
+        children.sort_unstable_by(|&a, &b| {
+            self.name(a)
+                .as_encoded_bytes()
+                .cmp(self.name(b).as_encoded_bytes())
+        });
+        self.link_children(folder, &children);
+        self.resum(folder);
+        moved
+    }
+
+    fn resum(&mut self, folder: EntryId) {
+        let mut current = Some(folder);
+        while let Some(id) = current {
+            let size = self
+                .children(id)
+                .iter()
+                .filter(|&&child| matches!(self.kind(child), Kind::File | Kind::Folder))
+                .map(|&child| self.size(child))
+                .sum();
+            self.entries[id.0 as usize].size = size;
+            current = self.parent(id);
+        }
+    }
+
+    fn push(&mut self, parent: EntryId, new: NewEntry) -> EntryId {
+        let id = EntryId(self.entries.len() as u32);
+        self.entries.push(Entry {
+            name: new.name.into(),
+            parent,
+            kind: new.kind,
+            size: new.size,
+            modified_ms: new.modified_ms,
+            first_child: 0,
+            child_count: 0,
+        });
+        if let Some(link) = new.link {
+            self.links.insert(id, link);
+        }
+        if let Some(error) = new.error {
+            self.errors.insert(id, error);
+        }
+        id
+    }
+
+    fn link_children(&mut self, folder: EntryId, ids: &[EntryId]) {
+        let first = self.child_ids.len() as u32;
+        self.child_ids.extend_from_slice(ids);
+        let entry = &mut self.entries[folder.0 as usize];
+        entry.first_child = first;
+        entry.child_count = ids.len() as u32;
+    }
+
+    fn entry(&self, id: EntryId) -> &Entry {
+        &self.entries[id.0 as usize]
+    }
+}

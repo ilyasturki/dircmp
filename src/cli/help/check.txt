@@ -1,0 +1,18 @@
+
+  Usage
+    $ dircmp check <left-dir> <right-dir>
+
+  Silent comparison — exits 0 if identical, 1 if different.
+  Useful in scripts and CI pipelines.
+
+  Options
+    --stat                  Print summary line before exiting
+    --no-ignore             Don't apply ignore patterns
+    --ignore <pattern>      Add an ignore pattern (repeatable)
+    --follow-symlinks       Follow symbolic links as their targets
+    -h, --help              Show this help message
+
+  Examples
+    $ dircmp check ./expected ./actual
+    $ dircmp check --stat ./expected ./actual
+

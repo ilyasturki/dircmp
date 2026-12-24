@@ -82,9 +82,8 @@ environment.systemPackages = [
 ```sh
 git clone https://github.com/ilyasturki/dircmp.git
 cd dircmp
-bun install
-bun run build
-./dircmp <left-dir> <right-dir>
+cargo build --release
+./target/release/dircmp <left-dir> <right-dir>
 ```
 
 ## Comparison with other tools
