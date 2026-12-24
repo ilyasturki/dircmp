@@ -3,6 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(unix)]
+use dircmp::engine::refresh;
 use dircmp::engine::{
     Matcher, Operation, Operations, Outcome, Request, ScanOptions, Setting, Stop, Task, run,
 };
@@ -35,7 +37,20 @@ impl Desk {
     }
 
     pub fn compare(&self) -> Comparison {
-        let request = Request {
+        run(&self.request(), &Task::default()).unwrap()
+    }
+
+    #[cfg(unix)]
+    pub fn refresh(&self, comparison: &mut Comparison, side: Side, path: &str) {
+        let scope = comparison
+            .scope(Self::node(comparison, side, path))
+            .unwrap();
+        let patch = refresh(&self.request(), scope, &Task::default()).unwrap();
+        comparison.apply(patch).unwrap();
+    }
+
+    fn request(&self) -> Request {
+        Request {
             roots: Sides::from_fn(|side| {
                 Arc::new(Root {
                     path: self.sandbox.path(side.label()),
@@ -51,8 +66,7 @@ impl Desk {
                 dates: false,
                 contents: true,
             },
-        };
-        run(&request, &Task::default()).unwrap()
+        }
     }
 
     pub fn node(comparison: &Comparison, side: Side, path: &str) -> NodeId {

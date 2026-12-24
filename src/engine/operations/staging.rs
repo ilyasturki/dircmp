@@ -33,8 +33,7 @@ pub(crate) fn is_staging(name: &OsStr) -> bool {
             .any(|left| left == name)
 }
 
-// Where copies are prepared, each noted in the app's data for the next session to remove it if this
-// one dies.
+// Where copies are prepared, noted in the app's data for a later session to remove if this one dies.
 pub(super) struct Stagings {
     records: PathBuf,
     left_behind: Vec<PathBuf>,
@@ -52,10 +51,15 @@ impl Stagings {
         let mut left_behind = Vec::new();
         for name in trash::names(&records) {
             let record = records.join(&name);
-            let process = name
-                .to_str()
-                .and_then(|name| name.split_once('-')?.0.parse().ok());
-            if process.is_some_and(|process| is_orphan(process, &record)) {
+            let Some((process, _)) = name.to_str().and_then(|name| name.split_once('-')) else {
+                continue;
+            };
+            // This session has noted nothing yet: an earlier one had the same process id.
+            if process == std::process::id().to_string()
+                || process
+                    .parse()
+                    .is_ok_and(|process| is_orphan(process, &record))
+            {
                 left_behind.push(record);
             }
         }

@@ -30,7 +30,7 @@ impl Scanned {
     pub fn new(tree: Arc<Tree>) -> Self {
         let links = tree
             .followed()
-            .map(|(id, identity)| (tree.relative_path(id), identity.to_owned()))
+            .map(|(path, identity)| (path, identity.to_owned()))
             .collect();
         Self {
             links: Arc::new(links),
@@ -214,6 +214,12 @@ impl<'a> Plan<'a> {
             self.sides[side].location(relative).path()
         });
         let (from_path, to_path) = (&paths[self.to.other()], &paths[self.to]);
+        if Side::ALL
+            .into_iter()
+            .any(|side| !self.sides[side].links.is_empty())
+        {
+            refuse_nested(from_path, to_path)?;
+        }
         let list =
             |folder: &Directory, path: &Path| folder.names().map_err(|error| failed(path, &error));
         let mut kept = HashSet::new();
@@ -432,7 +438,10 @@ impl<'a> Plan<'a> {
         };
         let was_followed = scanned.links.contains_key(target);
         let is_shown = match stamp {
-            Stamp::Link(_) if was_followed => true,
+            Stamp::Link(_) if was_followed => {
+                let leads_to = identity_of(&scanned.location(target).path()).ok();
+                leads_to.as_ref() == scanned.links.get(target)
+            }
             stamp => !was_followed && self.is_shown(entry, stamp),
         };
         if !is_shown {
@@ -463,6 +472,18 @@ impl<'a> Plan<'a> {
             Stamp::Unknown => tree.kind(entry) == Kind::Unreadable,
         }
     }
+}
+
+// A followed link may lead into the folder being merged: what is removed there would be its own.
+fn refuse_nested(from: &Path, to: &Path) -> Result<(), Stop> {
+    let (Ok(real_from), Ok(real_to)) = (from.canonicalize(), to.canonicalize()) else {
+        return Ok(());
+    };
+    if real_from != real_to && (real_from.starts_with(&real_to) || real_to.starts_with(&real_from))
+    {
+        return Err(refused(from, "One side is inside the other"));
+    }
+    Ok(())
 }
 
 fn open(at: At) -> Result<Directory, Stop> {

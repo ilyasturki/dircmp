@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use super::directory::{Details, Directory};
 use super::location::{At, Links, Location, enter};
+use super::staging::is_staging;
 use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task};
@@ -176,6 +177,10 @@ impl Copy<'_> {
             .inside(to.name)
             .map_err(|error| failed(to.path, &error))?;
         for name in inside.names().map_err(|error| failed(from.path, &error))? {
+            // Through a link, the folder being copied may hold the copy itself.
+            if !self.links.is_empty() && is_staging(&name) {
+                continue;
+            }
             let paths = (from.path.join(&name), to.path.join(&name));
             let child = At {
                 folder: inside,

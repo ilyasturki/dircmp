@@ -190,8 +190,12 @@ impl Tree {
         self.links.get(&id)
     }
 
-    pub(crate) fn followed(&self) -> impl Iterator<Item = (EntryId, &Identity)> {
-        self.followed.iter().map(|(&id, identity)| (id, identity))
+    // Entries a refresh replaced stay in the arena: only those still listed count.
+    pub(crate) fn followed(&self) -> impl Iterator<Item = (PathBuf, &Identity)> {
+        self.followed.iter().filter_map(|(&id, identity)| {
+            let path = self.relative_path(id);
+            (self.find(&path) == Some(id)).then_some((path, identity))
+        })
     }
 
     pub fn error(&self, id: EntryId) -> Option<&str> {

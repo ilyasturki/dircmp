@@ -3,6 +3,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::time::SystemTime;
 
+use dircmp::engine::{Operation, Operations};
 use dircmp::model::Status;
 use dircmp::side::Side;
 
@@ -392,14 +393,18 @@ fn a_followed_link_that_leads_elsewhere_since_is_not_gone_through() {
         symlink(desk.sandbox.path(target), desk.sandbox.path(link)).unwrap();
     }
     let copies = ["sub/f", "sub", "file"].map(|path| desk.copy(Side::Left, path));
+    let deletions = ["sub", "file"].map(|path| desk.delete(Side::Right, path));
     for (link, _, target) in links {
         fs::remove_file(desk.sandbox.path(link)).unwrap();
         symlink(desk.sandbox.path(target), desk.sandbox.path(link)).unwrap();
     }
 
-    for copy in copies {
-        let said = message(desk.run(copy));
+    for operation in copies.into_iter().chain(deletions) {
+        let said = message(desk.run(operation));
         assert!(said.contains("It changed since the comparison"), "{said}");
+    }
+    for (link, _, _) in links {
+        assert!(desk.sandbox.path(link).is_symlink());
     }
     assert_eq!(desk.listing("other"), ["f: old"]);
     assert_eq!(desk.listing("outside"), ["f: old"]);
@@ -565,4 +570,74 @@ fn a_copy_killed_halfway_is_cleaned_up_by_the_next_start() {
     screen.wait_on("the leftover gone", || !left_behind());
     let notes = fs::read_dir(sandbox.path("data/dircmp/staging")).unwrap();
     assert_eq!(notes.count(), 0);
+}
+
+#[test]
+fn a_followed_link_made_a_folder_and_refreshed_is_copied_into() {
+    let mut desk = Desk::new();
+    desk.follow_links = true;
+    desk.sandbox.write("left/sub/f", "new");
+    desk.sandbox.write("outside/f", "old");
+    symlink("../outside", desk.sandbox.path("right/sub")).unwrap();
+    let mut comparison = desk.compare();
+    fs::remove_file(desk.sandbox.path("right/sub")).unwrap();
+    desk.sandbox.write("right/sub/f", "older");
+    desk.refresh(&mut comparison, Side::Left, "sub");
+
+    let id = Desk::node(&comparison, Side::Left, "sub/f");
+    let copy = Operation::copy(&comparison, id, Side::Right).unwrap();
+    desk.run(copy).unwrap();
+
+    assert_eq!(desk.listing("right"), ["sub/", "sub/f: new"]);
+}
+
+#[test]
+fn a_followed_link_into_the_copied_side_is_not_written_through() {
+    for target in ["left", "left/d/inner"] {
+        let mut desk = Desk::new();
+        desk.follow_links = true;
+        desk.sandbox.write("left/d/a", "a");
+        desk.sandbox.write("left/d/inner/b", "b");
+        desk.sandbox.write("left/kept", "precious");
+        symlink(desk.sandbox.path(target), desk.sandbox.path("right/d")).unwrap();
+        let before = desk.listing("left");
+
+        let said = message(desk.run(desk.copy(Side::Left, "d")));
+
+        assert!(said.contains("inside the other"), "{said}");
+        assert_eq!(desk.listing("left"), before);
+    }
+}
+
+#[test]
+fn a_followed_link_to_where_the_copy_is_prepared_does_not_copy_the_copy() {
+    let mut desk = Desk::new();
+    desk.follow_links = true;
+    desk.sandbox.write("left/d/a", "a");
+    desk.sandbox.write("right/kept", "kept");
+    symlink(desk.sandbox.path("right"), desk.sandbox.path("left/d/x")).unwrap();
+
+    let copy = desk.copy(Side::Left, "d");
+    desk.run(copy).unwrap();
+
+    assert_eq!(
+        desk.listing("right"),
+        ["d/", "d/a: a", "d/x/", "d/x/kept: kept", "kept: kept"]
+    );
+}
+
+#[test]
+fn what_an_earlier_session_with_the_same_process_id_left_is_removed() {
+    let sandbox = Sandbox::new();
+    let name = format!("{}-1-0", std::process::id());
+    let left = sandbox.path(&format!("right/.dircmp-{name}"));
+    sandbox.write(&format!("right/.dircmp-{name}/0/f"), "f");
+    sandbox.write(&format!("data/staging/{name}"), left.to_str().unwrap());
+
+    drop(Operations::start(
+        sandbox.path("cache"),
+        &sandbox.path("data"),
+    ));
+
+    assert!(!left.exists());
 }
