@@ -44,7 +44,7 @@ case $package in
   dircmp)
     header
     cat << PKGBUILD
-depends=('gcc-libs' 'glibc')
+depends=('glibc' 'libgcc')
 makedepends=('cargo')
 conflicts=('dircmp-bin')
 source=("\$pkgname-\$pkgver.tar.gz::\$url/archive/v\$pkgver.tar.gz")
