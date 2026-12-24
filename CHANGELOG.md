@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.0] - 2026-12-24
+
+dircmp is rewritten in Rust as a single native program. Keys, settings, ignore files, commands and exit codes are those of 1.5.2.
 
 ### Added
 
@@ -8,96 +10,70 @@
 
 ### Changed
 
-- dircmp is rewritten in Rust as a single native program: no Node needed outside npm
-- An unknown option, and a missing or invalid value, are refused in one line naming it
-- Options go anywhere on the command line and take `--option=value`
+- No Node needed any more, except to install through npm
 - Files are compared byte by byte, stopping at the first difference, instead of hashed
-- Pasted text goes into the text field in use, and does nothing anywhere else; on Windows, where a paste comes as keys, from three characters on
+- Options go anywhere on the command line and take `--option=value`; an unknown option, or a missing or invalid value, is refused in one line naming it
 - `--no-ignore` ignores nothing, not even the `--ignore` patterns
+- A copy or delete never goes through a link inside the compared folders, unless links are followed: it is refused, and the message names the link
+- On a narrow terminal the date column goes first, then the size, to leave room for names
 
 ### Fixed
 
-- Copying, deleting, undoing and saving a hunk never go through a link inside the compared folders, even one put there since the comparison: the message names it, and nothing outside is touched. Links followed with `--follow-symlinks` are gone through, and the row then shows the result
-- A copy or a delete no longer takes what was edited, created or replaced since the comparison: it says so and asks to refresh first
-- Copying into a read-only folder names that folder, and so does a folder that cannot be read
-- What a killed copy leaves in a local destination is removed at the next start, on Windows at the first start a week later
-- A `config.json` that cannot be read is kept as `config.json.bak` before a preference is saved
-- On Windows, a file or folder deleted while the folders are read is left out instead of reported as "Permission denied"
-- With the trash on another disk, a folder holding a socket or a pipe is refused before anything moves, and the message names it
-- `--follow-symlinks` stops with an error naming the folder when links between folders repeat more than a million entries, instead of growing without end
-- Folders renamed or deleted while they are compared are left out, and read again when they come back, instead of counting as modified with « No such file or directory »
-- A wrong remote folder or host says `Failed to mount <address>:` and the reason first
-- `--no-follow-symlinks`, `-V` and `diff -help` are accepted again anywhere, as in 1.5.2
-- On a disk that ignores case, copying never skips or overwrites a name that differs only by case: it says so and leaves the destination as it was
-- Interrupting a remote comparison, or quitting during one, ends at once however slow the remote is, without printing a false result
-- Braces in an ignore pattern stand for themselves, and classes like `[a-c-e]` or `[\]]` read as git reads them
-- A byte order mark in an ignore file, at its start or where two files were joined, no longer loses the pattern after it
-- An ignore pattern ending in two slashes, like `**//`, hides nothing, as in git
-- `dircmp diff` of two different binary files says so instead of printing their bytes
-- The terminal is restored when dircmp crashes or is terminated
-- On a narrow terminal, every row of a panel drops the date, then the size, to leave room for names, and scrolling never brings them back or takes them away
-- `y` confirms a delete or a replacement only when the whole question and its file count are on screen; otherwise the dialog says the terminal is too small
-- Pasting a very large text into a text field no longer freezes dircmp
-- A text longer than its dialog follows the cursor
-- The status bar shortens the path of a file before its line counts and sizes, and a long name before the reason of a message
-- Ignoring a file with a very long name keeps both choices in sight on a small terminal
-- A long copy or delete still shows in the status bar while searching on a narrow terminal
-- Long names in dialogs and long descriptions in help wrap instead of being cut
-- Dates are not compared when `config.json` does not mention `compareDates`
-- A copy that fails leaves the destination as it was, and says why in one line
+#### Copy, delete and undo
+
+- An entry that changed since the comparison is not overwritten, by a copy, an undo or a redo
 - Copying a folder never removes nor overwrites ignored entries on the other side
-- Undo and redo refuse to overwrite a file that changed since
+- A copy that fails leaves the destination as it was, and says why
+- On a disk that ignores case, a copy never takes one name for another that differs only by case
 - Copies keep the modification time, and saving a hunk keeps the file's permissions
-- A symlink in the way of a copy is replaced itself, never written through
-- Quitting during a copy finishes it first
+- Quitting during a copy finishes it first; closing the terminal ends it and leaves nothing half copied
+- What a killed copy leaves in a local destination is removed at the next start, on Windows a week later
+- `y` confirms a delete or a replacement only when the whole question is on screen
+
+#### Comparing
+
 - A file or folder that cannot be read is shown with its reason, and never counted as identical
-- A file that disappears during the scan no longer stops it
+- Files that come and go during the scan no longer stop it nor count as modified
 - Named pipes, sockets and devices are never opened
-- `--follow-symlinks` no longer loops on a link to a parent folder
-- Folders nested past the system's path length limit, and names that are not valid UTF-8, are compared
+- `--follow-symlinks` no longer loops on a link to a parent folder, and stops with an error when links repeat more than a million entries
 - An extra empty folder counts as a difference in `diff`, `check` and on screen alike
-- Ignore patterns match as git's do: case included on Linux, escaped trailing spaces kept
-- Remote folders are unmounted however dircmp ends, and a local folder wins over a remote of the same name
-- A file copied to a remote is uploaded before dircmp quits
+- Dates are not compared when `config.json` does not mention `compareDates`
+- Ignore patterns match as git's do
+- Very deep folders and names that are not valid UTF-8 are compared
+- `dircmp diff` of two different binary files says so instead of printing their bytes
+
+#### Remote folders
+
+- Interrupting a comparison ends at once, however slow the remote is
+- They are unmounted however dircmp ends, and a file copied to one is uploaded before dircmp quits
 - Ignore patterns saved for a remote pair are kept from one run to the next
 - An `sftp://` address can hold `@` in its path, and can no longer run a command on your machine
-- The file diff stays on screen after `$EDITOR` closes, and says when no editor is set or it fails
-- Tabs, wide characters and control characters no longer break the rows of the file diff
-- A missing, unreadable or special file gets a plain message in the file diff
-- Messages show when two files are compared from the command line
-- Copying a hunk changes only that hunk: no invented last line, no insertion at the top with no context, no rewritten non-UTF-8 bytes
-- A hunk is not copied over a file that changed since it was shown
-- After the last hunk is copied, the one before it is focused
-- Hunk copies can be undone after leaving the file diff
-- A hunk or line is not copied from a file that changed since it was shown
-- Undo and redo say which file they put back
-- In line mode, a last line with no newline no longer stops a copy
-- A copied line with no line ending takes that of the file it goes into
-- The scan duration no longer covers the footer of the file diff
-- A long message keeps the name of the file, and a narrow footer keeps the hunk number
-- Opening a file diff no longer stays on "Loading..." until a key is pressed
+
+#### File diff
+
+- Copying a hunk changes only that hunk: no invented last line, no rewritten bytes in files that are not UTF-8
+- Hunk copies can be undone after leaving the file diff, and undo says which file it put back
+- Tabs, wide characters and control characters no longer break its rows
+- It stays on screen after `$EDITOR` closes, and says when no editor is set or it fails
+- A missing, unreadable or special file gets a plain message
+
+#### Folder screen
+
+- A `config.json` or `keybindings.json` that cannot be read is kept as a `.bak` before it is replaced
+- The cursor stays on its entry through sorting, filtering, searching and resizing
+- Swapped panels and pairings stay through every refresh, and paired folders use each side's own path
+- Quick ignore hides exactly the entry chosen
+- Dialogs scroll or wrap when the terminal is too small for them
+- Names stay readable in deep trees and with accents, CJK or control characters
 - Closing the terminal window or cutting ssh quits dircmp instead of leaving it running on a full core
-- A burst of keys no longer freezes the screen until the next one
-- Editing, copying a path and opening an external diff inside paired folders use each side's own path
-- Swapped panels and pairings stay through every refresh
-- Quick ignore hides exactly the entry chosen, whatever characters its name holds
-- The cursor stays on its entry, and on screen, through sorting, filtering, searching and resizing
-- `]c` and `[c` no longer get stuck on a file and a folder of the same name
-- A compared folder that disappears is said, and `r` reads it again
-- Names stay readable in deep trees and with accents, CJK characters or control characters
-- Dialogs scroll when taller than the terminal and follow its size
-- A missing or failing editor, a taken key and an unreadable `keybindings.json` are said
-- `Ctrl+u` and `Ctrl+w` edit text fields, and the action menu's keys work
+- The terminal is restored when dircmp crashes or is terminated
 
 ### Performance
 
-- Moving, filtering, searching and expanding the folder tree stay instant on tens of thousands of files
-- Scanning and comparing use every core, both sides at once
-- Comparing large files takes a small, constant amount of memory
-- Ignored folders are never read
-- With `--follow-symlinks`, a folder that several links lead to is read and compared once
-- `dircmp diff` and the change counts finish quickly on large rewritten files
-- The file diff stays quick on very large files and long lines: opening, moving and copying a hunk no longer slow down with the size
+- Start-up, scan and comparison are many times faster, on every core and with a small, constant amount of memory for large files
+- Moving, filtering, searching and expanding stay instant on tens of thousands of files
+- Moving onto a large file such as a lockfile no longer freezes the screen
+- The file diff and the change counts stay quick on large rewritten files
 
 ## [1.5.2] - 2026-06-02
 
@@ -410,6 +386,7 @@
 - Preferences dialog with date locale setting
 - NixOS packaging via flake.nix
 
+[1.6.0]: https://github.com/ilyasturki/dircmp/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/ilyasturki/dircmp/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ilyasturki/dircmp/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/ilyasturki/dircmp/compare/v1.4.0...v1.5.0
