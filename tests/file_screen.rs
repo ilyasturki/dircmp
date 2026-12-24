@@ -460,3 +460,60 @@ fn the_editor_is_not_opened_on_a_file_that_is_gone() {
     screen.press("e");
     screen.wait_for("Only exists on right");
 }
+
+#[test]
+fn files_of_two_names_are_each_copied_to_their_own_path() {
+    let sandbox = Sandbox::new();
+    let source = sandbox.write("left/old.txt", "a\nfrom the left\n");
+    let target = sandbox.write("right/new.txt", "a\nfrom the right\n");
+    let screen = sandbox.open_with(&["left/old.txt", "right/new.txt"], 100, 12);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press(">");
+    wait_bytes(&screen, &target, b"a\nfrom the left\n");
+    assert!(!sandbox.path("right/old.txt").exists());
+    assert_eq!(std::fs::read(source).unwrap(), b"a\nfrom the left\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hunk_that_cannot_be_written_is_said_and_the_file_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
+    screen.wait_for("hunk 1 of 1");
+    let folder = sandbox.path("right");
+    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+
+    mode(0o555).unwrap();
+    screen.press(">");
+    screen.wait_for("Not saved");
+    mode(0o755).unwrap();
+    assert_eq!(std::fs::read(folder.join("file.txt")).unwrap(), b"two\n");
+}
+
+#[test]
+fn an_empty_file_shows_the_other_one_as_added_lines_only() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "", "first\nsecond\n", 100, 12);
+    screen.wait_for("hunk 1 of 1");
+    screen.wait_for("second");
+    screen.press("aj");
+    screen.wait_for("LINE 2 of 2");
+}
+
+#[test]
+fn diff_of_two_large_rewritten_files_ends() {
+    let sandbox = Sandbox::new();
+    let lines = |prefix: &str| {
+        (0..60_000)
+            .map(|number| format!("{prefix}{number}\n"))
+            .collect::<String>()
+    };
+    sandbox.write("old", lines("old"));
+    sandbox.write("new", lines("new"));
+    let output = sandbox.run(&["diff", "old", "new"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("new59999"));
+}

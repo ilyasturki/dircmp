@@ -92,6 +92,23 @@ mod tests {
     }
 
     #[test]
+    fn scattered_edits_in_a_large_file_stay_apart() {
+        let text = |edited: &str| {
+            (0..8000)
+                .map(|n| match n % 80 {
+                    0 => format!("{n}{edited}\n"),
+                    _ => format!("{n}\n"),
+                })
+                .collect::<String>()
+        };
+        assert_eq!(counts(&text(""), &text("")), (0, 0));
+        let (left, right) = (text(""), text(" edited"));
+        let (left, right) = (split_lines(left.as_bytes()), split_lines(right.as_bytes()));
+        let blocks = diff_lines(&left, &right, &Task::default()).unwrap();
+        assert_eq!(blocks.len(), 100);
+    }
+
+    #[test]
     fn a_large_rewritten_file_is_still_counted() {
         let text = |prefix: &str| {
             (0..60_000)
