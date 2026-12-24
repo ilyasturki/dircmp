@@ -197,6 +197,30 @@ fn copying_the_empty_side_of_a_row_deletes_the_other_and_undo_brings_it_back() {
 }
 
 #[test]
+fn undo_after_a_swap_puts_the_file_back_in_the_folder_it_left() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/kept.txt", "same\n");
+    sandbox.write("right/kept.txt", "same\n");
+    let lone = sandbox.write("right/lone.txt", "only here\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("lone.txt");
+    screen.press("G>");
+    screen.wait_until("the row gone", |shown| find(shown, "lone.txt").is_none());
+
+    screen.press("zs");
+    screen.wait_until("the folders swapped", |shown| {
+        let shown = shown.contents();
+        let header = shown.lines().next().unwrap_or_default();
+        header.find("right") < header.find("left")
+    });
+    screen.press("u");
+    screen.wait_for("lone.txt");
+
+    assert_eq!(fs::read_to_string(&lone).unwrap(), "only here\n");
+    assert!(!sandbox.path("left/lone.txt").exists());
+}
+
+#[test]
 fn a_source_that_vanished_is_said_in_one_line_and_its_row_goes() {
     let sandbox = Sandbox::new();
     let gone = sandbox.write("left/gone.txt", "left\n");
