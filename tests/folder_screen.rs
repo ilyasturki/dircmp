@@ -153,3 +153,19 @@ fn a_long_folder_keeps_the_old_blank_line_and_pages_by_what_it_shows() {
         find(shown, "f22").is_some() && find(shown, "f23").is_none()
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn q_quits_while_the_folders_are_still_being_read() {
+    let sandbox = Sandbox::new();
+    for side in ["left/big.bin", "right/big.bin"] {
+        let file = std::fs::File::create(sandbox.path(side)).unwrap();
+        file.set_len(64 << 30).unwrap();
+    }
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("Scanning directories...");
+
+    screen.press("q");
+
+    assert_eq!(screen.wait_exit().exit_code(), 0);
+}
