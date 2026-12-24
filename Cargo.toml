@@ -38,6 +38,10 @@ unicode-width = "0.2.3"
 rustix = { version = "1.1.7", features = ["event", "fs", "process", "stdio"] }
 signal-hook = "0.4.6"
 
+# musl's own allocator serialises threads on one lock.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "3"
+
 [[test]]
 name = "app"
 path = "tests/main.rs"
