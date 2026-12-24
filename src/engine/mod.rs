@@ -1,5 +1,7 @@
 mod compare;
 mod ignore;
+mod operations;
+mod reason;
 mod scan;
 mod task;
 
@@ -7,6 +9,7 @@ use std::sync::Arc;
 
 pub use compare::{Pair, compare};
 pub use ignore::Matcher;
+pub use operations::{Operation, Operations, Outcome, PairChange, Removal, Setting};
 pub use scan::{ScanOptions, scan, scan_names};
 pub use task::{Stop, Task};
 

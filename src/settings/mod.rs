@@ -19,6 +19,7 @@ pub const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
+    pub cache: PathBuf,
 }
 
 impl Paths {
@@ -33,6 +34,7 @@ impl Paths {
         Self {
             config: base("XDG_CONFIG_HOME", ".config"),
             data: base("XDG_DATA_HOME", ".local/share"),
+            cache: base("XDG_CACHE_HOME", ".cache"),
         }
     }
 }

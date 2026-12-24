@@ -7,9 +7,10 @@ use std::process::Command as Program;
 use super::file::{FilePair, FileScreen};
 use super::{Action, Canvas, Context, Shared, View, dialogs};
 use crate::command::{Anchor, Command, Motion, Page};
+use crate::engine::Operation;
 use crate::model::{Comparison, Kind, NodeId, Status};
 use crate::settings::Mode;
-use crate::side::Sides;
+use crate::side::{Side, Sides};
 
 use rows::Rows;
 use status::Details;
@@ -51,6 +52,10 @@ impl View for FolderScreen {
             Command::FocusSide(side) => context.shared.focus = side,
             Command::SwitchPanel => context.shared.focus = context.shared.focus.other(),
             Command::Refresh => context.shared.rescan(),
+            Command::CopyTo(side) => self.copy(side, context.shared),
+            Command::CopyFromFocused => self.copy(context.shared.focus.other(), context.shared),
+            Command::Undo => context.shared.undo(),
+            Command::Redo => context.shared.redo(),
             _ => {
                 if let Some(dialog) = dialogs::open(command, context.shared) {
                     context.push(Action::Open(dialog));
@@ -66,6 +71,17 @@ impl View for FolderScreen {
 }
 
 impl FolderScreen {
+    fn copy(&self, to: Side, shared: &mut Shared) {
+        let operation = self
+            .rows
+            .focused()
+            .zip(shared.comparison.as_ref())
+            .and_then(|(id, comparison)| Operation::copy(comparison, id, to));
+        if let Some(operation) = operation.filter(|operation| operation.removes().is_none()) {
+            shared.operate(operation);
+        }
+    }
+
     fn browse(&mut self, command: Command, comparison: &Comparison) {
         let rows = &mut self.rows;
         match command {

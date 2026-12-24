@@ -4,6 +4,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::reason::failed;
 use super::{Stop, Task};
 use crate::model::{CompareOptions, Comparison, Contents, EntryId, Kind, NewNode, NodeId, Tree};
 use crate::side::{Side, Sides};
@@ -145,14 +146,19 @@ fn compare_contents(
     Ok(())
 }
 
+pub(super) fn same_files(paths: &Sides<&Path>, task: &Task) -> Result<bool, Stop> {
+    let mut buffers = [vec![0; CHUNK], vec![0; CHUNK]];
+    same_bytes(paths, &mut buffers, task)?.map_err(|(side, error)| failed(paths[side], &error))
+}
+
 type ReadFailure = (Side, io::Error);
 
-fn same_bytes(
-    paths: &Sides<PathBuf>,
+fn same_bytes<P: AsRef<Path>>(
+    paths: &Sides<P>,
     buffers: &mut [Vec<u8>; 2],
     task: &Task,
 ) -> Result<Result<bool, ReadFailure>, Stop> {
-    let open = |side: Side| open(&paths[side]).map_err(|error| (side, error));
+    let open = |side: Side| open(paths[side].as_ref()).map_err(|error| (side, error));
     let (mut left, mut right) = match (open(Side::Left), open(Side::Right)) {
         (Ok(left), Ok(right)) => (left, right),
         (Err(failure), _) | (_, Err(failure)) => return Ok(Err(failure)),

@@ -12,6 +12,12 @@
 - The terminal is restored when dircmp crashes or is terminated
 - On a narrow terminal, panels drop the date, then the size, and cut long names with `…`
 - Dates are not compared when `config.json` does not mention `compareDates`
+- A copy that fails leaves the destination as it was, and says why in one line
+- Copying a folder never removes nor overwrites ignored entries on the other side
+- Undo and redo refuse to overwrite a file that changed since
+- Copies keep the modification time, and saving a hunk keeps the file's permissions
+- A symlink in the way of a copy is replaced itself, never written through
+- Quitting during a copy finishes it first
 
 ## [1.5.2] - 2026-06-02
 

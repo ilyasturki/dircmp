@@ -38,10 +38,10 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
     };
     let mut changed = true;
     loop {
-        let jobs_running = app.shared.jobs.any_running();
+        let jobs_running = app.shared.jobs.any_running() || app.shared.is_operating();
         changed |= app.poll();
         app.settle(&mut terminal)?;
-        if app.quit || app.views.is_empty() {
+        if app.quit && !app.shared.is_operating() {
             return Ok(Exit::Done);
         }
         if let Some(signal) = app.signals.received() {
@@ -100,7 +100,7 @@ impl App {
         let previous = match change {
             Change::Scanned(previous) => previous.as_ref(),
             Change::Edited => None,
-            Change::Failed => return,
+            Change::Unchanged => return,
         };
         let Some(current) = &self.shared.comparison else {
             return;
@@ -155,9 +155,13 @@ impl App {
             }
             Action::Close => {
                 self.shortcuts.clear();
-                self.views.pop();
+                if self.views.len() > 1 {
+                    self.views.pop();
+                } else {
+                    self.leave();
+                }
             }
-            Action::Quit => self.quit = true,
+            Action::Quit => self.leave(),
             Action::Command(command) => {
                 if let Some(view) = self.views.last_mut() {
                     view.command(
@@ -172,6 +176,15 @@ impl App {
             Action::Run(program) => self.run(program, terminal)?,
         }
         Ok(())
+    }
+
+    fn leave(&mut self) {
+        if std::mem::replace(&mut self.quit, true) {
+            self.shared.cancel_operations();
+        } else if self.shared.is_operating() {
+            self.shared
+                .show_toast("Finishing the file operation, quit again to cancel it");
+        }
     }
 
     fn run(&mut self, mut program: Program, terminal: &mut Terminal) -> io::Result<()> {

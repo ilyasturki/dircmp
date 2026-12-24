@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::order::compare_names;
@@ -201,6 +201,10 @@ impl Comparison {
         self.node(id).entries[side]
     }
 
+    pub fn node_of(&self, side: Side, entry: EntryId) -> NodeId {
+        self.nodes_by_entry[side][entry.index()]
+    }
+
     pub fn entries(&self, id: NodeId) -> &Sides<Option<EntryId>> {
         &self.node(id).entries
     }
@@ -295,7 +299,7 @@ impl Comparison {
     pub fn find(&self, place: &Place) -> Option<NodeId> {
         place.0.iter().find_map(|(side, path)| {
             let entry = self.trees[side].find(path.as_ref()?)?;
-            Some(self.nodes_by_entry[side][entry.index()])
+            Some(self.node_of(side, entry))
         })
     }
 
@@ -314,6 +318,36 @@ impl Comparison {
             parent: Sides::from_fn(|side| self.relative_path(parent, side)),
             names,
         })
+    }
+
+    pub fn scope_at(&self, side: Side, path: &Path) -> Option<Scope> {
+        let tree = self.tree(side);
+        let mut folder = Self::ROOT;
+        let mut names = path.strip_prefix(&tree.root().path).ok()?.iter().peekable();
+        loop {
+            let name = names.next()?;
+            let child = tree
+                .child(self.entry(folder, side)?, name)
+                .map(|entry| self.node_of(side, entry));
+            if let Some(child) = child
+                && names.peek().is_some()
+                && self.is_folder(child)
+                && self.entries(child).only().is_none()
+            {
+                folder = child;
+                continue;
+            }
+            let mut touched = vec![name.to_owned()];
+            if let Some(child) = child {
+                touched.extend(Side::ALL.map(|side| self.name(child, side).to_owned()));
+            }
+            touched.sort_unstable();
+            touched.dedup();
+            return Some(Scope {
+                parent: Sides::from_fn(|side| self.relative_path(folder, side)),
+                names: touched,
+            });
+        }
     }
 
     pub fn apply(&mut self, patch: Patch) -> Option<NodeId> {

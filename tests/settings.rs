@@ -15,6 +15,7 @@ fn paths(sandbox: &Sandbox) -> Paths {
     Paths {
         config: sandbox.path("config/dircmp"),
         data: sandbox.path("data/dircmp"),
+        cache: sandbox.path("cache/dircmp"),
     }
 }
 

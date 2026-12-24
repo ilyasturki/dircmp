@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use super::operations::is_staging;
+use super::reason::reason;
 use super::{Matcher, Stop, Task};
 use crate::model::{Kind, Link, NewEntry, Root, Tree};
 
@@ -74,6 +76,9 @@ fn list(
     let mut entries = Vec::new();
     for item in fs::read_dir(root.path.join(relative))? {
         let name = item?.file_name();
+        if is_staging(&name) {
+            continue;
+        }
         entries.extend(read_entry(root, &relative.join(&name), name, options));
     }
     task.add_scanned(entries.len() as u64);
@@ -150,11 +155,4 @@ fn loops(root: &Path, relative: &Path) -> bool {
 
 fn describe(path: &Path, error: &io::Error) -> String {
     format!("{}: {}", path.display(), reason(error))
-}
-
-fn reason(error: &io::Error) -> String {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => "Permission denied".to_owned(),
-        _ => error.to_string(),
-    }
 }

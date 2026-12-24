@@ -285,6 +285,7 @@ dependencies = [
  "lexopt",
  "portable-pty",
  "ratatui",
+ "rustix",
  "serde_json",
  "sha2",
  "signal-hook 0.4.6",

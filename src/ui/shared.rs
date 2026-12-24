@@ -1,10 +1,15 @@
+use std::collections::VecDeque;
+use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{Job, Jobs};
-use crate::engine::{self, Matcher, Pair, Request, ScanOptions, Stop};
+use crate::engine::{
+    self, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
+};
 use crate::format::{self, DateFormat};
-use crate::model::{Comparison, NodeId, Patch, Root};
+use crate::model::{Comparison, NodeId, Patch, Root, Scope};
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
 
@@ -36,8 +41,17 @@ pub struct Shared {
     follow_links: bool,
     edited: bool,
     toast: Option<(String, Instant)>,
-    scan: Option<(Job<Result<Comparison, Stop>>, Instant)>,
-    refresh: Vec<Job<Result<Patch, Stop>>>,
+    scan: Option<Scan>,
+    refresh: VecDeque<Job<Result<Patch, Stop>>>,
+    operations: Operations,
+    unsettled: Vec<Operation>,
+    disk_version: u64,
+}
+
+struct Scan {
+    job: Job<Result<Comparison, Stop>>,
+    started: Instant,
+    announced: bool,
 }
 
 impl Shared {
@@ -64,7 +78,10 @@ impl Shared {
             edited: false,
             toast: None,
             scan: None,
-            refresh: Vec::new(),
+            refresh: VecDeque::new(),
+            operations: Operations::start(paths.cache.clone()),
+            unsettled: Vec::new(),
+            disk_version: 0,
             paths,
             config,
         }
@@ -91,11 +108,19 @@ impl Shared {
     }
 
     pub fn rescan(&mut self) {
+        self.scan_again(true);
+    }
+
+    fn scan_again(&mut self, announced: bool) {
         self.ignore = IgnorePatterns::load(&self.paths, &self.pair_file);
         self.refresh.clear();
         let request = self.request();
         let job = self.jobs.start(move |task| engine::run(&request, task));
-        self.scan = Some((job, Instant::now()));
+        self.scan = Some(Scan {
+            job,
+            started: Instant::now(),
+            announced,
+        });
     }
 
     pub fn refresh(&mut self, id: NodeId) {
@@ -106,17 +131,52 @@ impl Shared {
         let Some(scope) = scope else {
             return self.rescan();
         };
+        self.refresh_scope(scope);
+    }
+
+    fn refresh_scope(&mut self, scope: Scope) {
         let request = self.request();
-        self.refresh.push(
+        self.refresh.push_back(
             self.jobs
                 .start(move |task| engine::refresh(&request, scope, task)),
         );
+    }
+
+    pub fn operate(&mut self, operation: Operation) {
+        if self.unsettled.contains(&operation) {
+            return;
+        }
+        self.unsettled.push(operation.clone());
+        let setting = Setting {
+            ignore: self.matcher(),
+            pairs: self.pairs.clone(),
+        };
+        self.operations.run(operation, setting);
+    }
+
+    pub fn undo(&mut self) {
+        self.unsettled.clear();
+        self.operations.undo();
+    }
+
+    pub fn redo(&mut self) {
+        self.unsettled.clear();
+        self.operations.redo();
+    }
+
+    pub fn disk_version(&self) -> u64 {
+        self.disk_version
+    }
+
+    pub fn is_operating(&self) -> bool {
+        self.operations.are_pending()
     }
 
     pub fn swap_sides(&mut self) {
         let restart = self.is_scanning() || !self.refresh.is_empty();
         self.roots.swap();
         self.pairs.iter_mut().for_each(Pair::swap);
+        self.operations.swap_sides();
         if let Some(comparison) = &mut self.comparison {
             comparison.swap_sides();
             self.edited = true;
@@ -151,53 +211,104 @@ impl Shared {
         self.toast.take_if(|(_, end)| *end <= now).is_some()
     }
 
+    pub(super) fn cancel_operations(&self) {
+        self.operations.cancel();
+    }
+
     pub(super) fn poll_comparison(&mut self) -> Option<Change> {
+        let mut finished = false;
+        while let Some(outcome) = self.operations.poll() {
+            self.finish(outcome);
+            finished = true;
+        }
+        let change = self.poll_scan();
+        if !self.is_operating() && !self.is_scanning() && self.refresh.is_empty() {
+            self.unsettled.clear();
+        }
+        change.or(finished.then_some(Change::Unchanged))
+    }
+
+    fn finish(&mut self, outcome: Outcome) {
+        self.disk_version += 1;
+        if let Err(stop) = outcome.result {
+            self.show_toast(stop.to_string());
+        }
+        let mut touched: Vec<Scope> = Vec::new();
+        let mut touch = |scope: Option<Scope>| {
+            touched.extend(scope.filter(|scope| !touched.contains(scope)));
+        };
+        if let Some(change) = outcome.pair {
+            self.pairs.retain(|pair| *pair != change.pair);
+            touch(pair_scope(&change.pair));
+            if change.added {
+                self.pairs.push(change.pair);
+            }
+        }
+        if let (Some(path), Some(comparison)) = (outcome.touched, &self.comparison) {
+            for side in Side::ALL {
+                touch(comparison.scope_at(side, &path));
+            }
+        }
+        if touched.is_empty() {
+            return;
+        }
+        if self.is_scanning() {
+            return self.scan_again(false);
+        }
+        for scope in touched {
+            self.refresh_scope(scope);
+        }
+    }
+
+    fn poll_scan(&mut self) -> Option<Change> {
         if std::mem::take(&mut self.edited) {
             return Some(Change::Edited);
         }
-        if let Some((job, started)) = &self.scan {
-            let result = job.poll()?;
-            let elapsed = started.elapsed();
+        if let Some(scan) = &self.scan {
+            let result = scan.job.poll()?;
+            let elapsed = scan.announced.then(|| scan.started.elapsed());
             self.scan = None;
             match result {
                 Ok(mut comparison) => {
                     comparison.set_compare_dates(self.config.compare_dates);
                     self.error = None;
-                    self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
+                    if let Some(elapsed) = elapsed {
+                        self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
+                    }
                     return Some(Change::Scanned(self.comparison.replace(comparison)));
                 }
                 Err(Stop::Cancelled) => return None,
                 Err(Stop::Failed(error)) if self.comparison.is_some() => self.show_toast(error),
                 Err(Stop::Failed(error)) => self.error = Some(error),
             }
-            return Some(Change::Failed);
+            return Some(Change::Unchanged);
         }
-        let (index, result) = self
-            .refresh
-            .iter()
-            .enumerate()
-            .find_map(|(index, job)| Some((index, job.poll()?)))?;
-        self.refresh.remove(index);
+        let result = self.refresh.front()?.poll()?;
+        self.refresh.pop_front();
         let applied = match (result, &mut self.comparison) {
             (Ok(patch), Some(comparison)) => comparison.apply(patch).is_some(),
             _ => false,
         };
         if !applied {
-            self.rescan();
+            self.scan_again(false);
         }
         Some(Change::Edited)
     }
 
-    fn request(&self) -> Request {
+    fn matcher(&self) -> Arc<Matcher> {
         let patterns = self.ignore_on.then(|| {
             self.ignore
                 .iter()
                 .chain(self.extra_ignore.iter().map(String::as_str))
         });
+        Arc::new(patterns.map_or_else(Matcher::none, Matcher::new))
+    }
+
+    fn request(&self) -> Request {
         Request {
             roots: self.roots.clone(),
             scan: ScanOptions {
-                ignore: Arc::new(patterns.map_or_else(Matcher::none, Matcher::new)),
+                ignore: self.matcher(),
                 follow_links: self.follow_links,
             },
             pairs: self.pairs.clone(),
@@ -206,8 +317,16 @@ impl Shared {
     }
 }
 
+fn pair_scope(pair: &Pair) -> Option<Scope> {
+    let names = Sides::try_from_fn(|side| pair[side].file_name().map(OsStr::to_owned).ok_or(()));
+    Some(Scope {
+        parent: Sides::from_fn(|side| pair[side].parent().unwrap_or(Path::new("")).to_owned()),
+        names: names.ok()?.into_array().into(),
+    })
+}
+
 pub(super) enum Change {
     Scanned(Option<Comparison>),
     Edited,
-    Failed,
+    Unchanged,
 }

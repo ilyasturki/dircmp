@@ -1,0 +1,572 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use dircmp::engine::{
+    Matcher, Operation, Operations, Outcome, Request, ScanOptions, Setting, Stop, Task, run,
+};
+use dircmp::model::{CompareOptions, Comparison, NodeId, Root};
+use dircmp::side::{Side, Sides};
+
+use crate::support::{Sandbox, find};
+
+struct Desk {
+    sandbox: Sandbox,
+    operations: Operations,
+    ignore: Arc<Matcher>,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let sandbox = Sandbox::new();
+        let cache = sandbox.path("cache/dircmp");
+        Self::with_cache(sandbox, &cache)
+    }
+
+    fn with_cache(sandbox: Sandbox, cache: &Path) -> Self {
+        Self {
+            operations: Operations::start(cache.to_owned()),
+            ignore: Arc::new(Matcher::new(["node_modules", ".git"])),
+            sandbox,
+        }
+    }
+
+    fn compare(&self) -> Comparison {
+        let request = Request {
+            roots: Sides::from_fn(|side| {
+                Arc::new(Root {
+                    path: self.sandbox.path(side.label()),
+                    ..Root::default()
+                })
+            }),
+            scan: ScanOptions {
+                ignore: self.ignore.clone(),
+                follow_links: false,
+            },
+            pairs: Vec::new(),
+            compare: CompareOptions {
+                dates: false,
+                contents: true,
+            },
+        };
+        run(&request, &Task::default()).unwrap()
+    }
+
+    fn node(comparison: &Comparison, side: Side, path: &str) -> NodeId {
+        let entry = comparison.tree(side).find(Path::new(path)).unwrap();
+        comparison.node_of(side, entry)
+    }
+
+    fn copy(&self, from: Side, path: &str) -> Operation {
+        let comparison = self.compare();
+        let id = Self::node(&comparison, from, path);
+        Operation::copy(&comparison, id, from.other()).unwrap()
+    }
+
+    fn delete(&self, side: Side, path: &str) -> Operation {
+        let comparison = self.compare();
+        Operation::delete(&comparison, Self::node(&comparison, side, path), side).unwrap()
+    }
+
+    fn run(&mut self, operation: Operation) -> Result<(), Stop> {
+        let setting = Setting {
+            ignore: self.ignore.clone(),
+            pairs: Vec::new(),
+        };
+        self.operations.run(operation, setting);
+        self.outcome().result
+    }
+
+    fn undo(&mut self) -> Result<(), Stop> {
+        self.operations.undo();
+        self.outcome().result
+    }
+
+    fn redo(&mut self) -> Result<(), Stop> {
+        self.operations.redo();
+        self.outcome().result
+    }
+
+    fn outcome(&mut self) -> Outcome {
+        self.operations.wait().unwrap()
+    }
+
+    fn listing(&self, folder: &str) -> Vec<String> {
+        let root = self.sandbox.path(folder);
+        let mut found = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            for item in fs::read_dir(folder).unwrap() {
+                let path = item.unwrap().path();
+                let kind = path.symlink_metadata().unwrap().file_type();
+                let name = path.strip_prefix(&root).unwrap().display().to_string();
+                found.push(if kind.is_dir() {
+                    pending.push(path);
+                    format!("{name}/")
+                } else if kind.is_symlink() {
+                    format!("{name} -> {}", path.read_link().unwrap().display())
+                } else {
+                    format!("{name}: {}", fs::read_to_string(path).unwrap())
+                });
+            }
+        }
+        found.sort();
+        found
+    }
+}
+
+fn message(result: Result<(), Stop>) -> String {
+    match result {
+        Err(Stop::Failed(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn an_old_date() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(1_577_934_245_678)
+}
+
+fn set_date(path: &Path, date: SystemTime) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(date).unwrap();
+}
+
+#[test]
+fn a_file_is_copied_then_undone_then_redone_on_screen() {
+    let sandbox = Sandbox::new();
+    set_date(&sandbox.write("left/a.txt", "left\n"), an_old_date());
+    let right = sandbox.write("right/a.txt", "right side\n");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("1 diff");
+
+    screen.press(">");
+    screen.wait_until("no difference left", |shown| {
+        find(shown, "1 diff").is_none()
+    });
+    assert_eq!(fs::read_to_string(&right).unwrap(), "left\n");
+    assert_eq!(
+        fs::metadata(&right).unwrap().modified().unwrap(),
+        an_old_date()
+    );
+
+    screen.press("u");
+    screen.wait_for("1 diff");
+    assert_eq!(fs::read_to_string(&right).unwrap(), "right side\n");
+
+    screen.press("U");
+    screen.wait_until("no difference left", |shown| {
+        find(shown, "1 diff").is_none()
+    });
+    assert_eq!(fs::read_to_string(&right).unwrap(), "left\n");
+
+    screen.press("q");
+    assert_eq!(screen.wait_exit().exit_code(), 0);
+    assert_eq!(
+        fs::read_dir(sandbox.path("cache/dircmp/trash"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn copying_the_empty_side_of_a_row_deletes_the_other_and_undo_brings_it_back() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/kept.txt", "same\n");
+    sandbox.write("right/kept.txt", "same\n");
+    let lone = sandbox.write("right/lone.txt", "only here\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("lone.txt");
+
+    screen.press("G>");
+    screen.wait_until("the row gone", |shown| find(shown, "lone.txt").is_none());
+    assert!(!lone.exists());
+
+    screen.press("u");
+    screen.wait_for("lone.txt");
+    assert_eq!(fs::read_to_string(&lone).unwrap(), "only here\n");
+    screen.press("u");
+    screen.wait_for("Nothing to undo");
+}
+
+#[test]
+fn a_source_that_vanished_is_said_in_one_line_and_its_row_goes() {
+    let sandbox = Sandbox::new();
+    let gone = sandbox.write("left/gone.txt", "left\n");
+    sandbox.write("left/stays.txt", "left\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("gone.txt");
+    fs::remove_file(gone).unwrap();
+
+    screen.press(">");
+    screen.wait_for("Not copied. No longer there");
+    screen.wait_until("the row gone", |shown| {
+        !shown
+            .contents()
+            .lines()
+            .take(20)
+            .any(|line| line.contains("gone.txt"))
+    });
+    screen.wait_for("stays.txt");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_leaves_the_destination_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/d/a.txt", "new\n");
+    let locked = desk.sandbox.write("left/d/locked.txt", "secret\n");
+    desk.sandbox.write("right/d/a.txt", "old\n");
+    desk.sandbox.write("right/d/precious.txt", "precious\n");
+    let copy = desk.copy(Side::Left, "d");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&locked).is_ok() {
+        return;
+    }
+    let before = desk.listing("right");
+
+    let refusal = message(desk.run(copy));
+
+    assert!(
+        refusal.contains("Permission denied") && refusal.contains("locked.txt"),
+        "{refusal}"
+    );
+    assert_eq!(desk.listing("right"), before);
+    assert_eq!(message(desk.undo()), "Nothing to undo");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_refused_halfway_puts_back_what_it_had_already_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut desk = Desk::new();
+    for side in ["left", "right"] {
+        desk.sandbox.write(&format!("{side}/d/a/one.txt"), side);
+        desk.sandbox.write(&format!("{side}/d/b/two.txt"), side);
+    }
+    let before = desk.listing("right");
+    let shut = desk.sandbox.path("right/d/b");
+    let copy = desk.copy(Side::Left, "d");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(shut.join("probe"), "").is_ok() {
+        return;
+    }
+
+    let refusal = message(desk.run(copy));
+
+    assert!(
+        refusal.starts_with("Not copied. Permission denied"),
+        "{refusal}"
+    );
+    assert_eq!(desk.listing("right"), before);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn copying_a_folder_says_what_goes_and_never_touches_ignored_entries() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/d/a.txt", "new\n");
+    desk.sandbox.write("left/d/sub/b.txt", "b\n");
+    desk.sandbox.write("right/d/a.txt", "old\n");
+    desk.sandbox.write("right/d/extra.txt", "extra\n");
+    desk.sandbox.write("right/d/old/deep.txt", "deep\n");
+    desk.sandbox
+        .write("right/d/old/mid/node_modules/kept.js", "kept\n");
+    desk.sandbox.write("right/d/.git/HEAD", "main\n");
+    let before = desk.listing("right");
+
+    let copy = desk.copy(Side::Left, "d");
+    let removal = copy.removes().unwrap().clone();
+    assert_eq!(
+        (removal.files, removal.path),
+        (2, desk.sandbox.path("right/d"))
+    );
+    desk.run(copy).unwrap();
+
+    let after = [
+        "d/",
+        "d/.git/",
+        "d/.git/HEAD: main\n",
+        "d/a.txt: new\n",
+        "d/old/",
+        "d/old/mid/",
+        "d/old/mid/node_modules/",
+        "d/old/mid/node_modules/kept.js: kept\n",
+        "d/sub/",
+        "d/sub/b.txt: b\n",
+    ];
+    assert_eq!(desk.listing("right"), after);
+    desk.undo().unwrap();
+    assert_eq!(desk.listing("right"), before);
+    desk.redo().unwrap();
+    assert_eq!(desk.listing("right"), after);
+}
+
+#[test]
+fn files_that_appeared_since_the_confirmation_are_not_removed() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/d/a.txt", "new\n");
+    desk.sandbox.write("right/d/a.txt", "old\n");
+    let copy = desk.copy(Side::Left, "d");
+    let delete = desk.delete(Side::Right, "d");
+    assert!(copy.removes().is_none());
+    desk.sandbox.write("right/d/appeared.txt", "work\n");
+    let before = desk.listing("right");
+
+    assert!(message(desk.run(copy)).contains("more files than shown"));
+    assert!(message(desk.run(delete)).contains("more files than shown"));
+    assert_eq!(desk.listing("right"), before);
+}
+
+#[test]
+fn a_file_over_a_folder_of_the_same_name_asks_first_both_ways() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/x", "file\n");
+    desk.sandbox.write("right/x/one.txt", "1\n");
+    desk.sandbox.write("right/x/two.txt", "2\n");
+    let before = Side::ALL.map(|side| desk.listing(side.label()));
+
+    let over_folder = desk.copy(Side::Left, "x");
+    assert_eq!(over_folder.removes().unwrap().files, 2);
+    let over_file = desk.copy(Side::Right, "x");
+    assert_eq!(over_file.removes().unwrap().files, 1);
+
+    desk.run(over_folder).unwrap();
+    assert_eq!(desk.listing("right"), ["x: file\n"]);
+    desk.undo().unwrap();
+    desk.run(over_file).unwrap();
+    assert_eq!(desk.listing("left"), before[1]);
+    desk.undo().unwrap();
+    assert_eq!(Side::ALL.map(|side| desk.listing(side.label())), before);
+}
+
+#[test]
+fn undo_and_redo_refuse_to_overwrite_later_work() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/a.txt", "left\n");
+    let right = desk.sandbox.write("right/a.txt", "right\n");
+    let copy = desk.copy(Side::Left, "a.txt");
+    desk.run(copy).unwrap();
+    fs::write(&right, "precious new work\n").unwrap();
+
+    let refusal = message(desk.undo());
+    assert!(
+        refusal.starts_with("Not undone. It changed since"),
+        "{refusal}"
+    );
+    assert_eq!(fs::read_to_string(&right).unwrap(), "precious new work\n");
+
+    let mut desk = Desk::new();
+    let left = desk.sandbox.write("left/a.txt", "left\n");
+    let delete = desk.delete(Side::Left, "a.txt");
+    desk.run(delete).unwrap();
+    fs::write(&left, "recreated\n").unwrap();
+    assert!(message(desk.undo()).contains("It changed since"));
+    assert_eq!(fs::read_to_string(&left).unwrap(), "recreated\n");
+    fs::remove_file(&left).unwrap();
+    desk.undo().unwrap();
+    fs::write(&left, "edited after the undo\n").unwrap();
+    assert!(message(desk.redo()).starts_with("Not redone. It changed since"));
+    assert_eq!(
+        fs::read_to_string(&left).unwrap(),
+        "edited after the undo\n"
+    );
+}
+
+#[test]
+fn redo_gives_back_the_copy_even_when_its_source_is_gone() {
+    let mut desk = Desk::new();
+    let left = desk.sandbox.write("left/a.txt", "left\n");
+    desk.sandbox.write("right/a.txt", "right\n");
+    let copy = desk.copy(Side::Left, "a.txt");
+    desk.run(copy).unwrap();
+    desk.undo().unwrap();
+    fs::remove_file(left).unwrap();
+
+    desk.redo().unwrap();
+
+    assert_eq!(desk.listing("right"), ["a.txt: left\n"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_copied_as_links_and_a_link_in_the_way_is_replaced_itself() {
+    use std::os::unix::fs::symlink;
+
+    let mut desk = Desk::new();
+    fs::create_dir(desk.sandbox.path("outside")).unwrap();
+    symlink(desk.sandbox.path("nowhere"), desk.sandbox.path("left/link")).unwrap();
+    desk.sandbox.write("left/file", "inside\n");
+    symlink(
+        desk.sandbox.path("outside/victim"),
+        desk.sandbox.path("right/file"),
+    )
+    .unwrap();
+    symlink("old-target", desk.sandbox.path("right/link")).unwrap();
+
+    for name in ["link", "file"] {
+        let copy = desk.copy(Side::Left, name);
+        desk.run(copy).unwrap();
+    }
+
+    assert_eq!(desk.listing("right"), desk.listing("left"));
+    assert!(desk.listing("outside").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let mut desk = Desk::new();
+    let script = desk.sandbox.write("right/run.sh", "old\n");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let link = desk.sandbox.path("right/link.sh");
+    symlink("run.sh", &link).unwrap();
+    let mode = || fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+
+    let write = |expected: &str, content: &str| {
+        Operation::write(link.clone(), expected.into(), content.into())
+    };
+    desk.run(write("old\n", "new\n")).unwrap();
+    assert_eq!(
+        (fs::read_to_string(&script).unwrap(), mode()),
+        ("new\n".into(), 0o755)
+    );
+    assert!(link.is_symlink());
+
+    assert!(message(desk.run(write("old\n", "newer\n"))).contains("It changed on disk"));
+    desk.undo().unwrap();
+    assert_eq!(
+        (fs::read_to_string(&script).unwrap(), mode()),
+        ("old\n".into(), 0o755)
+    );
+}
+
+#[test]
+fn undoing_a_copy_removes_the_folders_it_had_to_make() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/a/b/c.txt", "deep\n");
+    let copy = desk.copy(Side::Left, "a/b/c.txt");
+
+    desk.run(copy).unwrap();
+    assert_eq!(desk.listing("right"), ["a/", "a/b/", "a/b/c.txt: deep\n"]);
+    desk.undo().unwrap();
+    assert!(desk.listing("right").is_empty());
+}
+
+#[test]
+fn fifty_actions_are_undone_and_no_more() {
+    let mut desk = Desk::new();
+    for index in 0..52 {
+        desk.sandbox.write(&format!("left/{index:02}.txt"), "x\n");
+    }
+    for index in 0..52 {
+        let delete = desk.delete(Side::Left, &format!("{index:02}.txt"));
+        desk.run(delete).unwrap();
+    }
+    for _ in 0..50 {
+        desk.undo().unwrap();
+    }
+    assert_eq!(message(desk.undo()), "Nothing to undo");
+    assert_eq!(desk.listing("left").first().unwrap(), "02.txt: x\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleting_and_undoing_work_when_the_trash_is_on_another_disk() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
+    let sandbox = Sandbox::new();
+    let device = |path: &Path| fs::metadata(path).unwrap().dev();
+    assert_ne!(device(elsewhere.path()), device(&sandbox.path("left")));
+    let mut desk = Desk::with_cache(sandbox, elsewhere.path());
+    let file = desk.sandbox.write("left/d/sub/a.sh", "a\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    set_date(&file, an_old_date());
+    symlink("sub/a.sh", desk.sandbox.path("left/d/link")).unwrap();
+    let before = desk.listing("left");
+
+    let delete = desk.delete(Side::Left, "d");
+    desk.run(delete).unwrap();
+    assert!(desk.listing("left").is_empty());
+    desk.undo().unwrap();
+
+    assert_eq!(desk.listing("left"), before);
+    let found = fs::metadata(&file).unwrap();
+    assert_eq!(found.modified().unwrap(), an_old_date());
+    assert_eq!(found.permissions().mode() & 0o777, 0o755);
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_left_by_a_dead_session_goes_and_a_living_one_stays() {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let sandbox = Sandbox::new();
+    let parent = std::os::unix::process::parent_id();
+    let orphan = sandbox.write(&format!("cache/dircmp/trash/{dead}-1700000000000/1/a"), "");
+    let living = sandbox.write(
+        &format!("cache/dircmp/trash/{parent}-1700000000000/1/a"),
+        "",
+    );
+    let cache = sandbox.path("cache/dircmp");
+    let mut desk = Desk::with_cache(sandbox, &cache);
+    desk.sandbox.write("left/a.txt", "a\n");
+
+    let delete = desk.delete(Side::Left, "a.txt");
+    desk.run(delete).unwrap();
+
+    assert!(!orphan.exists());
+    assert!(living.exists());
+}
+
+#[test]
+fn a_folder_is_never_copied_into_itself() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a/b/file.txt", "x\n");
+    fs::create_dir(sandbox.path("left/a/inner")).unwrap();
+    let screen = sandbox.open_with(&["left", "left/a/inner"], 100, 24);
+    screen.wait_for("a/");
+
+    screen.press(">");
+
+    screen.wait_for("Not copied. One side is inside the other");
+    assert_eq!(
+        fs::read_dir(sandbox.path("left/a/inner")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn quitting_during_a_copy_finishes_it_first() {
+    let sandbox = Sandbox::new();
+    let source = sandbox.write("left/big", "");
+    fs::File::options()
+        .write(true)
+        .open(source)
+        .unwrap()
+        .set_len(200_000_000)
+        .unwrap();
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("big");
+
+    screen.press(">q");
+
+    assert_eq!(screen.wait_exit().exit_code(), 0);
+    let names: Vec<_> = fs::read_dir(sandbox.path("right"))
+        .unwrap()
+        .map(|item| item.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["big"]);
+    assert_eq!(
+        fs::metadata(sandbox.path("right/big")).unwrap().len(),
+        200_000_000
+    );
+}
