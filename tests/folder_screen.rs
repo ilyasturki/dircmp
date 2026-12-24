@@ -45,3 +45,81 @@ fn a_file_opens_and_closes() {
     screen.press("q");
     screen.wait_for("1 diff");
 }
+
+#[test]
+fn m_pairs_two_one_sided_entries_of_a_kind_in_the_same_folder() {
+    let sandbox = Sandbox::new();
+    for side in ["left", "right"] {
+        sandbox.write(&format!("{side}/same.txt"), "same\n");
+    }
+    sandbox.write("left/gone/x", "x\n");
+    sandbox.write("left/a.txt", "left\n");
+    sandbox.write("right/b.txt", "right\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("same.txt");
+    // Rows: gone/, a.txt, b.txt, same.txt
+    let marked = |name: &'static str| {
+        move |shown: &vt100::Screen| shown.contents().contains(&format!("[pair: {name}]"))
+    };
+    let unmarked = |shown: &vt100::Screen| !shown.contents().contains("[pair:");
+
+    screen.press("jm");
+    screen.wait_until("a.txt marked", marked("a.txt"));
+    screen.press("m");
+    screen.wait_until("the mark taken back", unmarked);
+
+    screen.press("mkm");
+    screen.wait_until("a folder's mark instead of a file's", marked("gone/"));
+
+    screen.press("jjjm");
+    screen.wait_until(
+        "the folder's mark kept over an identical file",
+        marked("gone/"),
+    );
+
+    screen.press("\tkm");
+    screen.wait_until("a file's mark instead of a folder's", marked("b.txt"));
+
+    screen.press("km");
+    screen.wait_until("the file screen", |shown| find(shown, "same.txt").is_none());
+    screen.press("q");
+    screen.wait_for("same.txt");
+}
+
+#[test]
+fn a_folder_pairing_is_undone_and_redone() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/old/f.txt", "one\n");
+    sandbox.write("right/new/f.txt", "two\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("old/");
+    screen.press("jm\tkm");
+    screen.wait_for("paired: old/");
+
+    screen.press("u");
+    screen.wait_until("two one-sided folders again", |shown| {
+        !shown.contents().contains("paired:") && shown.contents().contains("2 diffs")
+    });
+
+    screen.press("U");
+    screen.wait_for("paired: old/");
+}
+
+#[test]
+fn m_on_an_entry_of_another_folder_drops_the_mark() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/sub/c.txt", "left\n");
+    sandbox.write("left/sub/same.txt", "same\n");
+    sandbox.write("right/sub/same.txt", "same\n");
+    sandbox.write("right/b.txt", "right\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("sub/");
+    screen.press("ljm");
+    screen.wait_for("[pair: c.txt]");
+
+    screen.press("G\tm");
+
+    screen.wait_until("the mark dropped, still on the folders", |shown| {
+        !shown.contents().contains("[pair:") && shown.contents().contains("same.txt")
+    });
+}
