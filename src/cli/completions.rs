@@ -2,7 +2,7 @@ use std::io::{IsTerminal, stderr};
 use std::process::ExitCode;
 
 use super::args::Args;
-use super::{Failure, print};
+use super::{Failure, print, report};
 
 const USAGE: &str = "Usage: dircmp completions <shell>\n  Shells: bash, zsh, fish";
 
@@ -25,7 +25,7 @@ pub(super) fn run(args: &Args) -> Result<ExitCode, Failure> {
     };
     let code = print(script)?;
     if stderr().is_terminal() {
-        eprintln!("\n# {hint}");
+        report(&format!("\n# {hint}"));
     }
     Ok(code)
 }

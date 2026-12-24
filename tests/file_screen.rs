@@ -218,6 +218,27 @@ fn what_cannot_be_diffed_is_said_in_plain_words() {
     screen.wait_for("The right side is a folder");
 }
 
+#[test]
+fn a_path_that_is_not_there_is_named_in_red() {
+    let mut sandbox = Sandbox::new();
+    sandbox.write("file", "one\n");
+    let colour = |sandbox: &Sandbox| {
+        let screen = sandbox.open_with(&["file", "nope"], 100, 12);
+        screen.wait_for("Path not found");
+        screen.read(|screen| {
+            let (row, column) = find(screen, "Path not found").unwrap();
+            screen.cell(row, column).unwrap().fgcolor()
+        })
+    };
+    assert_eq!(colour(&sandbox), vt100::Color::Idx(1));
+
+    let piped = sandbox.run(&["file", "nope"]);
+    assert!(!piped.stderr.contains(&0x1b));
+
+    sandbox.set("NO_COLOR", "1");
+    assert_eq!(colour(&sandbox), vt100::Color::Default);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_replaced_by_a_special_one_is_not_read() {

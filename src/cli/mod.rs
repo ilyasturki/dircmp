@@ -4,7 +4,7 @@ mod completions;
 mod diff;
 mod target;
 
-use std::io::{self, Write, stdout};
+use std::io::{self, IsTerminal, Write, stderr, stdout};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -38,8 +38,17 @@ pub fn main() -> ExitCode {
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("{message}");
+    report(message);
     ExitCode::FAILURE
+}
+
+fn report(message: &str) {
+    let plain = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    if stderr().is_terminal() && !plain {
+        eprintln!("\x1b[31m{message}\x1b[0m");
+    } else {
+        eprintln!("{message}");
+    }
 }
 
 enum Failure {
@@ -136,7 +145,11 @@ fn compare(roots: &Sides<Root>, args: &Args) -> Result<Comparison, Failure> {
     };
     let comparison = engine::run(&request, &Task::default())?;
     for (path, error) in comparison.errors() {
-        eprintln!("{}: {}", text::name(path.as_os_str()), text::escape(error));
+        report(&format!(
+            "{}: {}",
+            text::name(path.as_os_str()),
+            text::escape(error)
+        ));
     }
     Ok(comparison)
 }
