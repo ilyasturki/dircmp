@@ -24,7 +24,9 @@
 - An ignore file starting with a byte order mark keeps its first pattern
 - `dircmp diff` of two different binary files says so instead of printing their bytes
 - The terminal is restored when dircmp crashes or is terminated
-- On a narrow terminal, panels drop the date, then the size, and cut long names with `…`
+- On a narrow terminal, every row of a panel drops the date, then the size, before a long name is cut with `…`
+- A delete or replace confirmation keeps its question and file count in sight, and `y` does nothing when the terminal is too small to show them
+- Long names in dialogs and long descriptions in help wrap instead of being cut
 - Dates are not compared when `config.json` does not mention `compareDates`
 - A copy that fails leaves the destination as it was, and says why in one line
 - Copying a folder never removes nor overwrites ignored entries on the other side
