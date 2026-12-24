@@ -67,6 +67,10 @@ fn m_pairs_two_one_sided_entries_of_a_kind_in_the_same_folder() {
     screen.wait_until("a.txt marked", marked("a.txt"));
     screen.press("m");
     screen.wait_until("the mark taken back", unmarked);
+    screen.press("u");
+    screen.wait_for("Nothing to undo");
+    screen.press("U");
+    screen.wait_for("Nothing to redo");
 
     screen.press("mkm");
     screen.wait_until("a folder's mark instead of a file's", marked("gone/"));
