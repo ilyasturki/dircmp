@@ -273,11 +273,14 @@ fn a_narrow_panel_drops_the_date_then_the_size_for_every_row() {
         }
         let screen = sandbox.open(80, 24);
         screen.wait_until("whole names and no date", |shown| {
-            let text = shown.contents();
-            text.contains(&name)
-                && text.contains("a.txt")
-                && text.contains("7 B") == size
-                && !text.contains(':')
+            let contents = shown.contents();
+            // The panels alone: the bars below them hold sizes and colons too.
+            contents.split_once('┗').is_some_and(|(rows, _)| {
+                rows.contains(&name)
+                    && rows.contains("a.txt")
+                    && rows.contains("7 B") == size
+                    && !rows.contains(':')
+            })
         });
     }
 }
