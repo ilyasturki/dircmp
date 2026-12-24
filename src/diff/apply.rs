@@ -17,8 +17,12 @@ impl Splice {
 
 // `at` covers whole lines of `target`: every byte outside it is kept.
 fn replace_lines(target: &[u8], at: Range<usize>, source: &[u8]) -> Vec<u8> {
-    let newline: &[u8] = match target.iter().position(|&byte| byte == b'\n') {
-        Some(end) if target[..end].ends_with(b"\r") => b"\r\n",
+    // The ending of the line replaced, or of the first line when that one has none.
+    let replaced = &target[at.clone()];
+    let ended = replaced.ends_with(b"\n").then_some(replaced);
+    let first = target.split_inclusive(|&byte| byte == b'\n').next();
+    let newline: &[u8] = match ended.or(first) {
+        Some(line) if line.ends_with(b"\r\n") => b"\r\n",
         _ => b"\n",
     };
     let mut content = Vec::with_capacity(target.len() - at.len() + source.len() + 2);
@@ -53,5 +57,6 @@ mod tests {
         assert_eq!(replace("a\nb\n", 1..1, "new\n"), "a\nnew\nb\n");
         assert_eq!(replace("a\r\nb", 2..2, "c"), "a\r\nb\r\nc");
         assert_eq!(replace("a\nb\n", 0..2, ""), "");
+        assert_eq!(replace("x\ny\r\nz", 1..2, "Y"), "x\nY\r\nz");
     }
 }

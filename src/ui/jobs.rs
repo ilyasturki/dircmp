@@ -9,6 +9,7 @@ use crate::engine::Task;
 #[derive(Clone, Debug, Default)]
 pub struct Jobs {
     running: Arc<AtomicUsize>,
+    finished: Arc<AtomicUsize>,
 }
 
 #[derive(Debug)]
@@ -24,13 +25,14 @@ impl Jobs {
     ) -> Job<T> {
         let task = Task::default();
         let (sender, answer) = channel();
-        let running = self.running.clone();
+        let (running, finished) = (self.running.clone(), self.finished.clone());
         running.fetch_add(1, Ordering::AcqRel);
         thread::spawn({
             let task = task.clone();
             move || {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| work(&task)));
                 let _ = sender.send(result);
+                finished.fetch_add(1, Ordering::AcqRel);
                 running.fetch_sub(1, Ordering::AcqRel);
             }
         });
@@ -39,6 +41,10 @@ impl Jobs {
 
     pub(super) fn any_running(&self) -> bool {
         self.running.load(Ordering::Acquire) > 0
+    }
+
+    pub(super) fn finished(&self) -> usize {
+        self.finished.load(Ordering::Acquire)
     }
 }
 

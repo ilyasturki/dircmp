@@ -436,13 +436,16 @@ fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
     symlink("run.sh", &link).unwrap();
     let mode = || fs::metadata(&script).unwrap().permissions().mode() & 0o777;
 
+    let source = desk.sandbox.path("source");
     let write = |expected: &str, content: &str| {
+        fs::write(&source, content).unwrap();
         let splice = Splice {
             at: 0..expected.len(),
             source: Arc::new(content.into()),
             from: 0..content.len(),
         };
-        Operation::write(link.clone(), Arc::new(expected.into()), splice)
+        let expected = Arc::new(expected.into());
+        Operation::write(source.clone(), link.clone(), expected, splice)
     };
     desk.run(write("old\n", "new\n")).unwrap();
     assert_eq!(

@@ -43,6 +43,7 @@ impl Outcome {
                 touched: Some(target.clone()),
                 pair: None,
                 result,
+                reversed: None,
             },
             Entry::Pair { pair, added } => Self {
                 touched: None,
@@ -51,6 +52,7 @@ impl Outcome {
                     added: *added != undone,
                 }),
                 result,
+                reversed: None,
             },
         }
     }
@@ -60,6 +62,7 @@ impl Outcome {
             touched: None,
             pair: None,
             result: Err(Stop::Failed(message.to_owned())),
+            reversed: None,
         }
     }
 }
@@ -91,11 +94,13 @@ impl History {
                 (spot.path(), result, "Not deleted")
             }
             Work::Write {
+                source,
                 path,
                 expected,
                 splice,
             } => {
-                let result = self.write(&path, &expected, &splice.apply(&expected));
+                let result = unchanged(&source, &splice.source)
+                    .and_then(|()| self.write(&path, &expected, &splice.apply(&expected)));
                 (path, result, "Not saved")
             }
         };
@@ -107,6 +112,7 @@ impl History {
                 touched: Some(target),
                 pair: None,
                 result: result.map(drop).map_err(|stop| explain(what, stop)),
+                reversed: None,
             },
         }
     }
@@ -118,7 +124,8 @@ impl History {
         let result = self
             .reverse(&mut entry, task)
             .map_err(|stop| explain("Not undone", stop));
-        let outcome = Outcome::of(&entry, true, result);
+        let mut outcome = Outcome::of(&entry, true, result);
+        outcome.reversed = Some("Undone");
         match outcome.result {
             Ok(()) => self.undone.push(entry),
             Err(_) => self.done.push(entry),
@@ -133,7 +140,8 @@ impl History {
         let result = self
             .reverse(&mut entry, task)
             .map_err(|stop| explain("Not redone", stop));
-        let outcome = Outcome::of(&entry, false, result);
+        let mut outcome = Outcome::of(&entry, false, result);
+        outcome.reversed = Some("Redone");
         match outcome.result {
             Ok(()) => self.done.push(entry),
             Err(_) => self.undone.push(entry),
@@ -294,6 +302,19 @@ impl History {
         exchange_all(&mut exchanges, &mut self.trash)?;
         Ok(exchanges)
     }
+}
+
+// The lines to copy come from the file as it was shown.
+fn unchanged(source: &Path, shown: &[u8]) -> Result<(), Stop> {
+    let found = std::fs::metadata(source).map_err(|error| failed(source, &error))?;
+    if !found.is_file() {
+        return Err(refused(source, "No longer a file"));
+    }
+    let current = std::fs::read(source).map_err(|error| failed(source, &error))?;
+    if current != shown {
+        return Err(refused(source, "It changed on disk"));
+    }
+    Ok(())
 }
 
 struct Staging(PathBuf);

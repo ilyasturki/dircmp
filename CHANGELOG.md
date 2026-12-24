@@ -41,6 +41,13 @@
 - A hunk is not copied over a file that changed since it was shown
 - After the last hunk is copied, the one before it is focused
 - Hunk copies can be undone after leaving the file diff
+- A hunk or line is not copied from a file that changed since it was shown
+- Undo and redo say which file they put back
+- In line mode, a last line with no newline no longer stops a copy
+- A copied line with no line ending takes that of the file it goes into
+- The scan duration no longer covers the footer of the file diff
+- A long message keeps the name of the file, and a narrow footer keeps the hunk number
+- Opening a file diff no longer stays on "Loading..." until a key is pressed
 
 ### Performance
 

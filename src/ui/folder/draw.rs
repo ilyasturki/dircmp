@@ -257,7 +257,10 @@ impl FolderScreen {
             buffer,
             area,
             &Line::from(spans),
-            &text::escape(shared.toast().unwrap_or_default()),
+            &text::message(
+                &text::escape(shared.toast().unwrap_or_default()),
+                usize::from(area.width),
+            ),
         );
     }
 }

@@ -8,14 +8,12 @@ use std::path::PathBuf;
 use std::process::Command as Program;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_segmentation::UnicodeSegmentation;
 
 use self::load::{Content, Document};
 use self::scroll::{Position, Rows};
@@ -30,7 +28,6 @@ use crate::{text, theme};
 
 const CONTEXT: usize = 3;
 const CACHED_LINES: usize = 4096;
-const ANSWER_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug)]
 pub struct FilePair {
@@ -309,8 +306,13 @@ impl FileScreen {
             from: source.span(&lines[to.other()]),
         };
         self.awaiting = Some(shared.disk_version());
-        let path = self.pair.paths[to].clone();
-        shared.operate(Operation::write(path, Arc::clone(&target.bytes), splice));
+        let [from, path] = [to.other(), to].map(|side| self.pair.paths[side].clone());
+        shared.operate(Operation::write(
+            from,
+            path,
+            Arc::clone(&target.bytes),
+            splice,
+        ));
     }
 
     fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
@@ -411,17 +413,21 @@ impl FileScreen {
 
     fn footer(&self, buffer: &mut Buffer, area: Rect, shared: &Shared) {
         let position = match (self.line, self.document()) {
-            (Some(line), Some(_)) => {
-                format!(" LINE {} of {}", line + 1, self.layout.changed_rows())
-            }
-            (None, Some(document)) => {
-                format!(" hunk {} of {}", self.hunk + 1, document.blocks.len())
-            }
-            _ => String::new(),
+            (Some(line), Some(_)) => Some(("LINE", line + 1, self.layout.changed_rows())),
+            (None, Some(document)) => Some(("hunk", self.hunk + 1, document.blocks.len())),
+            _ => None,
         };
+        let (mut position, short) = position.map_or_else(Default::default, |(word, at, of)| {
+            (format!(" {word} {at} of {of}"), format!(" {at}/{of}"))
+        });
         let keymap = &shared.keymap;
-        let right = match shared.toast() {
-            Some(toast) => Line::from(Span::styled(text::escape(toast), theme::dim())),
+        let toast = shared.toast_beyond_scan();
+        let right = match toast {
+            Some(toast) => {
+                let toast = text::escape(toast);
+                let fitted = text::message(&toast, usize::from(area.width)).into_owned();
+                Line::from(Span::styled(fitted, theme::dim()))
+            }
             None => {
                 let wrap = keymap.help_key("fileDiffToggleWrap");
                 let keys = [
@@ -451,7 +457,12 @@ impl FileScreen {
                 ])
             }
         };
-        let width = (right.width() as u16).min(area.width);
+        let mut reserved = 0;
+        if toast.is_none() && position.len() + right.width() > usize::from(area.width) {
+            position = short;
+            reserved = position.len() as u16;
+        }
+        let width = (right.width() as u16).min(area.width.saturating_sub(reserved));
         buffer.set_stringn(
             area.x,
             area.y,
@@ -549,27 +560,6 @@ impl Cell<'_> {
     }
 }
 
-// A long path keeps its end, where the file's name is.
-fn keep_end(path: &str, columns: usize) -> String {
-    if text::width(path) <= columns {
-        return path.to_owned();
-    }
-    if columns == 0 {
-        return String::new();
-    }
-    let mut used = 1;
-    let start = path
-        .grapheme_indices(true)
-        .rev()
-        .take_while(|(_, cluster)| {
-            used += text::width(cluster);
-            used <= columns
-        })
-        .last()
-        .map_or(path.len(), |(start, _)| start);
-    format!("…{}", &path[start..])
-}
-
 impl View for FileScreen {
     fn mode(&self) -> Option<Mode> {
         Some(Mode::File)
@@ -591,7 +581,7 @@ impl View for FileScreen {
             let [left, right] = widgets::halves(panels);
             let inner = [(Side::Left, left), (Side::Right, right)].map(|(side, panel)| {
                 let title = text::escape(&self.pair.paths[side].to_string_lossy()).into_owned();
-                let title = keep_end(&title, usize::from(panel.width.saturating_sub(5)));
+                let title = text::keep_end(&title, usize::from(panel.width.saturating_sub(5)));
                 let color = theme::border(shared.focus == side);
                 widgets::panel(canvas.buffer, panel, &title, color)
             });
@@ -738,11 +728,6 @@ impl View for FileScreen {
             self.relayout();
         }
         true
-    }
-
-    // The loop misses a job that ends before it looks for one, so a pending answer is a deadline.
-    fn deadline(&self) -> Option<Instant> {
-        self.job.as_ref().map(|_| Instant::now() + ANSWER_POLL)
     }
 
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {

@@ -37,6 +37,8 @@ pub struct Outcome {
     pub touched: Option<PathBuf>,
     pub pair: Option<PairChange>,
     pub result: Result<(), Stop>,
+    // "Undone" or "Redone", on the outcome of an undo or a redo.
+    pub reversed: Option<&'static str>,
 }
 
 enum Request {

@@ -78,14 +78,18 @@ pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
         return Ok(Content::Message("Binary file — cannot display diff".into()));
     }
     let texts = contents.map(Text::new);
-    let [left, right] = texts
-        .as_ref()
-        .map(|text| {
-            (0..text.len())
-                .map(|line| text.line(line))
-                .collect::<Vec<_>>()
-        })
-        .into_array();
+    let mut lines = texts.as_ref().map(|text| {
+        (0..text.len())
+            .map(|line| text.line(line))
+            .collect::<Vec<_>>()
+    });
+    let ended = Sides::from_fn(|side| ended_last_line(&lines[side], &lines[side.other()]));
+    for side in Side::ALL {
+        if let (Some(last), Some(ended)) = (lines[side].last_mut(), ended[side]) {
+            *last = ended;
+        }
+    }
+    let [left, right] = lines.into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;
     if blocks.is_empty() {
         return Ok(Content::Message("Files are identical".into()));
@@ -109,6 +113,17 @@ pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
         blocks,
         words,
     }))
+}
+
+// A last line with no ending is the same line as one the other file goes on after, ending aside:
+// no copy could tell them apart.
+fn ended_last_line<'a>(lines: &[&'a [u8]], others: &[&'a [u8]]) -> Option<&'a [u8]> {
+    let last = lines.last().filter(|line| !line.ends_with(b"\n"))?;
+    let (_, followed) = others.split_last()?;
+    followed.iter().copied().find(|other| {
+        let text = other.strip_suffix(b"\n").unwrap_or(other);
+        text.strip_suffix(b"\r").unwrap_or(text) == *last
+    })
 }
 
 fn read(path: &Path, side: Side) -> Result<Vec<u8>, String> {

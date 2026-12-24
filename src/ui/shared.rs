@@ -12,6 +12,7 @@ use crate::format::{self, DateFormat};
 use crate::model::{Comparison, NodeId, Patch, Root, Scope};
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
+use crate::text;
 
 const TOAST: Duration = Duration::from_secs(4);
 
@@ -41,6 +42,7 @@ pub struct Shared {
     follow_links: bool,
     edited: bool,
     toast: Option<(String, Instant)>,
+    toast_is_scan: bool,
     scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
     operations: Operations,
@@ -74,6 +76,7 @@ impl Shared {
             follow_links: launch.follow_links,
             edited: false,
             toast: None,
+            toast_is_scan: false,
             scan: None,
             refresh: VecDeque::new(),
             operations: Operations::start(paths.cache.clone()),
@@ -100,7 +103,12 @@ impl Shared {
         self.toast.as_ref().map(|(message, _)| message.as_str())
     }
 
+    pub fn toast_beyond_scan(&self) -> Option<&str> {
+        self.toast().filter(|_| !self.toast_is_scan)
+    }
+
     pub fn show_toast(&mut self, message: impl Into<String>) {
+        self.toast_is_scan = false;
         self.toast = Some((message.into(), Instant::now() + TOAST));
     }
 
@@ -227,8 +235,13 @@ impl Shared {
 
     fn finish(&mut self, outcome: Outcome) {
         self.disk_version += 1;
-        if let Err(stop) = outcome.result {
-            self.show_toast(stop.to_string());
+        match (outcome.result, outcome.reversed, &outcome.touched) {
+            (Err(stop), ..) => self.show_toast(stop.to_string()),
+            (Ok(()), Some(done), Some(path)) => {
+                let path = text::name(path.as_os_str());
+                self.show_toast(format!("{done}: {path}"));
+            }
+            _ => {}
         }
         let mut touched: Vec<Scope> = Vec::new();
         let mut touch = |scope: Option<Scope>| {
@@ -271,6 +284,7 @@ impl Shared {
                     self.error = None;
                     if let Some(elapsed) = elapsed {
                         self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
+                        self.toast_is_scan = true;
                     }
                     return Some(Change::Scanned(self.comparison.replace(comparison)));
                 }

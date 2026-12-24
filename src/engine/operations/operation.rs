@@ -29,6 +29,7 @@ pub(super) enum Work {
     Clear(Spot),
     Delete(Spot),
     Write {
+        source: PathBuf,
         path: PathBuf,
         expected: Arc<Vec<u8>>,
         splice: Splice,
@@ -108,8 +109,9 @@ impl Operation {
         })
     }
 
-    pub fn write(path: PathBuf, expected: Arc<Vec<u8>>, splice: Splice) -> Self {
+    pub fn write(source: PathBuf, path: PathBuf, expected: Arc<Vec<u8>>, splice: Splice) -> Self {
         Self::quiet(Work::Write {
+            source,
             path,
             expected,
             splice,

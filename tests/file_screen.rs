@@ -560,3 +560,170 @@ fn diff_of_two_large_rewritten_files_ends() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("new59999"));
 }
+
+fn read(sandbox: &Sandbox, path: &str) -> String {
+    std::fs::read_to_string(sandbox.path(path)).unwrap()
+}
+
+#[test]
+fn nothing_is_copied_from_a_file_saved_since_it_was_shown() {
+    let shown = "1\nTWO\n3\n";
+    let other = "1\n2\n3\n";
+    for (keys, left, right) in [
+        (">", shown, other),
+        ("<", other, shown),
+        ("a>", shown, other),
+        ("a<", other, shown),
+    ] {
+        let sandbox = Sandbox::new();
+        let screen = open_pair(&sandbox, left, right, 100, 14);
+        screen.wait_for("hunk 1 of 1");
+        let (source, target, kept) = match keys.ends_with('>') {
+            true => ("left/file.txt", "right/file.txt", right),
+            false => ("right/file.txt", "left/file.txt", left),
+        };
+
+        sandbox.write(source, "1\nSAVED-IN-SOURCE\n3\n");
+        screen.press(keys);
+        screen.wait_for("It changed on disk");
+        screen.wait_for("SAVED-IN-SOURCE");
+        assert_eq!(read(&sandbox, target), kept, "{keys}");
+    }
+}
+
+#[test]
+fn undo_and_redo_name_the_file_they_put_back() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "new\n");
+    sandbox.write("right/a.txt", "old\n");
+    sandbox.write("left/b.txt", "one\n");
+    sandbox.write("right/b.txt", "two\n");
+    let screen = sandbox.open(100, 14);
+    screen.wait_for("b.txt");
+
+    screen.press("\r");
+    screen.wait_for("hunk 1 of 1");
+    screen.press(">");
+    screen.wait_for("Files are identical");
+    screen.press("qj\r");
+    screen.wait_for("two");
+    screen.press("u");
+    screen.wait_for("Undone: ");
+    screen.wait_for("a.txt");
+    assert_eq!(read(&sandbox, "right/a.txt"), "old\n");
+
+    screen.press("q");
+    screen.wait_until("the folder screen", |screen| {
+        !screen.contents().contains("hunk")
+    });
+    screen.press("U");
+    screen.wait_for("Redone: ");
+    screen.wait_until("the file named", |screen| {
+        screen
+            .contents()
+            .lines()
+            .any(|line| line.contains("Redone: ") && line.contains("a.txt"))
+    });
+    assert_eq!(read(&sandbox, "right/a.txt"), "new\n");
+}
+
+#[test]
+fn line_mode_copies_past_a_line_that_differs_only_by_its_final_newline() {
+    for (keys, left, right) in [
+        ("a>", "x\nsame", "x\nsame\nmore\n"),
+        ("a<", "x\nsame\nmore\n", "x\nsame"),
+    ] {
+        let sandbox = Sandbox::new();
+        let screen = open_pair(&sandbox, left, right, 100, 14);
+        screen.wait_for("hunk 1 of 1");
+        screen.press(keys);
+        let target = match keys.ends_with('>') {
+            true => "right/file.txt",
+            false => "left/file.txt",
+        };
+        wait_bytes(&screen, &sandbox.path(target), b"x\nsame\n");
+        screen.wait_until("the extra line gone", |screen| {
+            !screen.contents().contains("more")
+        });
+        screen.press(&keys[1..]);
+        wait_bytes(&screen, &sandbox.path(target), b"x\nsame");
+        screen.wait_for("Files are identical");
+    }
+}
+
+#[test]
+fn a_copied_line_takes_the_line_ending_of_the_file_it_goes_into() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "rep2\na", "a\r\na\r\nx y\r\nrep0", 100, 16);
+    screen.wait_for("hunk 1 of 2");
+    screen.press("a");
+    screen.wait_for("LINE 1 of");
+    let target = sandbox.path("right/file.txt");
+
+    screen.press(">");
+    wait_bytes(&screen, &target, b"rep2\na\r\na\r\nx y\r\nrep0");
+    screen.wait_for("LINE 1 of 3");
+    screen.press(">");
+    wait_bytes(&screen, &target, b"rep2\na\r\nx y\r\nrep0");
+}
+
+#[test]
+fn the_scan_duration_stays_on_the_folder_screen() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f.txt", "new\n");
+    sandbox.write("right/f.txt", "old\n");
+    let screen = sandbox.open(100, 14);
+    screen.wait_for("Scanned in");
+
+    screen.press("\r");
+    screen.wait_for("hunk 1 of 1");
+    screen.wait_for("context 3");
+    assert!(!screen.text().contains("Scanned in"));
+}
+
+fn footer_line(screen: &Screen, holding: &str, then: &str) {
+    screen.wait_until(&format!("{holding:?} with {then:?}"), |screen| {
+        screen
+            .contents()
+            .lines()
+            .any(|line| line.contains(holding) && line.contains(then))
+    });
+}
+
+#[test]
+fn a_message_too_long_for_its_row_keeps_the_name_of_the_file() {
+    for columns in [80, 40] {
+        let sandbox = Sandbox::new();
+        let folder = "a-folder-with-a-long-name/and-one-more-below-it/and-a-last-one";
+        let source = sandbox.write(&format!("left/{folder}/name.txt"), "new\n");
+        let target = sandbox.write(&format!("right/{folder}/name.txt"), "old\n");
+        let paths = ["left", "right"].map(|side| format!("{side}/{folder}/name.txt"));
+        let screen = sandbox.open_with(&[&paths[0], &paths[1]], columns, 14);
+        screen.wait_for("hunk 1 of 1");
+
+        std::fs::write(&source, "saved\n").unwrap();
+        screen.press(">");
+        footer_line(&screen, "Not sav", "/name.txt");
+
+        screen.wait_for("1│ saved");
+        screen.press(">");
+        wait_bytes(&screen, &target, b"saved\n");
+        screen.wait_for("Files are");
+        std::fs::write(&target, "saved again\n").unwrap();
+        screen.press("u");
+        footer_line(&screen, "Not und", "/name.txt");
+    }
+}
+
+#[test]
+fn a_narrow_footer_keeps_the_number_of_the_hunk() {
+    let sandbox = Sandbox::new();
+    let (left, right) = (numbered(60, &[]), numbered(60, &[10, 30, 50]));
+    let screen = open_pair(&sandbox, &left, &right, 30, 14);
+
+    footer_line(&screen, " 1/3", "context 3");
+    screen.press("j");
+    footer_line(&screen, " 2/3", "context 3");
+    screen.press("a");
+    footer_line(&screen, " 2/3", "context 3");
+}

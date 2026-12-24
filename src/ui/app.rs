@@ -49,7 +49,7 @@ impl App {
     fn drive(&mut self, terminal: &mut Terminal) -> io::Result<Exit> {
         let mut changed = true;
         loop {
-            let jobs_running = self.shared.jobs.any_running() || self.shared.is_operating();
+            let finished = self.shared.jobs.finished();
             changed |= self.poll();
             self.settle(terminal)?;
             if self.quit && !self.shared.is_operating() {
@@ -61,6 +61,10 @@ impl App {
             if std::mem::take(&mut changed) {
                 self.draw(terminal)?;
             }
+            // Read after the poll, which starts jobs; one that already ended still counts.
+            let jobs_running = self.shared.jobs.any_running()
+                || self.shared.jobs.finished() != finished
+                || self.shared.is_operating();
             if event::poll(self.wait(jobs_running))? {
                 changed = true;
                 let frame_end = Instant::now() + FRAME;

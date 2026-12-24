@@ -29,6 +29,56 @@ pub fn ellipsize(text: &str, columns: usize) -> Cow<'_, str> {
     }
 }
 
+// A long path keeps its end, where the file's name is.
+pub fn keep_end(path: &str, columns: usize) -> String {
+    if width(path) <= columns {
+        return path.to_owned();
+    }
+    if columns == 0 {
+        return String::new();
+    }
+    let mut used = 1;
+    let start = path
+        .grapheme_indices(true)
+        .rev()
+        .take_while(|(_, cluster)| {
+            used += width(cluster);
+            used <= columns
+        })
+        .last()
+        .map_or(path.len(), |(start, _)| start);
+    format!("…{}", &path[start..])
+}
+
+// "What happened: /a/path", too long for its row, loses the start of the path before anything else.
+pub fn message(message: &str, columns: usize) -> Cow<'_, str> {
+    let split = message
+        .match_indices(": ")
+        .map(|(at, _)| (&message[..at], &message[at + 2..]))
+        .find(|(_, path)| path.contains(['/', '\\']));
+    let Some((said, path)) = split else {
+        return message.into();
+    };
+    if width(message) <= columns {
+        return message.into();
+    }
+    let name = &path[path.rfind(['/', '\\']).unwrap_or(0)..];
+    let name_columns = width(name) + 1;
+    let room = columns.saturating_sub(width(said) + 2);
+    if room >= name_columns {
+        return format!("{said}: {}", keep_end(path, room)).into();
+    }
+    match columns.saturating_sub(name_columns + 2) {
+        0 => keep_end(path, columns).into(),
+        room => format!(
+            "{}: {}",
+            ellipsize(said, room),
+            keep_end(path, name_columns)
+        )
+        .into(),
+    }
+}
+
 pub fn pad(text: &str, columns: usize) -> String {
     let mut padded = cut(text, columns).to_owned();
     padded.extend(std::iter::repeat_n(' ', columns - width(&padded)));
