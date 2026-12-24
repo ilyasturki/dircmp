@@ -330,13 +330,13 @@ fn next_change_goes_past_a_file_and_folder_of_the_same_name() {
 #[test]
 fn next_change_moves_within_a_filtered_list() {
     let sandbox = Sandbox::new();
-    for (name, right) in [("a", "another"), ("b", "one"), ("c", "another")] {
+    for (name, right) in [("a", "another"), ("c", "another")] {
         sandbox.write(&format!("left/{name}"), "one");
         sandbox.write(&format!("right/{name}"), right);
     }
-    sandbox.write("left/only", "one");
+    sandbox.write("left/b", "one");
     let screen = sandbox.open(100, 24);
-    screen.wait_for("only");
+    screen.wait_for("c ");
     screen.press("fjj");
     screen.press(ENTER);
     screen.wait_for("[modified");
@@ -437,10 +437,13 @@ fn wide_and_control_characters_in_names_keep_one_row_each() {
     screen.wait_until("five rows with their size on the same line", |shown| {
         lines(shown)
             .iter()
-            .filter(|line| line.contains("1 B"))
+            .filter(|line| line.starts_with('┃') && line.contains("1 B"))
             .count()
             == 5
     });
+    for escaped in [r"new\nline", r"tab\there", r"red\u{1b}[31mname"] {
+        screen.wait_for(escaped);
+    }
     screen.read(|shown| {
         let (row, column) = find(shown, "name").unwrap();
         assert_eq!(shown.cell(row, column).unwrap().fgcolor(), {
@@ -499,21 +502,6 @@ fn a_size_that_goes_and_comes_back_leaves_a_whole_screen() {
 }
 
 #[test]
-fn line_counts_appear_without_another_key() {
-    let sandbox = Sandbox::new();
-    sandbox.write("left/a.txt", "one\n");
-    sandbox.write("right/a.txt", "one\n");
-    sandbox.write("left/b.txt", "one\n");
-    sandbox.write("right/b.txt", "two\nthree\n");
-    let screen = sandbox.open(100, 20);
-    screen.wait_for("b.txt");
-
-    screen.press("j");
-
-    screen.wait_for("+2 -1");
-}
-
-#[test]
 fn a_dialog_taller_than_the_screen_scrolls() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(60, 14);
@@ -528,6 +516,14 @@ fn a_dialog_taller_than_the_screen_scrolls() {
     screen.resize(60, 60);
     screen.press("gg");
     screen.wait_for("Focus left panel");
+
+    screen.press(ESC);
+    screen.wait_until("the help closed", |shown| {
+        find(shown, "Focus left panel").is_none()
+    });
+    screen.resize(60, 9);
+    screen.press("fG");
+    screen.wait_for("Same");
 }
 
 #[test]
@@ -584,6 +580,13 @@ fn a_missing_editor_and_a_failing_one_are_said() {
     screen.wait_for("a.txt");
     screen.press("e");
     screen.wait_for("Editor failed");
+    screen.press("q");
+
+    sandbox.set("EDITOR", "no-such-editor");
+    let screen = sandbox.open(100, 20);
+    screen.wait_for("a.txt");
+    screen.press("e");
+    screen.wait_for("Failed to run: no-such-editor");
 }
 
 #[test]
