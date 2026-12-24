@@ -11,7 +11,7 @@ pub use layout::{Layout, Row};
 pub use lines::{Block, LineCounts, count_lines, diff_lines, split_lines};
 pub use words::{Words, words};
 
-use crate::engine::{Stop, Task};
+use crate::engine::{Stop, Task, failed};
 use crate::side::Sides;
 
 const BINARY_PROBE: usize = 8000;
@@ -43,5 +43,5 @@ pub fn compare_files<P: AsRef<Path>>(
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>, Stop> {
-    std::fs::read(path).map_err(|error| Stop::Failed(format!("{}: {error}", path.display())))
+    std::fs::read(path).map_err(|error| failed(path, &error))
 }

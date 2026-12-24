@@ -3,6 +3,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::remote::Remote;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(u32);
 
@@ -25,7 +27,7 @@ pub enum Kind {
 pub struct Root {
     pub path: PathBuf,
     pub label: Option<String>,
-    pub remote: Option<String>,
+    pub remote: Option<Arc<Remote>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

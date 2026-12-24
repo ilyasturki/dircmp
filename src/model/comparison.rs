@@ -209,6 +209,10 @@ impl Comparison {
         &self.node(id).entries
     }
 
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + use<> {
+        (0..self.nodes.len() as u32).map(NodeId)
+    }
+
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
         (id != Self::ROOT).then(|| self.node(id).parent)
     }

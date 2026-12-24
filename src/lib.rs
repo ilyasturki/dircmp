@@ -4,6 +4,7 @@ pub mod diff;
 pub mod engine;
 pub mod format;
 pub mod model;
+pub mod remote;
 pub mod settings;
 pub mod side;
 pub mod text;

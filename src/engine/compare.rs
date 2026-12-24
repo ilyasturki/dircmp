@@ -1,17 +1,13 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::reason::failed;
+use super::contents::compare_contents;
 use super::{Stop, Task};
-use crate::model::{CompareOptions, Comparison, Contents, EntryId, Kind, NewNode, NodeId, Tree};
+use crate::model::{CompareOptions, Comparison, EntryId, Kind, NewNode, Tree};
 use crate::side::{Side, Sides};
 
 pub type Pair = Sides<PathBuf>;
-
-const CHUNK: usize = 64 * 1024;
 
 pub fn compare(
     trees: Sides<Arc<Tree>>,
@@ -30,15 +26,18 @@ pub fn compare(
         .collect();
     let mut comparison = Comparison::new(trees.clone(), options);
     let mut pending = vec![Comparison::ROOT];
-    let mut buffers = [vec![0; CHUNK], vec![0; CHUNK]];
     while let Some(id) = pending.pop() {
         task.check()?;
-        if comparison.is_folder(id) {
+        let is_unreadable = |(side, entry): (Side, &Option<EntryId>)| {
+            entry.is_some_and(|entry| trees[side].error(entry).is_some())
+        };
+        if comparison.is_folder(id) && !comparison.entries(id).iter().any(is_unreadable) {
             let children = match_children(&trees, comparison.entries(id), &partners);
             pending.extend(comparison.set_children(id, children));
-        } else if options.contents {
-            compare_contents(&mut comparison, id, &mut buffers, task)?;
         }
+    }
+    if options.contents {
+        compare_contents(&mut comparison, task)?;
     }
     comparison.summarize();
     Ok(comparison)
@@ -116,86 +115,4 @@ fn match_children(
             (None, None) => return nodes,
         }
     }
-}
-
-fn compare_contents(
-    comparison: &mut Comparison,
-    id: NodeId,
-    buffers: &mut [Vec<u8>; 2],
-    task: &Task,
-) -> Result<(), Stop> {
-    let size = |side: Side| {
-        comparison
-            .entry(id, side)
-            .filter(|&entry| comparison.tree(side).kind(entry) == Kind::File)
-            .map(|entry| comparison.tree(side).size(entry))
-    };
-    let (Some(left), Some(right)) = (size(Side::Left), size(Side::Right)) else {
-        return Ok(());
-    };
-    if left != right {
-        return Ok(());
-    }
-    let paths = Sides::from_fn(|side| comparison.absolute_path(id, side));
-    match same_bytes(&paths, buffers, task)? {
-        Ok(true) => comparison.set_contents(id, Contents::Same),
-        Ok(false) => comparison.set_contents(id, Contents::Different),
-        Err((side, error)) => comparison.set_content_error(id, side, error.to_string()),
-    }
-    task.add_compared(1);
-    Ok(())
-}
-
-pub(super) fn same_files(paths: &Sides<&Path>, task: &Task) -> Result<bool, Stop> {
-    let mut buffers = [vec![0; CHUNK], vec![0; CHUNK]];
-    same_bytes(paths, &mut buffers, task)?.map_err(|(side, error)| failed(paths[side], &error))
-}
-
-type ReadFailure = (Side, io::Error);
-
-fn same_bytes<P: AsRef<Path>>(
-    paths: &Sides<P>,
-    buffers: &mut [Vec<u8>; 2],
-    task: &Task,
-) -> Result<Result<bool, ReadFailure>, Stop> {
-    let open = |side: Side| open(paths[side].as_ref()).map_err(|error| (side, error));
-    let (mut left, mut right) = match (open(Side::Left), open(Side::Right)) {
-        (Ok(left), Ok(right)) => (left, right),
-        (Err(failure), _) | (_, Err(failure)) => return Ok(Err(failure)),
-    };
-    let [left_buffer, right_buffer] = buffers;
-    loop {
-        task.check()?;
-        let left_length = match read_full(&mut left, left_buffer) {
-            Ok(length) => length,
-            Err(error) => return Ok(Err((Side::Left, error))),
-        };
-        let right_length = match read_full(&mut right, right_buffer) {
-            Ok(length) => length,
-            Err(error) => return Ok(Err((Side::Right, error))),
-        };
-        if left_buffer[..left_length] != right_buffer[..right_length] {
-            return Ok(Ok(false));
-        }
-        if left_length == 0 {
-            return Ok(Ok(true));
-        }
-    }
-}
-
-fn open(path: &Path) -> io::Result<File> {
-    File::open(path)
-}
-
-fn read_full(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(length) => filled += length,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
 }

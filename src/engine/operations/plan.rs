@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::Setting;
 use super::files::{self, Stamp};
 use crate::engine::reason::{failed, refused};
-use crate::engine::{Stop, Task, compare};
+use crate::engine::{Stop, Task, contents};
 use crate::side::{Side, Sides};
 
 #[derive(Debug)]
@@ -199,7 +199,7 @@ impl<'a> Plan<'a> {
             && found.len() == replaced.len()
             && found.permissions() == replaced.permissions()
             && found.modified().ok() == replaced.modified().ok();
-        Ok(alike && compare::same_files(&Sides::new(from, path), self.task)?)
+        Ok(alike && contents::same_files(&Sides::new(from, path), self.task)?)
     }
 
     fn step(&mut self, path: PathBuf, source: Option<PathBuf>) {
