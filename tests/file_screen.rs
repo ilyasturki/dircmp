@@ -706,7 +706,8 @@ fn a_message_too_long_for_its_row_keeps_the_name_of_the_file() {
 
         std::fs::write(&source, "saved\n").unwrap();
         screen.press(">");
-        footer_line(&screen, "Not sav", "/name.txt");
+        let name = format!("{}name.txt", std::path::MAIN_SEPARATOR);
+        footer_line(&screen, "Not sav", &name);
 
         screen.wait_for("1│ saved");
         screen.press(">");
@@ -714,7 +715,7 @@ fn a_message_too_long_for_its_row_keeps_the_name_of_the_file() {
         screen.wait_for("Files are");
         std::fs::write(&target, "saved again\n").unwrap();
         screen.press("u");
-        footer_line(&screen, "Not und", "/name.txt");
+        footer_line(&screen, "Not und", &name);
     }
 }
 

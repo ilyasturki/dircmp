@@ -10,7 +10,10 @@ fn check(sandbox: &Sandbox, options: &[&str]) -> Answer {
 fn flat(sandbox: &Sandbox, options: &[&str]) -> Vec<String> {
     let answer = sandbox.answer(&[&["diff", "--format=flat", "left", "right"], options].concat());
     assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
-    answer.lines()
+    let lines = answer.lines().into_iter();
+    lines
+        .map(|line| line.replace(std::path::MAIN_SEPARATOR, "/"))
+        .collect()
 }
 
 #[test]

@@ -122,10 +122,12 @@ fn a_paired_folder_hands_each_side_its_own_path_to_the_editor_the_clipboard_and_
     let record = format!("echo \"$@\" >> '{}'", log.display());
     let editor = sandbox.script("bin/editor", &record);
     let viewer = sandbox.script("bin/viewer", &record);
-    sandbox.script(
-        "bin/wl-copy",
-        &format!("cat >> '{0}'; echo >> '{0}'", log.display()),
-    );
+    for clipboard in ["bin/wl-copy", "bin/pbcopy"] {
+        sandbox.script(
+            clipboard,
+            &format!("cat >> '{0}'; echo >> '{0}'", log.display()),
+        );
+    }
     let path = format!(
         "{}:{}",
         sandbox.path("bin").display(),

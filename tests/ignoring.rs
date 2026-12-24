@@ -58,6 +58,7 @@ fn patterns_hide_what_git_would() {
         "sub/anchored",
         "only/f",
         "sub/only",
+        #[cfg(unix)]
         "trail ",
         "#hash",
         "!bang",
