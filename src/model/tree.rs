@@ -236,7 +236,7 @@ impl Tree {
             .try_fold(Self::ROOT, |folder, name| self.child(folder, name))
     }
 
-    pub(super) fn replace_children(
+    pub(crate) fn replace_children(
         &mut self,
         folder: EntryId,
         names: &[OsString],

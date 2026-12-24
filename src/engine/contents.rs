@@ -4,9 +4,10 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 
 use super::folder::{open_file, read_at};
-use super::reason::{failed, is_gone, reason};
+use super::reason::{RENAMED_BACK, failed, is_gone, reason};
 use super::workers::for_each;
 use super::{Stop, Task};
 use crate::model::{Comparison, Contents, EntryId, Kind, NodeId, Tree};
@@ -78,6 +79,20 @@ pub(super) fn compare_contents(
         record(id, same_large(&paths(id), size, task)?);
     }
     let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let is_missing = |(_, result): &Difference| matches!(result, Err((_, error)) if is_gone(error));
+    for pause in RENAMED_BACK {
+        let missing: Vec<&mut Difference> = found.iter_mut().filter(|it| is_missing(it)).collect();
+        if missing.is_empty() {
+            break;
+        }
+        thread::sleep(pause);
+        for (id, result) in missing {
+            if let Some(size) = same_size(comparison, *id) {
+                *result = same_small(&paths(*id), size, &mut buffers(CHUNK), task)?;
+            }
+        }
+    }
+    found.retain(|(_, result)| !matches!(result, Ok(true)));
     if !repeats.is_empty() {
         let firsts: HashMap<NodeId, usize> = (found.iter().enumerate())
             .map(|(index, (id, _))| (*id, index))
@@ -136,7 +151,7 @@ pub(super) fn without_the_gone(
         let Some(mut gone) = comparison.entry(*id, *side) else {
             continue;
         };
-        if !is_gone(error) || !is_missing(tree, gone) || !tree.root().path.is_dir() {
+        if !is_gone(error) || !tree.root().path.is_dir() {
             continue;
         }
         while let Some(parent) = tree

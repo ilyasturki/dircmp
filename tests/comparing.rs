@@ -213,36 +213,40 @@ mod unix {
         symlink(target, sandbox.path(path)).unwrap();
     }
 
-    #[test]
-    fn a_folder_renamed_while_it_is_compared_is_left_out_without_an_error() {
-        let sandbox = Sandbox::new();
-        // Sparse, and compared first: reading it leaves the time to rename what comes after.
-        let sparse = |path: &str, length: u64| {
-            let file = fs::File::create(sandbox.write(path, "")).unwrap();
-            file.set_len(length).unwrap();
-        };
-        for side in ["left", "right"] {
-            sparse(&format!("{side}/first"), 1 << 30);
-            sparse(&format!("{side}/folder/below/later"), 40 << 20);
-        }
-        let roots = Sides::from_fn(|side| {
-            Arc::new(Root {
-                path: sandbox.path(side.label()),
-                ..Root::default()
-            })
-        });
-        let request = Request {
-            roots,
+    fn sparse(sandbox: &Sandbox, path: &str, length: u64) {
+        let file = fs::File::create(sandbox.write(path, "")).unwrap();
+        file.set_len(length).unwrap();
+    }
+
+    fn request(sandbox: &Sandbox, follow_links: bool) -> Request {
+        Request {
+            roots: Sides::from_fn(|side| {
+                Arc::new(Root {
+                    path: sandbox.path(side.label()),
+                    ..Root::default()
+                })
+            }),
             scan: ScanOptions {
                 ignore: Arc::new(Matcher::none()),
-                follow_links: false,
+                follow_links,
             },
             pairs: Vec::new(),
             compare: CompareOptions {
                 dates: false,
                 contents: true,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn a_folder_renamed_while_it_is_compared_is_left_out_without_an_error() {
+        let sandbox = Sandbox::new();
+        // Sparse, and compared first: reading it leaves the time to rename what comes after.
+        for side in ["left", "right"] {
+            sparse(&sandbox, &format!("{side}/first"), 1 << 30);
+            sparse(&sandbox, &format!("{side}/folder/below/later"), 40 << 20);
+        }
+        let request = request(&sandbox, false);
         let task = Task::default();
         let comparison = std::thread::scope(|threads| {
             let running = threads.spawn(|| run(&request, &task));
@@ -259,6 +263,35 @@ mod unix {
         let counts = comparison.counts(dircmp::model::Comparison::ROOT);
         assert_eq!((counts.modified, counts.only[Side::Left]), (0, 0));
         assert_eq!(counts.only[Side::Right], 1);
+    }
+
+    #[test]
+    fn a_folder_renamed_and_put_back_while_it_is_compared_is_identical() {
+        let sandbox = Sandbox::new();
+        // Compared in the order of the names, once the scan is over.
+        for side in ["left", "right"] {
+            sparse(&sandbox, &format!("{side}/first"), 1 << 30);
+            sparse(&sandbox, &format!("{side}/folder/below/later"), 40 << 20);
+            sparse(&sandbox, &format!("{side}/last"), 1 << 30);
+        }
+        let request = request(&sandbox, false);
+        let task = Task::default();
+        let [folder, away] = ["left/folder", "left/renamed"].map(|path| sandbox.path(path));
+        let comparison = std::thread::scope(|threads| {
+            let running = threads.spawn(|| run(&request, &task));
+            while task.scanned() < 10 {
+                std::thread::yield_now();
+            }
+            fs::rename(&folder, &away).unwrap();
+            while task.compared() < 2 {
+                std::thread::yield_now();
+            }
+            fs::rename(&away, &folder).unwrap();
+            running.join().unwrap().unwrap()
+        });
+        assert_eq!(comparison.errors(), []);
+        let counts = comparison.counts(dircmp::model::Comparison::ROOT);
+        assert_eq!(counts.total(), 0);
     }
 
     #[test]
@@ -350,23 +383,7 @@ mod unix {
     fn a_file_reached_through_many_links_is_read_once() {
         let sandbox = Sandbox::new();
         double_at_every_folder(&sandbox, 12);
-        let request = Request {
-            roots: Sides::from_fn(|side| {
-                Arc::new(Root {
-                    path: sandbox.path(side.label()),
-                    ..Root::default()
-                })
-            }),
-            scan: ScanOptions {
-                ignore: Arc::new(Matcher::none()),
-                follow_links: true,
-            },
-            pairs: Vec::new(),
-            compare: CompareOptions {
-                dates: false,
-                contents: true,
-            },
-        };
+        let request = request(&sandbox, true);
         let task = Task::default();
         let comparison = run(&request, &task).unwrap();
         let counts = comparison.counts(dircmp::model::Comparison::ROOT);

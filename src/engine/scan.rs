@@ -1,14 +1,15 @@
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use super::folder::{FileType, Folder, Found, Identity};
 use super::operations::is_staging;
-use super::reason::{is_gone, reason, refused};
+use super::reason::{RENAMED_BACK, is_gone, reason, refused};
 use super::workers::{self, Visited};
 use super::{Matcher, Stop, Task};
 use crate::model::{EntryId, Kind, Link, NewEntry, Root, Tree};
@@ -65,10 +66,11 @@ struct Ancestor {
 }
 
 // What a folder holds, whichever path leads to it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Contents {
     items: Vec<Item>,
     error: Option<String>,
+    missed: bool,
 }
 
 #[derive(Clone)]
@@ -80,11 +82,37 @@ struct Item {
     read: Option<u32>,
 }
 
+struct Named {
+    found: Vec<(OsString, Option<FileType>)>,
+    error: Option<String>,
+}
+
+impl Named {
+    // Names are asked of the folder: a disk that ignores case answers for one spelled otherwise.
+    fn read(folder: &mut Folder, is_wanted: impl Fn(&OsString) -> bool) -> Self {
+        let mut found = Vec::new();
+        let mut error = None;
+        for item in folder.names() {
+            match item {
+                Ok((name, _)) if is_staging(&name) || !is_wanted(&name) => {}
+                Ok(item) => found.push(item),
+                Err(stopped) => {
+                    error = Some(reason(&stopped));
+                    break;
+                }
+            }
+        }
+        found.sort_unstable_by(|(a, _), (b, _)| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        Self { found, error }
+    }
+}
+
 #[derive(Default)]
 struct Listing {
     entries: Vec<NewEntry>,
     error: Option<String>,
     vanished: bool,
+    missed: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -100,31 +128,92 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan(&self, base: &Path, names: Option<&[OsString]>) -> Result<Tree, Stop> {
-        let path = self.path(base);
-        let unreadable = |error| Stop::Failed(format!("{}: {}", path.display(), reason(&error)));
-        let mut folder = Folder::open(&path).map_err(unreadable)?;
+        let (mut folder, above) = self.open(base).map_err(|error| {
+            Stop::Failed(format!("{}: {}", self.path(base).display(), reason(&error)))
+        })?;
+        let named = Named::read(&mut folder, |name| {
+            names.is_none_or(|names| names.contains(name))
+        });
+        let (mut tree, mut missed) = self.scan_from(&folder, above, base, named)?;
+        for pause in RENAMED_BACK {
+            if missed.is_empty() {
+                break;
+            }
+            thread::sleep(pause);
+            for folder in std::mem::take(&mut missed) {
+                self.look_again(&mut tree, folder, names, &mut missed)?;
+            }
+        }
+        Ok(tree)
+    }
+
+    fn open(&self, base: &Path) -> io::Result<(Folder, Option<Arc<Ancestor>>)> {
+        let folder = Folder::open(&self.path(base))?;
         let mut above = None;
         if self.options.follow_links {
             let mut outer: Vec<&Path> = base.ancestors().skip(1).collect();
             while let Some(ancestor) = outer.pop() {
-                let folder = Folder::open(&self.path(ancestor)).map_err(unreadable)?;
-                let identity = folder.identity().map_err(unreadable)?;
+                let identity = Folder::open(&self.path(ancestor))?.identity()?;
                 above = Some(Arc::new(Ancestor { identity, above }));
             }
-            let identity = folder.identity().map_err(unreadable)?;
+            let identity = folder.identity()?;
             above = Some(Arc::new(Ancestor { identity, above }));
         }
-        let contents = self.read(&mut folder, base, names);
-        let top = self.list(
-            contents.items,
-            contents.error,
-            base.to_owned(),
-            above.as_ref(),
-        );
+        Ok((folder, above))
+    }
+
+    fn scan_from(
+        &self,
+        folder: &Folder,
+        above: Option<Arc<Ancestor>>,
+        base: &Path,
+        named: Named,
+    ) -> Result<(Tree, Vec<EntryId>), Stop> {
+        let contents = self.read(folder, base, named);
+        let top = self.list(contents, base.to_owned(), above.as_ref());
         let listings = workers::walk(top, |visit| self.visit(visit))?;
         let mut tree = Tree::new(self.root.clone(), base.to_owned());
-        fill(&mut tree, listings);
-        Ok(tree)
+        let missed = fill(&mut tree, listings);
+        Ok((tree, missed))
+    }
+
+    // Something in `folder` went away while it was read: it may be back, or under another name.
+    fn look_again(
+        &self,
+        tree: &mut Tree,
+        folder: EntryId,
+        names: Option<&[OsString]>,
+        missed: &mut Vec<EntryId>,
+    ) -> Result<(), Stop> {
+        self.task.check()?;
+        let relative = tree.relative_path(folder);
+        let (mut opened, above) = match self.open(&relative) {
+            Ok(opened) => opened,
+            Err(error) => {
+                if let Some(parent) = tree.parent(folder).filter(|_| is_gone(&error)) {
+                    tree.remove(folder);
+                    if !missed.contains(&parent) {
+                        missed.push(parent);
+                    }
+                }
+                return Ok(());
+            }
+        };
+        let wanted = names.filter(|_| folder == Tree::ROOT);
+        let named = Named::read(&mut opened, |name| {
+            wanted.is_none_or(|wanted| wanted.contains(name)) && tree.child(folder, name).is_none()
+        });
+        if named.found.is_empty() {
+            return Ok(());
+        }
+        let fresh: Vec<OsString> = named.found.iter().map(|(name, _)| name.clone()).collect();
+        let (update, missing) = self.scan_from(&opened, above, &relative, named)?;
+        let moved = tree.replace_children(folder, &fresh, &update);
+        missed.extend(missing.into_iter().map(|id| match id {
+            Tree::ROOT => folder,
+            id => moved(id),
+        }));
+        Ok(())
     }
 
     fn visit(&self, visit: Visit) -> Result<(Listing, Vec<Visit>), Stop> {
@@ -132,8 +221,11 @@ impl<'a> Scanner<'a> {
         let listed = match self.options.follow_links {
             true => self.visit_known(&visit)?,
             false => Folder::open(&self.path(&visit.folder)).map(|mut folder| {
-                let contents = self.read(&mut folder, &visit.folder, None);
-                self.list(contents.items, contents.error, visit.folder, None)
+                let contents = {
+                    let named = Named::read(&mut folder, |_| true);
+                    self.read(&folder, &visit.folder, named)
+                };
+                self.list(contents, visit.folder, None)
             }),
         };
         Ok(listed.unwrap_or_else(|error| {
@@ -160,13 +252,8 @@ impl<'a> Scanner<'a> {
             identity,
             above: visit.above.clone(),
         });
-        let items = contents.items.iter().cloned();
-        let listed = self.list(
-            items,
-            contents.error.clone(),
-            visit.folder.clone(),
-            Some(&above),
-        );
+        let contents = Contents::clone(&contents);
+        let listed = self.list(contents, visit.folder.clone(), Some(&above));
         if repeated {
             let count = listed.0.entries.len();
             if self.repeated.fetch_add(count, Ordering::Relaxed) + count > MOST_REPEATED {
@@ -184,7 +271,10 @@ impl<'a> Scanner<'a> {
         if let Some(contents) = self.known().get(&identity) {
             return Ok((identity, contents.clone(), true));
         }
-        let mut contents = self.read(&mut folder, relative, None);
+        let mut contents = {
+            let named = Named::read(&mut folder, |_| true);
+            self.read(&folder, relative, named)
+        };
         for item in &mut contents.items {
             if let Ok(found) = &mut item.found {
                 found.settle_identity(&identity, &item.name);
@@ -212,39 +302,12 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn read(&self, folder: &mut Folder, relative: &Path, names: Option<&[OsString]>) -> Contents {
-        let mut contents = Contents::default();
-        let mut found = Vec::new();
-        match names {
-            Some(names) => {
-                // A disk that ignores case answers for a name it holds spelled otherwise.
-                let held: io::Result<HashSet<OsString>> = folder
-                    .names()
-                    .map(|item| item.map(|(name, _)| name))
-                    .collect();
-                let is_held =
-                    |name: &&OsString| held.as_ref().map_or(true, |held| held.contains(*name));
-                found.extend(
-                    names
-                        .iter()
-                        .filter(is_held)
-                        .map(|name| (name.clone(), None)),
-                );
-            }
-            None => {
-                for name in folder.names() {
-                    match name {
-                        Ok(name) => found.push(name),
-                        Err(error) => {
-                            contents.error = Some(reason(&error));
-                            break;
-                        }
-                    }
-                }
-                found.retain(|(name, _)| !is_staging(name));
-            }
-        }
-        found.sort_unstable_by(|(a, _), (b, _)| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+    fn read(&self, folder: &Folder, relative: &Path, named: Named) -> Contents {
+        let Named { found, error } = named;
+        let mut contents = Contents {
+            error,
+            ..Contents::default()
+        };
         contents.items.reserve_exact(found.len());
         let mut path = relative.to_owned();
         for (name, known) in found {
@@ -252,12 +315,16 @@ impl<'a> Scanner<'a> {
             // Followed, a folder may be reached by another path, which is not ignored.
             let is_ignored = |found| !self.options.follow_links && self.is_ignored(&path, found);
             if !known.is_some_and(is_ignored) {
-                contents
-                    .items
-                    .extend(self.read_item(folder, name).filter(|item| {
-                        known.is_some()
-                            || !(item.found.as_ref()).is_ok_and(|found| is_ignored(found.file_type))
-                    }));
+                match self.read_item(folder, name) {
+                    Some(item) => {
+                        let found = item.found.as_ref();
+                        if known.is_some() || !found.is_ok_and(|found| is_ignored(found.file_type))
+                        {
+                            contents.items.push(item);
+                        }
+                    }
+                    None => contents.missed = true,
+                }
             }
             path.pop();
         }
@@ -292,14 +359,13 @@ impl<'a> Scanner<'a> {
 
     fn list(
         &self,
-        items: impl IntoIterator<Item = Item>,
-        error: Option<String>,
+        contents: Contents,
         mut path: PathBuf,
         above: Option<&Arc<Ancestor>>,
     ) -> (Listing, Vec<Visit>) {
         let mut folders = Vec::new();
         let mut entries = Vec::new();
-        for item in items {
+        for item in contents.items {
             let Item {
                 name,
                 found,
@@ -353,8 +419,9 @@ impl<'a> Scanner<'a> {
         self.task.add_scanned(entries.len() as u64);
         let listing = Listing {
             entries,
-            error,
+            error: contents.error,
             vanished: false,
+            missed: contents.missed,
         };
         (listing, folders)
     }
@@ -370,7 +437,9 @@ fn closes_loop(above: Option<&Ancestor>, target: &Found) -> bool {
             .any(|ancestor| ancestor.identity == target.identity)
 }
 
-fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) {
+// Answers with the folders something vanished from.
+fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) -> Vec<EntryId> {
+    let mut missed = Vec::new();
     let mut pending: Vec<(EntryId, usize)> = vec![(Tree::ROOT, 0)];
     let mut below = Vec::new();
     while let Some((folder, index)) = pending.pop() {
@@ -380,6 +449,7 @@ fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) {
         }
         let mut entries = std::mem::take(&mut found.entries);
         let mut next = *first_below;
+        let mut is_missed = found.missed;
         below.clear();
         entries.retain(|entry| {
             if entry.kind != Kind::Folder {
@@ -390,8 +460,12 @@ fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) {
             if kept {
                 below.push(next - 1);
             }
+            is_missed |= !kept;
             kept
         });
+        if is_missed {
+            missed.push(folder);
+        }
         let mut below = below.iter();
         for id in tree.set_children(folder, entries) {
             if tree.kind(id) == Kind::Folder
@@ -402,4 +476,5 @@ fn fill(tree: &mut Tree, mut listings: Vec<Visited<Listing>>) {
         }
     }
     tree.sum_sizes();
+    missed
 }

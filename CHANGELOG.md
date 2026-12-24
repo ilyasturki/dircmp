@@ -20,7 +20,7 @@
 - On Windows, a file or folder deleted while the folders are read is left out instead of reported as "Permission denied"
 - With the trash on another disk, a folder holding a socket or a pipe is refused before anything moves, and the message names it
 - `--follow-symlinks` stops with an error naming the folder when links between folders repeat more than a million entries, instead of growing without end
-- Folders renamed or deleted while they are compared are left out instead of counting as modified with « No such file or directory »
+- Folders renamed or deleted while they are compared are left out, and read again when they come back, instead of counting as modified with « No such file or directory »
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first
 - `--no-follow-symlinks`, `-V` and `diff -help` are accepted again anywhere, as in 1.5.2
 - On a disk that ignores case, copying never skips or overwrites a name that differs only by case: it says so and leaves the destination as it was
