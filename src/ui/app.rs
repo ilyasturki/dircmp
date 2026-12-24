@@ -68,6 +68,8 @@ pub enum Exit {
 pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
     let signals = Signals::listen()?;
     let mut terminal = Terminal::enter()?;
+    // Changes of size are heard from the first poll on, and the first frame may already need one.
+    event::poll(Duration::ZERO)?;
     let mut app = App {
         shared,
         views: vec![first],
