@@ -303,8 +303,14 @@ impl Comparison {
     pub fn find(&self, place: &Place) -> Option<NodeId> {
         place.0.iter().find_map(|(side, path)| {
             let entry = self.trees[side].find(path.as_ref()?)?;
-            Some(self.node_of(side, entry))
+            self.node_showing(side, entry)
         })
+    }
+
+    // What an unreadable folder holds on its other side has no node.
+    fn node_showing(&self, side: Side, entry: EntryId) -> Option<NodeId> {
+        let node = self.node_of(side, entry);
+        (self.entry(node, side) == Some(entry)).then_some(node)
     }
 
     pub fn scope(&self, id: NodeId) -> Option<Scope> {
@@ -332,7 +338,7 @@ impl Comparison {
             let name = names.next()?;
             let child = tree
                 .child(self.entry(folder, side)?, name)
-                .map(|entry| self.node_of(side, entry));
+                .and_then(|entry| self.node_showing(side, entry));
             if let Some(child) = child
                 && names.peek().is_some()
                 && self.is_folder(child)

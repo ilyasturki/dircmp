@@ -88,8 +88,10 @@ pub fn same_files<P: AsRef<Path>>(paths: &Sides<P>, task: &Task) -> Result<bool,
             .map(|found| found.len())
             .map_err(|error| failed(&paths[side], &error))
     })?;
-    let size = sizes[Side::Left];
-    if size != sizes[Side::Right] {
+    let (left, right) = (sizes[Side::Left], sizes[Side::Right]);
+    // /proc and its like report no size: only reading tells.
+    let size = left.min(right);
+    if left != right && size != 0 {
         return Ok(false);
     }
     let result = if size > LARGE {

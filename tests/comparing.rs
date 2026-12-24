@@ -161,8 +161,13 @@ fn entries_that_come_and_go_during_the_scan_never_stop_it() {
 mod unix {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::Arc;
+
+    use dircmp::engine::{Matcher, Request, ScanOptions, Task, run};
+    use dircmp::model::{CompareOptions, Root};
+    use dircmp::side::{Side, Sides};
 
     use super::*;
 
@@ -182,6 +187,38 @@ mod unix {
 
     fn link(sandbox: &Sandbox, target: &str, path: &str) {
         symlink(target, sandbox.path(path)).unwrap();
+    }
+
+    #[test]
+    fn a_place_inside_a_folder_that_became_unreadable_leads_nowhere() {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/folder/inside", "x");
+        sandbox.write("right/folder/inside", "x");
+        let compare = || {
+            let request = Request {
+                roots: Sides::from_fn(|side| {
+                    Arc::new(Root {
+                        path: sandbox.path(side.label()),
+                        ..Root::default()
+                    })
+                }),
+                scan: ScanOptions {
+                    ignore: Arc::new(Matcher::none()),
+                    follow_links: false,
+                },
+                pairs: Vec::new(),
+                compare: CompareOptions {
+                    dates: false,
+                    contents: true,
+                },
+            };
+            run(&request, &Task::default()).unwrap()
+        };
+        let before = compare();
+        let entry = before.tree(Side::Left).find(Path::new("folder/inside"));
+        let place = before.place(before.node_of(Side::Left, entry.unwrap()));
+        let _locked = lock(&sandbox, "right/folder", 0o000);
+        assert_eq!(compare().find(&place), None);
     }
 
     #[test]
@@ -369,6 +406,15 @@ mod unix {
                 assert!(made.unwrap().success());
             }
             check(&sandbox, &[]).assert(1, "1 modified", "");
+        }
+
+        #[test]
+        fn a_file_that_reports_no_size_matches_its_copy() {
+            let sandbox = Sandbox::new();
+            sandbox.write("copy", fs::read("/proc/version").unwrap());
+            sandbox
+                .answer(&["check", "--stat", "/proc/version", "copy"])
+                .assert(0, "Identical", "");
         }
 
         #[test]
