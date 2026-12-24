@@ -413,8 +413,10 @@ fn links_are_copied_as_links_and_a_link_in_the_way_is_replaced_itself() {
     )
     .unwrap();
     symlink("old-target", desk.sandbox.path("right/link")).unwrap();
+    desk.sandbox.write("left/d/real", "real\n");
+    symlink("real", desk.sandbox.path("left/d/link")).unwrap();
 
-    for name in ["link", "file"] {
+    for name in ["link", "file", "d"] {
         let copy = desk.copy(Side::Left, name);
         desk.run(copy).unwrap();
     }
@@ -472,6 +474,43 @@ fn undoing_a_copy_removes_the_folders_it_had_to_make() {
     assert_eq!(desk.listing("right"), ["a/", "a/b/", "a/b/c.txt: deep\n"]);
     desk.undo().unwrap();
     assert!(desk.listing("right").is_empty());
+}
+
+#[test]
+fn a_delete_is_redone_and_a_new_action_leaves_nothing_to_redo() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/a", "a\n");
+    desk.sandbox.write("left/b", "b\n");
+    assert_eq!(message(desk.redo()), "Nothing to redo");
+
+    let delete = desk.delete(Side::Left, "a");
+    desk.run(delete).unwrap();
+    desk.undo().unwrap();
+    desk.redo().unwrap();
+    assert_eq!(desk.listing("left"), ["b: b\n"]);
+
+    desk.undo().unwrap();
+    let delete = desk.delete(Side::Left, "b");
+    desk.run(delete).unwrap();
+    assert_eq!(message(desk.redo()), "Nothing to redo");
+    assert_eq!(desk.listing("left"), ["a: a\n"]);
+}
+
+#[test]
+fn files_of_one_name_come_back_each_to_its_folder_even_once_that_folder_is_gone() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/p/x", "p\n");
+    desk.sandbox.write("left/q/x", "q\n");
+    for path in ["p/x", "q/x"] {
+        let delete = desk.delete(Side::Left, path);
+        desk.run(delete).unwrap();
+    }
+    fs::remove_dir(desk.sandbox.path("left/p")).unwrap();
+
+    desk.undo().unwrap();
+    desk.undo().unwrap();
+
+    assert_eq!(desk.listing("left"), ["p/", "p/x: p\n", "q/", "q/x: q\n"]);
 }
 
 #[test]
