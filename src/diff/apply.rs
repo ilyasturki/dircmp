@@ -1,20 +1,18 @@
 use std::ops::Range;
 
-pub fn replace_lines(target: &[&[u8]], lines: Range<usize>, source: &[&[u8]]) -> Vec<u8> {
-    let newline: &[u8] = match target.first() {
-        Some(line) if line.ends_with(b"\r\n") => b"\r\n",
+// `at` covers whole lines of `target`: every byte outside it is kept.
+pub fn replace_lines(target: &[u8], at: Range<usize>, source: &[u8]) -> Vec<u8> {
+    let newline: &[u8] = match target.iter().position(|&byte| byte == b'\n') {
+        Some(end) if target[..end].ends_with(b"\r") => b"\r\n",
         _ => b"\n",
     };
-    let mut content = Vec::new();
-    for line in target[..lines.start]
-        .iter()
-        .chain(source)
-        .chain(&target[lines.end..])
-    {
-        if !content.is_empty() && !content.ends_with(b"\n") {
+    let mut content = Vec::with_capacity(target.len() - at.len() + source.len() + 2);
+    content.extend_from_slice(&target[..at.start]);
+    for part in [source, &target[at.end..]] {
+        if !part.is_empty() && !content.is_empty() && !content.ends_with(b"\n") {
             content.extend_from_slice(newline);
         }
-        content.extend_from_slice(line);
+        content.extend_from_slice(part);
     }
     content
 }
@@ -25,11 +23,10 @@ mod tests {
     use crate::diff::split_lines;
 
     fn replace(target: &str, lines: Range<usize>, source: &str) -> String {
-        let content = replace_lines(
-            &split_lines(target.as_bytes()),
-            lines,
-            &split_lines(source.as_bytes()),
-        );
+        let split = split_lines(target.as_bytes());
+        let start = |line: usize| split[..line].iter().map(|line| line.len()).sum();
+        let at = start(lines.start)..start(lines.end);
+        let content = replace_lines(target.as_bytes(), at, source.as_bytes());
         String::from_utf8(content).unwrap()
     }
 

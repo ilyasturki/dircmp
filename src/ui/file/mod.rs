@@ -21,7 +21,7 @@ use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
 use crate::command::Command;
 use crate::diff::{self, Layout, Row, Words};
-use crate::engine::Stop;
+use crate::engine::{Operation, Stop};
 use crate::model::NodeId;
 use crate::settings::{FILE_HINTS, Mode};
 use crate::side::{Side, Sides};
@@ -44,6 +44,8 @@ pub struct FileScreen {
     // None, or behind the engine's: the files are to be read again.
     read_at: Option<u64>,
     edited: bool,
+    // A change asked for at this version: the rows are older than the files until a later read.
+    awaiting: Option<u64>,
     layout: Layout,
     context: usize,
     wrap: bool,
@@ -98,6 +100,7 @@ impl FileScreen {
             job: None,
             read_at: None,
             edited: false,
+            awaiting: None,
             layout: Layout::default(),
             context: CONTEXT,
             wrap: false,
@@ -273,6 +276,40 @@ impl FileScreen {
         program.args(words).arg(path);
         context.push(Action::Edit(program));
         self.edited = true;
+    }
+
+    // Copies the focused hunk, or in line mode the focused line, to that side.
+    fn copy(&mut self, to: Side, shared: &mut Shared) {
+        if self.awaiting.is_some() || self.layout.is_empty() {
+            return;
+        }
+        let Some(Content::Diff(document)) = &self.content else {
+            return;
+        };
+        let (block, nth) = match self.line {
+            Some(line) => {
+                let (block, row) = self.layout.changed_row(line);
+                (block, Some(row - self.layout.block_rows(block).start))
+            }
+            None => (self.hunk, None),
+        };
+        let block = &document.blocks[block];
+        let mut lines = Sides::new(block.left.clone(), block.right.clone());
+        if let Some(nth) = nth {
+            lines = lines.map(|lines| {
+                let at = lines.start + nth.min(lines.len());
+                at..at + usize::from(nth < lines.len())
+            });
+        }
+        let (source, target) = (&document.texts[to.other()], &document.texts[to]);
+        let content = diff::replace_lines(
+            &target.bytes,
+            target.span(&lines[to]),
+            &source.bytes[source.span(&lines[to.other()])],
+        );
+        self.awaiting = Some(shared.disk_version());
+        let path = self.pair.paths[to].clone();
+        shared.operate(Operation::write(path, target.bytes.clone(), content));
     }
 
     fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
@@ -633,6 +670,18 @@ impl View for FileScreen {
             Command::ToggleLineMode => self.toggle_line_mode(),
             Command::IncreaseDiffContext => self.set_context(self.context.saturating_add(1)),
             Command::DecreaseDiffContext => self.set_context(self.context.saturating_sub(1)),
+            Command::CopyHunkTo(side) => self.copy(side, context.shared),
+            Command::CopyHunkFromFocused => {
+                self.copy(context.shared.focus.other(), context.shared);
+            }
+            Command::Undo => {
+                self.awaiting = Some(context.shared.disk_version());
+                context.shared.undo();
+            }
+            Command::Redo => {
+                self.awaiting = Some(context.shared.disk_version());
+                context.shared.redo();
+            }
             Command::Refresh => self.read_at = None,
             Command::OpenInEditor => self.edit(context),
             _ => {
@@ -680,6 +729,9 @@ impl View for FileScreen {
         self.job = None;
         if let Ok(content) = result {
             self.content = Some(content);
+            if self.read_at > self.awaiting {
+                self.awaiting = None;
+            }
             self.breaks = Breaks::default();
             self.words.clear();
             self.relayout();

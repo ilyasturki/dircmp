@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::support::{Sandbox, Screen, find};
 
 #[test]
@@ -266,4 +268,174 @@ fn an_editor_that_cannot_run_is_said_on_the_file_screen() {
     screen.wait_for("hunk 1 of 1");
     screen.press("e");
     screen.wait_for("The editor false failed");
+}
+
+// Waits for the file to hold exactly those bytes: the copy happens behind the screen.
+fn wait_bytes(screen: &Screen, path: &Path, expected: &[u8]) {
+    screen.wait_until(&format!("{path:?} rewritten"), |_| {
+        std::fs::read(path).is_ok_and(|bytes| bytes == expected)
+    });
+}
+
+#[test]
+fn copying_a_hunk_keeps_every_other_byte_of_the_file() {
+    let sandbox = Sandbox::new();
+    let (left, right) = (
+        b"caf\xe9\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\nold\r\nend",
+        b"caf\xe9\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\nnew\r\nend",
+    );
+    sandbox.write("left/f", left);
+    let target = sandbox.write("right/f", right);
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press(">");
+    wait_bytes(&screen, &target, left);
+    screen.wait_for("Files are identical");
+    screen.press("u");
+    wait_bytes(&screen, &target, right);
+    screen.wait_for("hunk 1 of 1");
+    screen.press("U");
+    wait_bytes(&screen, &target, left);
+}
+
+#[test]
+fn each_key_copies_to_the_side_it_names() {
+    let sandbox = Sandbox::new();
+    let left = sandbox.write("left/f", "left\n");
+    let right = sandbox.write("right/f", "right\n");
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    let undone = || {
+        screen.press("u");
+        wait_bytes(&screen, &left, b"left\n");
+        wait_bytes(&screen, &right, b"right\n");
+        screen.wait_for("hunk 1 of 1");
+    };
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("<");
+    wait_bytes(&screen, &left, b"right\n");
+    screen.wait_for("Files are identical");
+    undone();
+    screen.press(" ");
+    wait_bytes(&screen, &right, b"left\n");
+    screen.wait_for("Files are identical");
+    undone();
+    screen.press("\t ");
+    wait_bytes(&screen, &left, b"right\n");
+}
+
+#[test]
+fn a_file_without_a_final_newline_copies_without_inventing_one() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f", "x\nsame");
+    let target = sandbox.write("right/f", "x\nsame\n");
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    screen.wait_for("hunk 1 of 1");
+    assert!(!screen.text().contains("No newline"));
+
+    screen.press(">");
+    wait_bytes(&screen, &target, b"x\nsame");
+}
+
+#[test]
+fn with_no_context_a_copied_insertion_lands_where_it_was() {
+    let sandbox = Sandbox::new();
+    let left = "1\n2\n3\n4\n5\nINSERTED\n6\n7\n8\n9\n";
+    sandbox.write("left/f", left);
+    let target = sandbox.write("right/f", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("{{{");
+    screen.wait_for("context 0");
+    screen.press(">");
+    wait_bytes(&screen, &target, left.as_bytes());
+}
+
+#[test]
+fn line_mode_copies_the_one_line_it_is_on() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f", "a\nB\nC\nd\n");
+    let target = sandbox.write("right/f", "a\nb\nd\n");
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("aj>");
+    wait_bytes(&screen, &target, b"a\nb\nC\nd\n");
+    screen.wait_for("LINE 1 of 1");
+    screen.press(">");
+    wait_bytes(&screen, &target, b"a\nB\nC\nd\n");
+    screen.wait_for("Files are identical");
+    screen.press("uu");
+    wait_bytes(&screen, &target, b"a\nb\nd\n");
+}
+
+#[test]
+fn after_the_last_hunk_is_copied_the_one_before_it_is_focused() {
+    let sandbox = Sandbox::new();
+    let (left, right) = (numbered(40, &[]), numbered(40, &[5, 30]));
+    let screen = open_pair(&sandbox, &left, &right, 100, 14);
+    screen.wait_for("hunk 1 of 2");
+
+    screen.press("j>");
+    screen.wait_for("hunk 1 of 1");
+    wait_focused(&screen, "line 5");
+    screen.press(">");
+    screen.wait_for("Files are identical");
+    assert_eq!(
+        std::fs::read_to_string(sandbox.path("right/file.txt")).unwrap(),
+        left
+    );
+}
+
+#[test]
+fn a_hunk_is_not_copied_over_a_file_saved_since_it_was_shown() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    let target = sandbox.write("right/file.txt", "saved elsewhere\n");
+    screen.press(">");
+    screen.wait_for("It changed on disk");
+    screen.wait_for("saved elsewhere");
+    assert_eq!(std::fs::read(&target).unwrap(), b"saved elsewhere\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_hunk_leaves_the_file_executable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f", "#!/bin/sh\necho new\n");
+    let target = sandbox.write("right/f", "#!/bin/sh\necho old\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let screen = sandbox.open_with(&["left/f", "right/f"], 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press(">");
+    wait_bytes(&screen, &target, b"#!/bin/sh\necho new\n");
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+}
+
+#[test]
+fn a_copied_hunk_is_undone_from_the_folder_screen() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/f.txt", "new\n");
+    let target = sandbox.write("right/f.txt", "old\n");
+    let screen = sandbox.open(100, 14);
+    screen.wait_for("f.txt");
+
+    screen.press("\r");
+    screen.wait_for("hunk 1 of 1");
+    screen.press(">");
+    wait_bytes(&screen, &target, b"new\n");
+    screen.press("q");
+    screen.wait_until("the folder screen", |screen| {
+        !screen.contents().contains("Files are identical")
+    });
+    screen.press("u");
+    wait_bytes(&screen, &target, b"old\n");
 }

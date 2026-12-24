@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::diff::{self, Block, Words};
@@ -29,6 +30,11 @@ impl Text {
 
     pub fn len(&self) -> usize {
         self.starts.len() - 1
+    }
+
+    // The bytes those lines fill.
+    pub fn span(&self, lines: &Range<usize>) -> Range<usize> {
+        self.starts[lines.start]..self.starts[lines.end]
     }
 
     pub fn line(&self, index: usize) -> &[u8] {

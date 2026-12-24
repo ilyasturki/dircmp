@@ -23,6 +23,10 @@
 - Tabs, wide characters and control characters no longer break the rows of the file diff
 - A missing, unreadable or special file gets a plain message in the file diff
 - Messages show when two files are compared from the command line
+- Copying a hunk changes only that hunk: no invented last line, no insertion at the top with no context, no rewritten non-UTF-8 bytes
+- A hunk is not copied over a file that changed since it was shown
+- After the last hunk is copied, the one before it is focused
+- Hunk copies can be undone after leaving the file diff
 
 ### Performance
 
