@@ -65,7 +65,7 @@ fn a_file_pair_shows_its_hunks_and_the_keys_move_between_them() {
     let mut screen = open_pair(&sandbox, &left, &right, 100, 14);
 
     screen.wait_for("hunk 1 of 3");
-    screen.wait_for("left/file.txt");
+    screen.wait_for(&["left", "file.txt"].join(std::path::MAIN_SEPARATOR_STR));
     screen.wait_for("6 unchanged lines");
     wait_focused(&screen, "line 10");
     screen.press("j");

@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use dircmp::diff::Splice;
 use dircmp::engine::{
     Matcher, Operation, Operations, Outcome, Request, ScanOptions, Setting, Stop, Task, run,
 };
@@ -427,6 +426,7 @@ fn links_are_copied_as_links_and_a_link_in_the_way_is_replaced_itself() {
 #[cfg(unix)]
 #[test]
 fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
+    use dircmp::diff::Splice;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let mut desk = Desk::new();
