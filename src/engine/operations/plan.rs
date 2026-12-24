@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ pub(super) struct Plan<'a> {
     task: &'a Task,
     pub steps: Vec<Step>,
     lost: u32,
+    listed: HashMap<PathBuf, HashSet<OsString>>,
 }
 
 #[derive(Default)]
@@ -39,6 +41,7 @@ impl<'a> Plan<'a> {
             task,
             steps: Vec::new(),
             lost: 0,
+            listed: HashMap::new(),
         }
     }
 
@@ -77,6 +80,9 @@ impl<'a> Plan<'a> {
         if self.setting.ignore.is_ignored(target, replaced.is_dir()) {
             return Ok(());
         }
+        if !self.is_listed(&path)? {
+            return Err(refused(&path, files::SPELLED_ALIKE));
+        }
         if found.is_dir() && replaced.is_dir() {
             return self.merge(source, target);
         }
@@ -96,6 +102,19 @@ impl<'a> Plan<'a> {
             self.step(path, Some(from));
         }
         Ok(())
+    }
+
+    // Each folder is read once: a merge asks for all its names.
+    fn is_listed(&mut self, path: &Path) -> Result<bool, Stop> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(true);
+        };
+        if !self.listed.contains_key(folder) {
+            let names = files::names(folder).map_err(|error| failed(folder, &error))?;
+            self.listed
+                .insert(folder.to_owned(), names.into_iter().collect());
+        }
+        Ok(self.listed[folder].contains(name))
     }
 
     fn merge(&mut self, source: &Path, target: &Path) -> Result<(), Stop> {

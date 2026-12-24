@@ -460,7 +460,11 @@ fn rescue_after(stop: Stop, held: &Path, trash: &mut Trash) -> Stop {
 
 fn place(held: &Path, path: &Path) -> Result<(), Stop> {
     if files::metadata(path)?.is_some() {
-        return Err(refused(path, "Something else is there now"));
+        let why = match files::is_listed(path) {
+            true => "Something else is there now",
+            false => files::SPELLED_ALIKE,
+        };
+        return Err(refused(path, why));
     }
     if let Some(parent) = path.parent()
         && !parent.exists()

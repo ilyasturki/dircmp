@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -126,7 +127,21 @@ impl Scanner<'_> {
         let mut listing = Listing::default();
         let mut found = Vec::new();
         match names {
-            Some(names) => found.extend(names.iter().map(|name| (name.clone(), None))),
+            Some(names) => {
+                // A disk that ignores case answers for a name it holds spelled otherwise.
+                let held: io::Result<HashSet<OsString>> = folder
+                    .names()
+                    .map(|item| item.map(|(name, _)| name))
+                    .collect();
+                let is_held =
+                    |name: &&OsString| held.as_ref().map_or(true, |held| held.contains(*name));
+                found.extend(
+                    names
+                        .iter()
+                        .filter(is_held)
+                        .map(|name| (name.clone(), None)),
+                );
+            }
             None => {
                 for name in folder.names() {
                     match name {

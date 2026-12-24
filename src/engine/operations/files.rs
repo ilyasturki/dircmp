@@ -9,6 +9,8 @@ use crate::engine::{Stop, Task};
 
 const CHUNK: u64 = 16 * 1024 * 1024;
 
+pub(super) const SPELLED_ALIKE: &str = "Another name differs only by case there";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Stamp {
     Absent,
@@ -57,6 +59,14 @@ pub(super) fn names(folder: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
+// What a disk that ignores case answers for a name it holds spelled otherwise.
+pub(super) fn is_listed(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    names(folder).map_or(true, |names| names.iter().any(|held| held == name))
+}
+
 pub(super) fn metadata(path: &Path) -> Result<Option<Metadata>, Stop> {
     match fs::symlink_metadata(path) {
         Ok(found) => Ok(Some(found)),
@@ -69,30 +79,40 @@ pub(super) fn copy(from: &Path, to: &Path, task: &Task) -> Result<(), Stop> {
     if metadata(to)?.is_some() {
         return Err(refused(to, "Already exists"));
     }
-    copy_absent(from, to, task).inspect_err(|_| {
+    copy_absent(from, to, task, Taken::Refuse).inspect_err(|_| {
         let _ = remove(to);
     })
 }
 
-fn copy_absent(from: &Path, to: &Path, task: &Task) -> Result<(), Stop> {
+// Nothing was at the destination: what a copy finds taken is another of its names, on a disk that
+// ignores case. Putting a partly removed folder back, what is still there stays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Refuse,
+    Keep,
+}
+
+impl Taken {
+    fn check(self, result: io::Result<()>, from: &Path, to: &Path) -> Result<(), Stop> {
+        match result {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(failed(to, &error)),
+            Err(_) if self == Self::Refuse => Err(refused(from, SPELLED_ALIKE)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn copy_absent(from: &Path, to: &Path, task: &Task, taken: Taken) -> Result<(), Stop> {
     task.check()?;
     let found = fs::symlink_metadata(from).map_err(|error| failed(from, &error))?;
     if found.is_symlink() {
         let target = fs::read_link(from).map_err(|error| failed(from, &error))?;
-        return match link(&target, to, from) {
-            Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(failed(to, &error)),
-            _ => Ok(()),
-        };
+        return taken.check(link(&target, to, from), from, to);
     }
     if found.is_dir() {
-        match fs::create_dir(to) {
-            Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-                return Err(failed(to, &error));
-            }
-            _ => {}
-        }
+        taken.check(fs::create_dir(to), from, to)?;
         for name in names(from).map_err(|error| failed(from, &error))? {
-            copy_absent(&from.join(&name), &to.join(&name), task)?;
+            copy_absent(&from.join(&name), &to.join(&name), task, taken)?;
         }
         if let Ok(folder) = File::open(to) {
             keep_times(&folder, &found);
@@ -103,14 +123,20 @@ fn copy_absent(from: &Path, to: &Path, task: &Task) -> Result<(), Stop> {
     if !found.is_file() {
         return Err(refused(from, "Not a file, a folder or a link"));
     }
-    copy_file(from, to, &found, task)
+    copy_file(from, to, &found, task, taken)
 }
 
-fn copy_file(from: &Path, to: &Path, found: &Metadata, task: &Task) -> Result<(), Stop> {
+fn copy_file(
+    from: &Path,
+    to: &Path,
+    found: &Metadata,
+    task: &Task,
+    taken: Taken,
+) -> Result<(), Stop> {
     let mut source = File::open(from).map_err(|error| failed(from, &error))?;
     let mut target = match create(to) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
-        target => target.map_err(|error| failed(to, &error))?,
+        Ok(target) => target,
+        Err(error) => return taken.check(Err(error), from, to),
     };
     loop {
         task.check()?;
@@ -176,7 +202,7 @@ pub(super) fn relocate(from: &Path, to: &Path) -> Result<(), Stop> {
     let task = Task::default();
     copy(from, to, &task)?;
     remove(from).map_err(|error| {
-        let _ = copy_absent(to, from, &task);
+        let _ = copy_absent(to, from, &task, Taken::Keep);
         let _ = remove(to);
         failed(from, &error)
     })

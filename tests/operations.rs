@@ -585,3 +585,105 @@ fn quitting_during_a_copy_finishes_it_first() {
         200_000_000
     );
 }
+
+// macOS and Windows disks ignore case unless told otherwise.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_name_held_in_another_case_is_not_overwritten() {
+    let mut desk = Desk::new();
+    desk.sandbox.write("left/a", "lower");
+    desk.sandbox.write("right/A", "upper");
+    let refused = message(desk.run(desk.copy(Side::Left, "a")));
+    assert!(refused.contains("differs only by case"), "{refused}");
+    assert_eq!(desk.listing("right"), ["A: upper"]);
+}
+
+// A tmpfs that folds case, mounted by a test run again as the root of its own user namespace.
+#[cfg(target_os = "linux")]
+const FOLDING: [&str; 5] = ["-t", "tmpfs", "-o", "casefold", "tmpfs"];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_ignores_case_never_gets_one_name_for_two() {
+    let namespace = |program: &std::ffi::OsStr| {
+        let mut command = std::process::Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount"])
+            .arg(program);
+        command
+    };
+    let probe = namespace("mount".as_ref())
+        .args(FOLDING)
+        .arg("/tmp")
+        .output();
+    if !probe.is_ok_and(|answer| answer.status.success()) {
+        eprintln!("no case-folding tmpfs here: nothing was checked");
+        return;
+    }
+    let answer = namespace(std::env::current_exe().unwrap().as_os_str())
+        .args([
+            "--exact",
+            "operations::on_a_disk_that_ignores_case",
+            "--ignored",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&answer.stdout);
+    assert!(
+        answer.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by a_disk_that_ignores_case_never_gets_one_name_for_two"]
+fn on_a_disk_that_ignores_case() {
+    let succeeds = |program: &str, args: &[&str], folder: &Path| {
+        let mut command = std::process::Command::new(program);
+        assert!(command.args(args).arg(folder).status().unwrap().success());
+    };
+    let mut desk = Desk::new();
+    let right = desk.sandbox.path("right");
+    succeeds("mount", &FOLDING, &right);
+    succeeds("chattr", &["+F"], &right);
+    desk.sandbox.write("left/new/A", "upper");
+    desk.sandbox.write("left/new/a", "lower");
+    let refused = |result| {
+        let refused = message(result);
+        assert!(refused.contains("differs only by case"), "{refused}");
+    };
+
+    refused(desk.run(desk.copy(Side::Left, "new")));
+    assert_eq!(desk.listing("right"), [""; 0]);
+
+    desk.sandbox.write("right/new/kept", "kept");
+    refused(desk.run(desk.copy(Side::Left, "new")));
+    assert_eq!(desk.listing("right"), ["new/", "new/kept: kept"]);
+
+    desk.sandbox.write("right/new/A", "upper");
+    let held = ["new/", "new/A: upper", "new/kept: kept"];
+    refused(desk.run(desk.copy(Side::Left, "new/a")));
+    assert_eq!(desk.listing("right"), held);
+    refused(desk.run(desk.copy(Side::Left, "new")));
+    assert_eq!(desk.listing("right"), held);
+
+    desk.sandbox.write("left/b", "lower");
+    desk.sandbox.write("right/B", "upper");
+    let screen = desk.sandbox.open(100, 24);
+    screen.wait_for("b ");
+    // The row shows its new size once it has been read again.
+    desk.sandbox.write("left/b", "a longer lower");
+    screen.press("G>");
+    screen.wait_for("differs only by case");
+    screen.wait_for("14 B");
+    let shown = screen.text();
+    let right_panel: Vec<&str> = shown
+        .lines()
+        .filter_map(|line| line.get(line.rfind("┃┃")?..))
+        .collect();
+    assert!(
+        !right_panel.iter().any(|line| line.contains(" b ")),
+        "{shown}"
+    );
+}
