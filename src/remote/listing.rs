@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Report, report};
-use crate::engine::{Matcher, Stop, Task};
+use crate::engine::{Matcher, Stop, Task, is_staging};
 use crate::model::{Kind, NewEntry};
 
 const CANCEL_CHECK: Duration = Duration::from_millis(20);
@@ -65,7 +65,9 @@ impl Listing {
             let report = report.unwrap_or_default();
             return Err(failed(report.lines().last().unwrap_or_default().to_owned()));
         }
-        read(&output, ignore, task).map_err(|error| failed(error.to_string()))
+        let listed: Vec<Value> =
+            serde_json::from_slice(&output).map_err(|error| failed(error.to_string()))?;
+        sort_out(&listed, ignore, task)
     }
 }
 
@@ -76,13 +78,10 @@ impl Drop for Listing {
     }
 }
 
-fn read(output: &[u8], ignore: &Matcher, task: &Task) -> serde_json::Result<Folders> {
-    let listed: Vec<Value> = serde_json::from_slice(output)?;
+fn sort_out(listed: &[Value], ignore: &Matcher, task: &Task) -> Result<Folders, Stop> {
     let mut folders = Folders::new();
-    for entry in &listed {
-        if task.check().is_err() {
-            break;
-        }
+    for entry in listed {
+        task.check()?;
         let Some(path) = entry["Path"]
             .as_str()
             .map(|path| path.trim_end_matches('/'))
@@ -94,6 +93,9 @@ fn read(output: &[u8], ignore: &Matcher, task: &Task) -> serde_json::Result<Fold
             continue;
         }
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if is_staging(name.as_ref()) {
+            continue;
+        }
         folders
             .entry(parent.to_owned())
             .or_default()

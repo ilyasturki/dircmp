@@ -158,7 +158,7 @@ impl Drop for Operations {
     }
 }
 
-pub(super) fn is_staging(name: &OsStr) -> bool {
+pub(crate) fn is_staging(name: &OsStr) -> bool {
     name.to_str()
         .and_then(|name| name.strip_prefix(STAGING)?.split_once('-'))
         .is_some_and(|(process, _)| process == std::process::id().to_string())

@@ -1,6 +1,8 @@
 mod address;
 mod listing;
 mod mount;
+#[cfg(unix)]
+mod uploads;
 
 use std::io::{self, Read};
 use std::process::Child;

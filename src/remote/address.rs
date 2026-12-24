@@ -23,7 +23,8 @@ pub(super) fn parse(argument: &OsStr) -> Option<String> {
         && name
             .chars()
             .all(|char| char.is_ascii_alphanumeric() || matches!(char, '_' | '-'));
-    let is_drive = name.len() == 1 && path.starts_with('\\');
+    let is_drive =
+        name.len() == 1 && (path.starts_with('\\') || cfg!(windows) && path.starts_with('/'));
     (named && !path.is_empty() && !is_drive).then(|| argument.to_owned())
 }
 
@@ -92,5 +93,6 @@ mod tests {
         for local in ["folder", "./a:b", "C:\\folder", "remote:", "2x:path"] {
             assert_eq!(parse(local), None, "{local}");
         }
+        assert_eq!(parse("C:/folder").is_none(), cfg!(windows));
     }
 }

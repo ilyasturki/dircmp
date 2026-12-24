@@ -136,7 +136,7 @@ fn same_large(
         Ok(files) => files,
         Err(failure) => return Ok(Err(failure)),
     };
-    let differs = AtomicBool::new(false);
+    let (differs, failed) = (AtomicBool::new(false), AtomicBool::new(false));
     let failure = Mutex::new(None);
     let chunk = LARGE_CHUNK as u64;
     for_each(
@@ -144,13 +144,14 @@ fn same_large(
         || buffers(LARGE_CHUNK),
         |buffers, index| {
             task.check()?;
-            if differs.load(Ordering::Relaxed) {
+            if differs.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
                 return Ok(());
             }
             match same_chunk(&files, index as u64 * chunk, chunk, buffers) {
                 Ok(Some(_)) => {}
                 Ok(None) => differs.store(true, Ordering::Relaxed),
                 Err(error) => {
+                    failed.store(true, Ordering::Relaxed);
                     *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
                 }
             }

@@ -30,6 +30,9 @@
 - An extra empty folder counts as a difference in `diff`, `check` and on screen alike
 - Ignore patterns match as git's do: case included on Linux, escaped trailing spaces kept
 - Remote folders are unmounted however dircmp ends, and a local folder wins over a remote of the same name
+- A file copied to a remote is uploaded before dircmp quits
+- Ignore patterns saved for a remote pair are kept from one run to the next
+- An `sftp://` address can hold `@` in its path, and can no longer run a command on your machine
 - The file diff stays on screen after `$EDITOR` closes, and says when no editor is set or it fails
 - Tabs, wide characters and control characters no longer break the rows of the file diff
 - A missing, unreadable or special file gets a plain message in the file diff

@@ -1,0 +1,6 @@
+[test-groups]
+mounts = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'test(/^remote::/)'
+test-group = 'mounts'

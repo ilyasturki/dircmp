@@ -41,7 +41,7 @@ mod unix {
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -50,22 +50,28 @@ mod unix {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::{Handle, Signals};
 
+    use super::super::uploads::Uploads;
     use super::super::{Remote, Report, refusal, report};
 
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
+    const QUIET_UPLOAD: Duration = Duration::from_secs(1);
     const POLL: Duration = Duration::from_millis(10);
 
     #[derive(Default)]
     pub struct Mounts {
         active: Arc<Mutex<Vec<Mount>>>,
         signals: OnceLock<Handle>,
+        interrupted: Arc<AtomicBool>,
     }
 
     struct Mount {
+        folder: PathBuf,
         point: PathBuf,
+        uploads: Option<Uploads>,
         rclone: Child,
         report: Option<Report>,
+        interrupted: Arc<AtomicBool>,
     }
 
     enum Progress {
@@ -78,11 +84,12 @@ mod unix {
         pub(super) fn mount(&self, spec: &str, label: &str) -> Result<(PathBuf, Remote), String> {
             self.unmount_on_signals();
             let failed = |why: String| format!("Failed to mount {label}: {why}");
-            let point = self.start(spec, label)?;
+            let mut point = self.start(spec, label, true)?;
             eprintln!("Mounting {label}...");
             let remote = Remote::new(spec.to_owned());
 
             let started = Instant::now();
+            let mut retried = false;
             loop {
                 let progress = active(&self.active)
                     .iter_mut()
@@ -90,6 +97,12 @@ mod unix {
                     .map_or(Progress::Waiting, Mount::progress);
                 match progress {
                     Progress::Ready => return Ok((point, remote)),
+                    // An rclone from before 1.61 has no such socket.
+                    Progress::Ended(why) if why.contains("start remote control") && !retried => {
+                        retried = true;
+                        active(&self.active).retain(|mount| mount.point != point);
+                        point = self.start(spec, label, false)?;
+                    }
                     Progress::Ended(why) => return Err(failed(why)),
                     Progress::Waiting if started.elapsed() > MOUNT_LIMIT => {
                         return Err(failed("Timed out waiting for rclone".to_owned()));
@@ -100,14 +113,16 @@ mod unix {
         }
 
         // Locked from the folder's creation on, so that a signal finds all there is to remove.
-        fn start(&self, spec: &str, label: &str) -> Result<PathBuf, String> {
+        fn start(&self, spec: &str, label: &str, queued: bool) -> Result<PathBuf, String> {
             let mut mounts = active(&self.active);
-            let point =
-                create_point().map_err(|error| format!("Failed to mount {label}: {error}"))?;
-            let mount = Mount::start(spec, point.clone()).map_err(|error| {
-                let _ = fs::remove_dir(&point);
-                refusal(&error)
-            })?;
+            let failed = |error: io::Error| format!("Failed to mount {label}: {error}");
+            let folder = create_folder().map_err(failed)?;
+            let mount =
+                Mount::start(spec, folder.clone(), queued, &self.interrupted).map_err(|error| {
+                    let _ = fs::remove_dir_all(&folder);
+                    refusal(&error)
+                })?;
+            let point = mount.point.clone();
             mounts.push(mount);
             Ok(point)
         }
@@ -120,6 +135,10 @@ mod unix {
 
         fn unmount_on_signals(&self) {
             self.signals.get_or_init(|| {
+                for signal in [SIGHUP, SIGINT, SIGTERM] {
+                    signal_hook::flag::register(signal, Arc::clone(&self.interrupted))
+                        .expect("these signals can all be caught");
+                }
                 let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])
                     .expect("these signals can all be caught");
                 let handle = signals.handle();
@@ -147,16 +166,22 @@ mod unix {
     }
 
     impl Mount {
-        fn start(spec: &str, point: PathBuf) -> io::Result<Self> {
-            let mut rclone = Command::new("rclone")
-                // Any delay, and quitting right after a copy leaves it in rclone's cache.
-                .args([
-                    "mount",
-                    "--vfs-cache-mode",
-                    "full",
-                    "--vfs-write-back",
-                    "0s",
-                ])
+        fn start(
+            spec: &str,
+            folder: PathBuf,
+            queued: bool,
+            interrupted: &Arc<AtomicBool>,
+        ) -> io::Result<Self> {
+            let point = folder.join("mount");
+            fs::create_dir(&point)?;
+            let uploads = queued.then(|| Uploads::new(folder.join("rc")));
+            let mut command = Command::new("rclone");
+            command.args(["mount", "--vfs-cache-mode", "full"]);
+            match &uploads {
+                Some(uploads) => command.args(uploads.options()),
+                None => command.args(["--vfs-write-back", "0s"]),
+            };
+            let mut rclone = command
                 .args(["--", spec])
                 .arg(&point)
                 .stdin(Stdio::null())
@@ -166,9 +191,12 @@ mod unix {
                 .process_group(0)
                 .spawn()?;
             Ok(Self {
+                folder,
                 point,
+                uploads,
                 report: report(&mut rclone),
                 rclone,
+                interrupted: Arc::clone(interrupted),
             })
         }
 
@@ -195,6 +223,42 @@ mod unix {
             }
         }
 
+        fn finish(&mut self) -> bool {
+            if !is_mounted(&self.point) {
+                return false;
+            }
+            // Requests are read in turn: once this one is answered, rclone knows of every file closed.
+            let _ = fs::File::open(&self.point);
+            let mut wait = Wait::new(&self.interrupted);
+            if let Some(uploads) = &self.uploads {
+                // A file just closed may not be in the queue yet.
+                let mut empty = 0;
+                while empty < 2 {
+                    match uploads.pending() {
+                        Some(0) => empty += 1,
+                        Some(_) => {
+                            empty = 0;
+                            uploads.hurry();
+                        }
+                        None => break,
+                    }
+                    if !wait.goes_on() {
+                        return false;
+                    }
+                }
+            }
+            // Unmounted first, rclone finishes what it is writing, then ends by itself.
+            if !unmount(&self.point, false) {
+                return false;
+            }
+            while matches!(self.rclone.try_wait(), Ok(None)) {
+                if !wait.goes_on() {
+                    return false;
+                }
+            }
+            true
+        }
+
         fn has_ended(&mut self, limit: Duration) -> bool {
             let started = Instant::now();
             loop {
@@ -209,20 +273,57 @@ mod unix {
 
     impl Drop for Mount {
         fn drop(&mut self) {
-            let _ = kill_process(Pid::from_child(&self.rclone), Signal::TERM);
-            if !self.has_ended(UNMOUNT_LIMIT) {
-                unmount(&self.point);
-                let _ = self.rclone.kill();
-                let _ = self.rclone.wait();
+            if !self.finish() {
+                let _ = kill_process(Pid::from_child(&self.rclone), Signal::TERM);
+                if !self.has_ended(UNMOUNT_LIMIT) {
+                    unmount(&self.point, true);
+                    let _ = self.rclone.kill();
+                    let _ = self.rclone.wait();
+                }
             }
             if is_mounted(&self.point) {
-                unmount(&self.point);
+                unmount(&self.point, true);
             }
-            let _ = fs::remove_dir(&self.point);
+            // Never recursive: a folder still mounted is the remote itself.
+            if fs::remove_dir(&self.point).is_ok() {
+                let _ = fs::remove_dir_all(&self.folder);
+            }
         }
     }
 
-    fn create_point() -> io::Result<PathBuf> {
+    struct Wait<'a> {
+        interrupted: &'a AtomicBool,
+        since: Option<Instant>,
+        started: Instant,
+        told: bool,
+    }
+
+    impl<'a> Wait<'a> {
+        fn new(interrupted: &'a AtomicBool) -> Self {
+            Self {
+                interrupted,
+                since: None,
+                started: Instant::now(),
+                told: false,
+            }
+        }
+
+        fn goes_on(&mut self) -> bool {
+            if self.interrupted.load(Ordering::Relaxed)
+                && self.since.get_or_insert_with(Instant::now).elapsed() > UNMOUNT_LIMIT
+            {
+                return false;
+            }
+            if !self.told && self.started.elapsed() > QUIET_UPLOAD {
+                eprintln!("Waiting for rclone to finish uploading (Ctrl+C to give up)...");
+                self.told = true;
+            }
+            thread::sleep(POLL);
+            true
+        }
+    }
+
+    fn create_folder() -> io::Result<PathBuf> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
@@ -246,22 +347,26 @@ mod unix {
         }
     }
 
-    fn unmount(point: &Path) {
-        for (tool, options) in [
-            ("fusermount3", "-uz"),
-            ("fusermount", "-uz"),
-            ("umount", "-f"),
-        ] {
+    fn unmount(point: &Path, forced: bool) -> bool {
+        let (fuse, system): (_, &[&str]) = match forced {
+            true => ("-uz", &["-f"]),
+            false => ("-u", &[]),
+        };
+        [
+            ("fusermount3", [fuse].as_slice()),
+            ("fusermount", &[fuse]),
+            ("umount", system),
+        ]
+        .iter()
+        .any(|(tool, options)| {
             let done = Command::new(tool)
-                .arg(options)
+                .args(*options)
                 .arg(point)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            if done.is_ok_and(|status| status.success()) {
-                return;
-            }
-        }
+            done.is_ok_and(|status| status.success())
+        })
     }
 }

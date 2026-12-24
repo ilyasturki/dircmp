@@ -2,11 +2,22 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dircmp::settings::{PairFile, Paths};
 use dircmp::side::Sides;
 
 use crate::support::{BINARY, Sandbox, finish};
+
+// Each mount is a heavy program: two tests at a time.
+static TURNS: [Mutex<()>; 2] = [const { Mutex::new(()) }; 2];
+
+fn turn() -> MutexGuard<'static, ()> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let turn = &TURNS[NEXT.fetch_add(1, Ordering::Relaxed) % TURNS.len()];
+    turn.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn can_mount() -> bool {
     let rclone = Command::new("rclone").arg("version").output();
@@ -42,8 +53,14 @@ fn leftovers(sandbox: &Sandbox) -> Vec<String> {
 }
 
 fn fake_rclone(sandbox: &mut Sandbox, script: &str) {
-    let program = sandbox.write("bin/rclone", format!("#!/bin/sh\n{script}\n"));
-    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    let written = sandbox.write("bin/script", format!("#!/bin/sh\n{script}\n"));
+    fs::set_permissions(&written, fs::Permissions::from_mode(0o755)).unwrap();
+    // Written here, it could still be open in a program another test starts: "text file busy".
+    let copied = Command::new("cp")
+        .arg(&written)
+        .arg(sandbox.path("bin/rclone"))
+        .status();
+    assert!(copied.unwrap().success());
     let folder = sandbox.path("bin");
     let path = format!("{}:{}", folder.display(), std::env::var("PATH").unwrap());
     sandbox.set("PATH", &path);
@@ -54,6 +71,7 @@ fn a_remote_folder_is_compared_and_its_mount_goes() {
     if !can_mount() {
         return;
     }
+    let _turn = turn();
     let sandbox = remote();
     let answer = sandbox.answer(&["diff", "x:left", "x:right"]);
     let shown = "x:left  ↔  x:right\n\n  M p/\n  M   changed  (4 B → 4 B, +1 -1)\n\n1 modified";
@@ -67,7 +85,12 @@ fn a_remote_folder_is_compared_and_its_mount_goes() {
     assert_eq!(leftovers(&sandbox), [""; 0]);
 
     let mixed = sandbox.answer(&["check", "--stat", "left", "x:right"]);
-    assert_eq!((mixed.code, mixed.out.as_str()), (Some(1), "1 modified\n"));
+    assert_eq!(
+        (mixed.code, mixed.out.as_str()),
+        (Some(1), "1 modified\n"),
+        "{}",
+        mixed.errors
+    );
     assert_eq!(leftovers(&sandbox), [""; 0]);
 }
 
@@ -76,6 +99,7 @@ fn a_remote_opens_on_screen_and_its_mount_goes_on_quit() {
     if !can_mount() {
         return;
     }
+    let _turn = turn();
     let sandbox = remote();
     let mut screen = sandbox.open_with(&["x:left", "x:right"], 100, 24);
     screen.wait_for("1 different file");
@@ -90,6 +114,7 @@ fn a_copy_to_a_remote_is_there_after_quitting_at_once() {
     if !can_mount() {
         return;
     }
+    let _turn = turn();
     let sandbox = remote();
     let mut screen = sandbox.open_with(&["x:left", "x:right"], 100, 24);
     screen.wait_for("1 different file");
@@ -104,10 +129,31 @@ fn a_copy_to_a_remote_is_there_after_quitting_at_once() {
 }
 
 #[test]
+fn an_rclone_without_a_control_socket_still_mounts() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    fake_rclone(
+        &mut sandbox,
+        r#"case "$*" in *--rc*) echo "Failed to start remote control: too many colons" >&2; exit 1;; esac
+        PATH=${PATH#*:} exec rclone "$@""#,
+    );
+    let answer = sandbox.answer(&["check", "--stat", "x:left", "x:right"]);
+    assert_eq!(
+        (answer.code, answer.out.as_str()),
+        (Some(1), "1 modified\n")
+    );
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
 fn a_remote_pair_keeps_its_ignore_patterns_between_runs() {
     if !can_mount() {
         return;
     }
+    let _turn = turn();
     let sandbox = remote();
     let paths = Paths {
         config: sandbox.path("config/dircmp"),
@@ -125,6 +171,7 @@ fn an_interrupted_comparison_leaves_no_mount() {
     if !can_mount() {
         return;
     }
+    let _turn = turn();
     let sandbox = remote();
     let interrupted = "\"$0\" diff x:left x:right >/dev/null 2>&1 & run=$!
         until [ \"$(ls tmp | wc -l)\" = 2 ]; do :; done
@@ -144,6 +191,37 @@ fn a_remote_that_cannot_be_mounted_says_why() {
     let expected = "Failed to mount nowhere:left: rclone exited with code 3.\nno such section\n";
     assert!(answer.errors.ends_with(expected), "{answer:?}");
     assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn the_reason_of_a_failed_mount_is_shown_after_a_long_log() {
+    let mut sandbox = remote();
+    fake_rclone(
+        &mut sandbox,
+        "seq 1 3000 >&2; echo access denied >&2; exit 3",
+    );
+    let answer = sandbox.answer(&["diff", "nowhere:left", "right"]);
+    assert!(answer.errors.ends_with("\naccess denied\n"), "{answer:?}");
+}
+
+#[test]
+fn a_remote_file_named_as_a_folder_does_not_hold_its_files() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    fake_rclone(
+        &mut sandbox,
+        r#"[ "$1" != lsjson ] && PATH=${PATH#*:} exec rclone "$@"
+        echo '[{"Path":"p","IsDir":true},{"Path":"p","Size":1,"IsDir":false},{"Path":"p/changed","Size":4,"IsDir":false}]'"#,
+    );
+    sandbox.write("local/p/changed", "1\n2\n");
+    let answer = sandbox.answer(&["diff", "--stat", "x:left", "local"]);
+    assert_eq!(
+        (answer.code, answer.out.as_str()),
+        (Some(0), "1 only in left\n")
+    );
 }
 
 #[test]
