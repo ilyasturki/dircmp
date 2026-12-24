@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Interrupting a remote comparison no longer prints a false result
 - Braces in an ignore pattern stand for themselves, and classes like `[a-c-e]` or `[\]]` read as git reads them
 - An ignore file starting with a byte order mark keeps its first pattern
 - `dircmp diff` of two different binary files says so instead of printing their bytes

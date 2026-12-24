@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use dircmp::settings::{PairFile, Paths};
 use dircmp::side::Sides;
 
-use crate::support::{BINARY, Sandbox, finish};
+use crate::support::{Answer, BINARY, Sandbox, finish};
 
 // Each mount is a heavy program: two tests at a time.
 static TURNS: [Mutex<()>; 2] = [const { Mutex::new(()) }; 2];
@@ -180,6 +180,33 @@ fn an_interrupted_comparison_leaves_no_mount() {
     let code = String::from_utf8(answer.stdout).unwrap();
     assert_eq!(code.trim(), "143");
     assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn an_interrupted_comparison_prints_no_result() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    let contents = vec![7; 40 << 20];
+    sandbox.write("big-left/big", &contents);
+    sandbox.write("big-right/big", &contents);
+    sandbox.set("RCLONE_BWLIMIT", "4M");
+    // rclone's cache holds the file once the comparison reads it.
+    let interrupted =
+        "XDG_CACHE_HOME=\"$PWD/cache-$1\" \"$0\" check --stat big-left x:big-right & run=$!
+        until [ -n \"$(find \"cache-$1\" -name big 2>/dev/null)\" ]; do :; done
+        kill -$1 $run; wait $run";
+    for (signal, code) in [("INT", 130), ("HUP", 129), ("TERM", 143)] {
+        let answer = finish(
+            sandbox
+                .command("bash")
+                .args(["-c", interrupted, BINARY, signal]),
+        );
+        Answer::from(answer).assert(code, "", "Mounting x:big-right...");
+        assert_eq!(leftovers(&sandbox), [""; 0]);
+    }
 }
 
 #[test]

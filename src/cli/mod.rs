@@ -8,11 +8,11 @@ use std::io::{self, IsTerminal, Write, stderr, stdout};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use args::{Args, Mode};
+use args::{Args, Format, Mode};
 use target::Target;
 
 use crate::engine::{self, Matcher, Request, ScanOptions, Stop, Task};
-use crate::model::{CompareOptions, Comparison, Root};
+use crate::model::{CompareOptions, Comparison, Root, Status};
 use crate::remote::Mounts;
 use crate::settings::{IgnorePatterns, PairFile, Paths};
 use crate::side::Sides;
@@ -95,40 +95,58 @@ fn run() -> Result<ExitCode, Failure> {
     };
     let (only, format) = (args.only()?, args.format()?);
     let mounts = Mounts::default();
-    let target = target::resolve(Sides::new(left, right), &mounts)?;
-    let mut out = io::BufWriter::new(stdout().lock());
-    let code = match (args.mode, &target) {
-        (Mode::Diff, Target::Files(files)) => diff::files(&mut out, files)?,
-        (Mode::Check, Target::Files(files)) => check::files(&mut out, files, args.stat)?,
-        (Mode::Diff, Target::Folders(roots)) => {
-            let comparison = compare(roots, &args)?;
-            match args.stat {
-                true => diff::summary(&mut out, &comparison, only)?,
-                false => diff::folders(&mut out, &comparison, format, only)?,
-            }
-        }
-        (Mode::Check, Target::Folders(roots)) => {
-            let comparison = compare(roots, &args)?;
-            check::folders(&mut out, &comparison, args.stat)?
-        }
-        (Mode::Interactive | Mode::Completions, _) => {
-            drop(out);
-            mounts.leave_signals();
-            return open(&target, args);
-        }
-    };
-    out.flush()?;
+    let target = target::resolve(Sides::new(left, right), &mounts);
+    mounts.settle();
+    let target = target?;
+    if args.mode == Mode::Interactive {
+        mounts.leave_signals();
+        return open(&target, args);
+    }
+    // Held back: an interrupted command prints no result.
+    let mut out = Vec::new();
+    let code = report_on(&mut out, &target, &args, &mounts, only, format);
+    mounts.settle();
+    let code = code?;
+    print_bytes(&out)?;
     Ok(code)
 }
 
+fn report_on(
+    out: &mut Vec<u8>,
+    target: &Target,
+    args: &Args,
+    mounts: &Mounts,
+    only: Option<Status>,
+    format: Format,
+) -> Result<ExitCode, Failure> {
+    let compare = |roots| compare(roots, args, mounts);
+    Ok(match (args.mode, target) {
+        (Mode::Diff, Target::Files(files)) => diff::files(out, files)?,
+        (Mode::Check, Target::Files(files)) => check::files(out, files, args.stat)?,
+        (Mode::Diff, Target::Folders(roots)) => {
+            let comparison = compare(roots)?;
+            match args.stat {
+                true => diff::summary(out, &comparison, only)?,
+                false => diff::folders(out, &comparison, format, only)?,
+            }
+        }
+        (Mode::Check, Target::Folders(roots)) => check::folders(out, &compare(roots)?, args.stat)?,
+        (Mode::Interactive | Mode::Completions, _) => ExitCode::SUCCESS,
+    })
+}
+
 fn print(content: &str) -> Result<ExitCode, Failure> {
-    let mut out = stdout().lock();
-    out.write_all(content.as_bytes())?;
-    out.flush()?;
+    print_bytes(content.as_bytes())?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn compare(roots: &Sides<Root>, args: &Args) -> Result<Comparison, Failure> {
+fn print_bytes(content: &[u8]) -> io::Result<()> {
+    let mut out = stdout().lock();
+    out.write_all(content)?;
+    out.flush()
+}
+
+fn compare(roots: &Sides<Root>, args: &Args, mounts: &Mounts) -> Result<Comparison, Failure> {
     let ignore = if args.no_ignore {
         Matcher::none()
     } else {
@@ -149,7 +167,9 @@ fn compare(roots: &Sides<Root>, args: &Args) -> Result<Comparison, Failure> {
             contents: true,
         },
     };
-    let comparison = engine::run(&request, &Task::default())?;
+    let comparison = engine::run(&request, &Task::default());
+    mounts.settle();
+    let comparison = comparison?;
     for (path, error) in comparison.errors() {
         report(&format!(
             "{}: {}",

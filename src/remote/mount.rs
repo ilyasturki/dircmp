@@ -31,6 +31,9 @@ impl Mounts {
 
     #[cfg(not(unix))]
     pub fn leave_signals(&self) {}
+
+    #[cfg(not(unix))]
+    pub fn settle(&self) {}
 }
 
 #[cfg(unix)]
@@ -130,6 +133,14 @@ mod unix {
         pub fn leave_signals(&self) {
             if let Some(signals) = self.signals.get() {
                 signals.close();
+            }
+        }
+
+        // What was read since a signal may come from a mount being removed: never returns then.
+        // The flag is set before the unmounting starts.
+        pub fn settle(&self) {
+            while self.interrupted.load(Ordering::SeqCst) {
+                thread::park();
             }
         }
 
