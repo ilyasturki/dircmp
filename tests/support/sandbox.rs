@@ -108,6 +108,7 @@ impl Sandbox {
         path
     }
 
+    #[cfg(unix)]
     pub fn set(&mut self, name: &str, value: &str) {
         self.env.retain(|(known, _)| known != name);
         self.env.push((name.to_owned(), value.to_owned()));

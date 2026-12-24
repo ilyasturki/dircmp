@@ -31,6 +31,7 @@ impl PartialEq for Remote {
 impl Eq for Remote {}
 
 impl Remote {
+    #[cfg(unix)]
     fn new(spec: String) -> Self {
         let first = Listing::start(&spec).ok();
         Self {

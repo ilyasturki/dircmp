@@ -40,7 +40,7 @@ pub struct Outcome {
 }
 
 enum Request {
-    Run(Operation, Setting, Task),
+    Run(Box<Operation>, Setting, Task),
     Undo(Task),
     Redo(Task),
     SwapSides,
@@ -64,7 +64,7 @@ impl Operations {
             for request in received {
                 let effect = match request {
                     Request::Run(operation, setting, task) => {
-                        history.run(operation, &setting, &task)
+                        history.run(*operation, &setting, &task)
                     }
                     Request::Undo(task) => history.undo(&task),
                     Request::Redo(task) => history.redo(&task),
@@ -87,7 +87,7 @@ impl Operations {
     }
 
     pub fn run(&mut self, operation: Operation, setting: Setting) {
-        self.ask(|task| Request::Run(operation, setting, task));
+        self.ask(|task| Request::Run(Box::new(operation), setting, task));
     }
 
     pub fn undo(&mut self) {

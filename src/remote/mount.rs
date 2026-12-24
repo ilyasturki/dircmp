@@ -9,7 +9,7 @@ pub use unix::Mounts;
 
 #[cfg(not(unix))]
 #[derive(Default)]
-pub struct Mounts;
+pub struct Mounts {}
 
 impl Mounts {
     pub fn root(&self, argument: &OsStr) -> Option<Result<Root, String>> {
