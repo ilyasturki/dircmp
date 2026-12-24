@@ -192,6 +192,10 @@ fn any_terminal_size_draws_the_file_screen_and_comes_back() {
         screen.resize(columns, rows);
         screen.press("jkGzzzt}{");
     }
+    // Else the app may see only the size it started at, and redraw only what it thinks changed.
+    screen.wait_until("the last small size drawn", |screen| {
+        find(screen, "┗").is_some_and(|(row, _)| row > 16)
+    });
     screen.resize(80, 16);
     screen.wait_for("LINE ");
     screen.wait_for("new 20");
