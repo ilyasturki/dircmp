@@ -39,7 +39,16 @@ impl Input {
             return Ok(Some(event));
         }
         if !cfg!(windows) {
-            return read(wait);
+            let event = read(wait)?;
+            // Terminals send Alt+q as Esc then q: read together, the two keys look the same.
+            if let Some(Event::Key(key)) = event
+                && (key.code, key.modifiers) == (KeyCode::Char('q'), KeyModifiers::ALT)
+            {
+                self.gathered
+                    .push_back(Event::Key(KeyCode::Char('q').into()));
+                return Ok(Some(Event::Key(KeyCode::Esc.into())));
+            }
+            return Ok(event);
         }
         let (first, behind) = match read(Duration::ZERO)? {
             Some(first) => (Some(first), self.was_empty.elapsed()),

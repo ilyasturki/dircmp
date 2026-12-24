@@ -172,6 +172,22 @@ fn q_quits_while_the_folders_are_still_being_read() {
 
 #[cfg(unix)]
 #[test]
+fn q_typed_right_after_escape_quits() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "x");
+    for before in ["", "/a", "?"] {
+        let mut screen = sandbox.open(100, 24);
+        screen.wait_for("a.txt");
+        screen.press(before);
+
+        screen.press("\x1bq");
+
+        assert_eq!(screen.wait_exit().exit_code(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn the_screen_answers_keys_while_a_big_copy_runs() {
     let sandbox = Sandbox::new();
     for number in 0..40_000 {
