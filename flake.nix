@@ -3,84 +3,82 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # The last release that builds for Intel Macs; fetched only for them.
+    nixpkgs-intel-mac.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
   };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      nixpkgs-intel-mac,
+    }:
     let
       supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+      forAllSystems =
+        output:
+        nixpkgs.lib.genAttrs supportedSystems (
+          system:
+          output (if system == "x86_64-darwin" then nixpkgs-intel-mac else nixpkgs).legacyPackages.${system}
+        );
     in
     {
       packages = forAllSystems (
-        system:
+        pkgs:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
-          packageJson = builtins.fromJSON (builtins.readFile ./package.json);
-
-          node_modules = pkgs.stdenv.mkDerivation {
-            pname = "dircmp-node-modules";
-            version = packageJson.version;
-            src = ./.;
-            nativeBuildInputs = [ pkgs.bun ];
-            dontFixup = true;
-            impureEnvVars = pkgs.lib.fetchers.proxyImpureEnvVars;
-            outputHashMode = "recursive";
-            outputHash = "sha256-LlbsamfaKwjDtkE5FvVFX0u2HdQlz8okTsqjOOKd40g=";
-            buildPhase = ''
-              export HOME=$TMPDIR
-
-              # Nix never retries a failed fixed-output derivation, so one flaky
-              # registry fetch would sink every build depending on this package.
-              for attempt in 1 2 3; do
-                if bun install --frozen-lockfile --no-progress; then
-                  break
-                fi
-                if [ "$attempt" = 3 ]; then
-                  echo "bun install failed after $attempt attempts" >&2
-                  exit 1
-                fi
-                # A truncated tarball survives in the cache and fails identically on retry.
-                rm -rf "$HOME/.bun/install/cache" node_modules
-                sleep $((attempt * 5))
-              done
-            '';
-            installPhase = ''
-              cp -r node_modules $out
-            '';
-          };
+          inherit (pkgs) lib;
         in
         {
-          default = pkgs.stdenv.mkDerivation {
+          default = pkgs.rustPlatform.buildRustPackage {
             pname = "dircmp";
-            version = packageJson.version;
-            src = ./.;
-            nativeBuildInputs = [ pkgs.bun ];
-            dontStrip = true;
-            dontPatchELF = true;
-            buildPhase = ''
-              cp -r ${node_modules} node_modules
-              chmod -R u+w node_modules
-              bun scripts/build-binary.ts --outfile dircmp
+            version = (lib.importTOML ./Cargo.toml).package.version;
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./CHANGELOG.md
+                ./src
+              ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+            # The tests drive the app in a terminal; CI runs them outside the sandbox.
+            doCheck = false;
+            nativeBuildInputs = [ pkgs.installShellFiles ];
+            postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+              installShellCompletion --cmd dircmp \
+                --bash <($out/bin/dircmp completions bash) \
+                --zsh <($out/bin/dircmp completions zsh) \
+                --fish <($out/bin/dircmp completions fish)
             '';
-            installPhase = ''
-              mkdir -p $out/bin
-              cp dircmp $out/bin/
-
-              # Shell completions
-              mkdir -p $out/share/bash-completion/completions
-              mkdir -p $out/share/zsh/site-functions
-              mkdir -p $out/share/fish/vendor_completions.d
-              $out/bin/dircmp completions bash > $out/share/bash-completion/completions/dircmp
-              $out/bin/dircmp completions zsh > $out/share/zsh/site-functions/_dircmp
-              $out/bin/dircmp completions fish > $out/share/fish/vendor_completions.d/dircmp.fish
-            '';
-            meta.license = pkgs.lib.licenses.mit;
+            meta = {
+              description = "Terminal TUI for comparing two directories side by side";
+              homepage = "https://github.com/ilyasturki/dircmp";
+              license = lib.licenses.mit;
+              mainProgram = "dircmp";
+            };
           };
         }
       );
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+          packages = with pkgs; [
+            cargo-nextest
+            clippy
+            just
+            nodejs
+            rust-analyzer
+            rustfmt
+          ];
+          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        };
+      });
     };
 }
