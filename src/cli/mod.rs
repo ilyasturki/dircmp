@@ -7,6 +7,7 @@ mod target;
 use std::io::{self, IsTerminal, Write, stderr, stdout};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::thread;
 
 use args::{Args, Format, Mode};
 use target::Target;
@@ -95,7 +96,7 @@ fn run() -> Result<ExitCode, Failure> {
     };
     let (only, format) = (args.only()?, args.format()?);
     let mounts = Mounts::default();
-    let target = target::resolve(Sides::new(left, right), &mounts);
+    let target = aside(|| target::resolve(Sides::new(left, right), &mounts));
     mounts.settle();
     let target = target?;
     if args.mode == Mode::Interactive {
@@ -104,11 +105,17 @@ fn run() -> Result<ExitCode, Failure> {
     }
     // Held back: an interrupted command prints no result.
     let mut out = Vec::new();
-    let code = report_on(&mut out, &target, &args, &mounts, only, format);
+    let code = aside(|| report_on(&mut out, &target, &args, &mounts, only, format));
     mounts.settle();
     let code = code?;
     print_bytes(&out)?;
     Ok(code)
+}
+
+// A signal goes to the main thread, and would wait there for a read of a mount to be answered.
+fn aside<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    thread::scope(|threads| threads.spawn(work).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 fn report_on(

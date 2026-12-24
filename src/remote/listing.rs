@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -15,15 +16,20 @@ const CANCEL_CHECK: Duration = Duration::from_millis(20);
 
 pub(super) type Folders = HashMap<String, Vec<NewEntry>>;
 
+type Running = Arc<Mutex<Child>>;
+
+static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+
 #[derive(Debug)]
 pub(super) struct Listing {
-    child: Child,
+    child: Running,
     output: Receiver<io::Result<Vec<u8>>>,
     report: Option<Report>,
 }
 
 impl Listing {
     pub fn start(spec: &str) -> io::Result<Self> {
+        let mut running = lock(&RUNNING);
         let mut child = Command::new("rclone")
             .args(["lsjson", "--recursive", "--no-mimetype", "--", spec])
             .stdin(Stdio::null())
@@ -39,6 +45,8 @@ impl Listing {
                 let _ = sender.send(result);
             });
         }
+        let child = Arc::new(Mutex::new(child));
+        running.push(Arc::clone(&child));
         Ok(Self {
             child,
             output,
@@ -56,8 +64,7 @@ impl Listing {
                 Err(RecvTimeoutError::Disconnected) => return Err(failed("no answer".to_owned())),
             }
         };
-        let status = self
-            .child
+        let status = lock(&self.child)
             .wait()
             .map_err(|error| failed(error.to_string()))?;
         if !status.success() {
@@ -73,9 +80,25 @@ impl Listing {
 
 impl Drop for Listing {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        lock(&RUNNING).retain(|running| !Arc::ptr_eq(running, &self.child));
+        end(&self.child);
     }
+}
+
+// A listing left to a thread that never ends would outlive the program.
+#[cfg(unix)]
+pub(super) fn end_all() {
+    lock(&RUNNING).iter().for_each(end);
+}
+
+fn end(running: &Running) {
+    let mut child = lock(running);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn sort_out(listed: &[Value], ignore: &Matcher, task: &Task) -> Result<Folders, Stop> {

@@ -24,7 +24,7 @@
 - A wrong remote folder or host says `Failed to mount <address>:` and the reason first
 - `--no-follow-symlinks`, `-V` and `diff -help` are accepted again anywhere, as in 1.5.2
 - On a disk that ignores case, copying never skips or overwrites a name that differs only by case: it says so and leaves the destination as it was
-- Interrupting a remote comparison no longer prints a false result
+- Interrupting a remote comparison, or quitting during one, ends at once however slow the remote is, without printing a false result
 - Braces in an ignore pattern stand for themselves, and classes like `[a-c-e]` or `[\]]` read as git reads them
 - A byte order mark in an ignore file, at its start or where two files were joined, no longer loses the pattern after it
 - An ignore pattern ending in two slashes, like `**//`, hides nothing, as in git

@@ -182,6 +182,99 @@ fn an_interrupted_comparison_leaves_no_mount() {
     assert_eq!(leftovers(&sandbox), [""; 0]);
 }
 
+// Half an hour to read: a request waits for its answer all along.
+fn slow_remote() -> Sandbox {
+    let mut sandbox = remote();
+    for path in ["slow-left/big", "slow-right/big"] {
+        let file = fs::File::create(sandbox.write(path, "")).unwrap();
+        file.set_len(400 << 20).unwrap();
+    }
+    sandbox.set("RCLONE_BWLIMIT", "256k");
+    sandbox
+}
+
+fn is_running(sandbox: &Sandbox) -> bool {
+    let all = Command::new("ps").args(["axww", "-o", "args="]).output();
+    let folder = sandbox.path("tmp");
+    String::from_utf8_lossy(&all.unwrap().stdout).contains(folder.to_str().unwrap())
+}
+
+#[test]
+fn a_slow_remote_lets_an_interrupted_comparison_end_at_once() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = slow_remote();
+    let interrupted =
+        "XDG_CACHE_HOME=\"$PWD/cache-$1\" \"$0\" diff x:slow-left x:slow-right 2>/dev/null & run=$!
+        until [ -n \"$(find \"cache-$1\" -path '*/vfs/*' -name big 2>/dev/null)\" ]; do :; done
+        kill -$1 $run; wait $run";
+    for (signal, code) in [("INT", 130), ("HUP", 129), ("TERM", 143)] {
+        let answer = finish(
+            sandbox
+                .command("bash")
+                .args(["-c", interrupted, BINARY, signal]),
+        );
+        Answer::from(answer).assert(code, "", "");
+        assert_eq!(leftovers(&sandbox), [""; 0]);
+        assert!(!is_running(&sandbox), "{signal}");
+    }
+}
+
+#[test]
+fn an_interrupted_comparison_ends_its_listing() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    let real = Command::new("sh")
+        .args(["-c", "command -v rclone"])
+        .output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let slow = format!(
+        "if [ \"$1\" = lsjson ]; then echo $$ >> listing; exec sleep 60; fi\nexec {} \"$@\"",
+        real.trim()
+    );
+    fake_rclone(&mut sandbox, &slow);
+    let interrupted = "\"$0\" diff left x:right 2>/dev/null & run=$!
+        until [ -s listing ] && [ \"$(ls tmp)\" ]; do :; done
+        kill -TERM $run; wait $run; code=$?
+        kill -0 \"$(cat listing)\" 2>/dev/null && exit 1; exit $code";
+    let answer = finish(sandbox.command("bash").args(["-c", interrupted, BINARY]));
+    Answer::from(answer).assert(143, "", "");
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
+fn a_slow_remote_lets_the_app_quit_at_once() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for signal in [None, Some("INT"), Some("HUP"), Some("TERM")] {
+        let mut sandbox = slow_remote();
+        let cache = sandbox.path("cache-app");
+        sandbox.set("XDG_CACHE_HOME", cache.to_str().unwrap());
+        let mut screen = sandbox.open_with(&["x:slow-left", "x:slow-right"], 100, 24);
+        let read =
+            "until [ -n \"$(find \"$0\" -path '*/vfs/*' -name big 2>/dev/null)\" ]; do :; done";
+        finish(Command::new("bash").args(["-c", read]).arg(&cache));
+        match signal {
+            None => screen.press("q"),
+            Some(signal) => {
+                let app = screen.process_id().to_string();
+                let sent = Command::new("kill").args(["-s", signal, &app]).status();
+                assert!(sent.unwrap().success());
+            }
+        }
+        assert_eq!(screen.wait_exit().success(), signal.is_none());
+        assert_eq!(leftovers(&sandbox), [""; 0]);
+        assert!(!is_running(&sandbox), "{signal:?}");
+    }
+}
+
 #[test]
 fn an_interrupted_comparison_prints_no_result() {
     if !can_mount() {

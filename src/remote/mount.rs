@@ -45,7 +45,7 @@ mod unix {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -53,11 +53,13 @@ mod unix {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::{Handle, Signals};
 
+    use super::super::listing;
     use super::super::uploads::Uploads;
     use super::super::{Remote, Report, cause, refusal, report};
 
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
+    const END_LIMIT: Duration = Duration::from_millis(500);
     const QUIET_UPLOAD: Duration = Duration::from_secs(1);
     const POLL: Duration = Duration::from_millis(10);
 
@@ -75,6 +77,8 @@ mod unix {
         rclone: Child,
         report: Option<Report>,
         interrupted: Arc<AtomicBool>,
+        // Nothing is left for rclone to send.
+        is_settled: bool,
     }
 
     enum Progress {
@@ -89,7 +93,11 @@ mod unix {
             let failed = |why: String| format!("Failed to mount {label}: {why}");
             let mut point = self.start(spec, label, true)?;
             eprintln!("Mounting {label}...");
-            let remote = Remote::new(spec.to_owned(), label.to_owned());
+            // Locked, so that a signal finds the listing this starts, or stops it from starting.
+            let remote = {
+                let _mounts = active(&self.active);
+                Remote::new(spec.to_owned(), label.to_owned())
+            };
 
             let started = Instant::now();
             let mut retried = false;
@@ -156,8 +164,9 @@ mod unix {
                 let mounts = Arc::clone(&self.active);
                 thread::spawn(move || {
                     if let Some(signal) = signals.forever().next() {
+                        // Nothing is ever written before the app opens, and it handles its own.
                         let mut mounts = active(&mounts);
-                        mounts.clear();
+                        end(&mut mounts, Mount::abandon);
                         std::process::exit(128 + signal);
                     }
                 });
@@ -168,8 +177,17 @@ mod unix {
 
     impl Drop for Mounts {
         fn drop(&mut self) {
-            active(&self.active).clear();
+            end(&mut active(&self.active), drop);
         }
+    }
+
+    fn end(mounts: &mut Vec<Mount>, how: fn(Mount)) {
+        listing::end_all();
+        thread::scope(|threads| {
+            for mount in mounts.drain(..) {
+                threads.spawn(move || how(mount));
+            }
+        });
     }
 
     fn active(mounts: &Mutex<Vec<Mount>>) -> MutexGuard<'_, Vec<Mount>> {
@@ -208,6 +226,7 @@ mod unix {
                 report: report(&mut rclone),
                 rclone,
                 interrupted: Arc::clone(interrupted),
+                is_settled: false,
             })
         }
 
@@ -236,12 +255,16 @@ mod unix {
             }
         }
 
+        fn abandon(mut self) {
+            self.is_settled = true;
+            self.stop();
+        }
+
         fn finish(&mut self) -> bool {
             if !is_mounted(&self.point) {
                 return false;
             }
-            // Requests are read in turn: once this one is answered, rclone knows of every file closed.
-            let _ = fs::File::open(&self.point);
+            self.catch_up();
             let mut wait = Wait::new(&self.interrupted);
             if let Some(uploads) = &self.uploads {
                 // A file just closed may not be in the queue yet.
@@ -259,6 +282,7 @@ mod unix {
                         return false;
                     }
                 }
+                self.is_settled = empty == 2;
             }
             // Unmounted first, rclone finishes what it is writing, then ends by itself.
             if !unmount(&self.point, false) {
@@ -270,6 +294,30 @@ mod unix {
                 }
             }
             true
+        }
+
+        // Requests are read in turn: once this one is answered, rclone knows of every file closed.
+        fn catch_up(&self) {
+            let (answered, answer) = mpsc::channel();
+            let point = self.point.clone();
+            thread::spawn(move || {
+                let _ = fs::File::open(point);
+                let _ = answered.send(());
+            });
+            let _ = answer.recv_timeout(END_LIMIT);
+        }
+
+        // Its end frees the reads it has not answered, which nothing else interrupts.
+        fn stop(&mut self) {
+            let _ = kill_process(Pid::from_child(&self.rclone), Signal::TERM);
+            let limit = match self.is_settled {
+                true => END_LIMIT,
+                false => UNMOUNT_LIMIT,
+            };
+            if !self.has_ended(limit) {
+                let _ = self.rclone.kill();
+                let _ = self.rclone.wait();
+            }
         }
 
         fn has_ended(&mut self, limit: Duration) -> bool {
@@ -286,13 +334,8 @@ mod unix {
 
     impl Drop for Mount {
         fn drop(&mut self) {
-            if !self.finish() {
-                let _ = kill_process(Pid::from_child(&self.rclone), Signal::TERM);
-                if !self.has_ended(UNMOUNT_LIMIT) {
-                    unmount(&self.point, true);
-                    let _ = self.rclone.kill();
-                    let _ = self.rclone.wait();
-                }
+            if matches!(self.rclone.try_wait(), Ok(None)) && !self.finish() {
+                self.stop();
             }
             if is_mounted(&self.point) {
                 unmount(&self.point, true);
