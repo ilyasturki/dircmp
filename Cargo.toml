@@ -22,6 +22,7 @@ codegen-units = 1
 strip = true
 
 [dependencies]
+crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste"] }
 icu_collator = "2.4.1"
 icu_locale_core = "2.4.0"
 ignore = "0.4.35"

@@ -25,6 +25,17 @@ impl TextInput {
         &self.text
     }
 
+    /// True when the text changed. A field holds one line: breaks and controls are left out.
+    pub fn paste(&mut self, pasted: &str) -> bool {
+        let kept: String = pasted
+            .chars()
+            .filter(|&char| !char.is_control() && !matches!(char, '\u{2028}' | '\u{2029}'))
+            .collect();
+        self.text.insert_str(self.cursor, &kept);
+        self.cursor += kept.len();
+        !kept.is_empty()
+    }
+
     /// True when the text changed.
     pub fn key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

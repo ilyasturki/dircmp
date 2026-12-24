@@ -59,11 +59,13 @@ fn assert_restored_after(app: &str) {
     let mut screen = sandbox.open_test(app);
     screen.wait_for("app running");
     assert!(screen.read(|shown| shown.alternate_screen() && shown.hide_cursor()));
+    assert!(screen.read(vt100::Screen::bracketed_paste));
 
     screen.press("\n");
 
     assert!(!screen.wait_exit().success());
     assert!(screen.read(|shown| !shown.alternate_screen() && !shown.hide_cursor()));
+    assert!(!screen.read(vt100::Screen::bracketed_paste));
     let text = screen.text();
     assert!(text.contains("on purpose"), "{text}");
 }
@@ -133,11 +135,13 @@ fn an_external_program_gets_the_terminal_and_gives_it_back() {
 
     screen.press("\r");
     screen.wait_until("the program on the normal screen", |shown| {
-        !shown.alternate_screen() && find(shown, "viewing one two").is_some()
+        !shown.alternate_screen()
+            && !shown.bracketed_paste()
+            && find(shown, "viewing one two").is_some()
     });
     screen.press("done\n");
     screen.wait_until("the app back", |shown| {
-        shown.alternate_screen() && find(shown, "1 diff").is_some()
+        shown.alternate_screen() && shown.bracketed_paste() && find(shown, "1 diff").is_some()
     });
 }
 
@@ -211,4 +215,88 @@ fn a_closed_terminal_ends_a_copy_and_leaves_no_half_of_it() {
     assert_gone_once_hung_up(&mut screen);
 
     assert_eq!(target(), 0);
+}
+
+// As a terminal does it: the text is marked as a paste only for an app that asked for that.
+// Windows consoles hand a paste over as keys.
+#[cfg(unix)]
+fn paste(screen: &crate::support::Screen, text: &str) {
+    if screen.read(vt100::Screen::bracketed_paste) {
+        screen.press(&format!("\x1b[200~{text}\x1b[201~"));
+    } else {
+        screen.press(text);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pasted_text_runs_no_command() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/changed.txt", "one\n");
+    sandbox.write("right/changed.txt", "two two\n");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("1 diff");
+    let untouched = || {
+        let read = |path| std::fs::read_to_string(sandbox.path(path)).unwrap_or_default();
+        assert_eq!(read("left/changed.txt"), "one\n");
+        assert_eq!(read("right/changed.txt"), "two two\n");
+    };
+
+    for text in ["dy", "<div>", "> a quoted reply"] {
+        paste(&screen, text);
+    }
+    screen.press("?");
+    screen.wait_for("Keybindings");
+    screen.press("q");
+    screen.wait_for("1 diff");
+    untouched();
+
+    screen.press("d");
+    screen.wait_for("Cancel (n)");
+    paste(&screen, "y");
+    screen.press("n");
+    screen.wait_until("the dialog closed", |shown| {
+        !shown.contents().contains("Cancel (n)")
+    });
+    untouched();
+
+    screen.press("\r");
+    screen.wait_until("the file screen", |shown| {
+        !shown.contents().contains("1 diff")
+    });
+    paste(&screen, ">q");
+    screen.press("?");
+    screen.wait_for("Keybindings");
+    assert!(screen.text().contains("two two"), "{}", screen.text());
+    untouched();
+    screen.press("qqq");
+    assert_eq!(screen.wait_exit().exit_code(), 0);
+    assert!(!screen.read(vt100::Screen::bracketed_paste));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_paste_fills_the_focused_text_field() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/alpha.txt", "x\n");
+    sandbox.write("left/beta.txt", "x\n");
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("beta.txt");
+
+    screen.press("/");
+    screen.wait_for("2 matches");
+    paste(&screen, "al\r\np\th\x07a\n");
+    screen.wait_until("the text searched, on one line", |shown| {
+        let text = shown.contents();
+        text.contains("/alpha") && text.contains("1 match") && !text.contains("beta.txt")
+    });
+    screen.press("\x1b");
+    screen.wait_for("beta.txt");
+
+    screen.press("I");
+    screen.wait_for("No patterns defined");
+    screen.press("a");
+    screen.wait_for("Add:");
+    paste(&screen, "*.log\r\nq\n");
+    screen.wait_for("Add: *.logq");
 }

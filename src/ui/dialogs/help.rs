@@ -159,6 +159,15 @@ impl View for Help {
         .draw(canvas, &mut self.offset);
     }
 
+    fn paste(&mut self, text: &str, _context: &mut Context) {
+        if let Some(input) = &mut self.search
+            && input.paste(text)
+        {
+            input.text().clone_into(&mut self.query);
+            (self.cursor, self.first) = (0, 0);
+        }
+    }
+
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         if let Some(input) = &mut self.search {
             match key.code {

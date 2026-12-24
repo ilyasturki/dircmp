@@ -76,6 +76,15 @@ impl View for FolderScreen {
         self.sync(context.shared);
     }
 
+    fn paste(&mut self, text: &str, context: &mut Context) {
+        if let Some(input) = &mut self.search
+            && input.paste(text)
+        {
+            input.text().clone_into(&mut self.query);
+            self.sync(context.shared);
+        }
+    }
+
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, shared: &Shared) {
         if let Some(comparison) = &shared.comparison {
             self.rows.follow(moved, comparison);

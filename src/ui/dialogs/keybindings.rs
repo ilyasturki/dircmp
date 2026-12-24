@@ -229,6 +229,14 @@ impl View for Keybindings {
         .draw(canvas, &mut self.offset);
     }
 
+    fn paste(&mut self, text: &str, _context: &mut Context) {
+        if let Some(input) = &mut self.edit
+            && input.paste(text)
+        {
+            self.error = None;
+        }
+    }
+
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         if let Some(input) = &mut self.edit {
             match key.code {

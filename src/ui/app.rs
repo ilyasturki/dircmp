@@ -136,10 +136,24 @@ impl App {
     fn event(&mut self, event: &Event) {
         // A size that went and came back still left the terminal's screen clipped.
         self.resized |= matches!(event, Event::Resize(..));
-        if let Event::Key(key) = event
-            && key.kind != KeyEventKind::Release
-        {
-            self.key(*key);
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(*key),
+            Event::Paste(text) => self.paste(text),
+            _ => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        // A paste ends the keys of a shortcut typed before it.
+        self.shortcuts.clear();
+        if let Some(view) = self.views.last_mut() {
+            view.paste(
+                text,
+                &mut Context {
+                    shared: &mut self.shared,
+                    actions: &mut self.actions,
+                },
+            );
         }
     }
 

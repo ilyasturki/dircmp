@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::{Hide, Show};
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -53,11 +54,15 @@ impl Drop for Terminal {
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::Release);
-    execute!(stdout(), EnterAlternateScreen, Hide).inspect_err(|_| leave())
+    execute!(stdout(), EnterAlternateScreen, Hide).inspect_err(|_| leave())?;
+    // A Windows console without ANSI support refuses it, and sends a paste as keys anyway.
+    let _ = execute!(stdout(), EnableBracketedPaste);
+    Ok(())
 }
 
 fn leave() {
     if ACTIVE.swap(false, Ordering::AcqRel) {
+        let _ = execute!(stdout(), DisableBracketedPaste);
         let _ = execute!(stdout(), LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
         let _ = stdout().flush();

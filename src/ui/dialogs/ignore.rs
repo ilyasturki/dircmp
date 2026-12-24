@@ -232,6 +232,14 @@ impl View for IgnoreDialog {
         .draw(canvas, &mut self.offset);
     }
 
+    fn paste(&mut self, text: &str, _context: &mut Context) {
+        if let Some(edit) = &mut self.edit
+            && edit.input.paste(text)
+        {
+            edit.error = None;
+        }
+    }
+
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         let shared = &mut *context.shared;
         if let Some(edit) = &mut self.edit {

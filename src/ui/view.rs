@@ -57,6 +57,9 @@ pub trait View {
 
     fn key(&mut self, _key: KeyEvent, _context: &mut Context) {}
 
+    // Pasted text is for a text field: it is never read as keys.
+    fn paste(&mut self, _text: &str, _context: &mut Context) {}
+
     fn poll(&mut self, _context: &mut Context) -> bool {
         false
     }
