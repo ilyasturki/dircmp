@@ -3,9 +3,9 @@ use std::fs::{self, File, Metadata, ReadDir};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
-use super::{FileType, Found};
+use super::{FileType, Found, milliseconds};
 
 pub(crate) type Identity = PathBuf;
 
@@ -89,10 +89,7 @@ fn describe(found: &Metadata, identity: PathBuf) -> io::Result<Found> {
             FileType::Special
         },
         size: found.len(),
-        modified_ms: match found.modified()?.duration_since(UNIX_EPOCH) {
-            Ok(after) => after.as_millis() as i64,
-            Err(before) => -(before.duration().as_nanos().div_ceil(1_000_000) as i64),
-        },
+        modified_ms: milliseconds(found.modified()?),
         identity,
     })
 }

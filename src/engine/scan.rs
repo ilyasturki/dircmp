@@ -384,7 +384,8 @@ impl<'a> Scanner<'a> {
             let followed = target.filter(|target| {
                 self.options.follow_links && !closes_loop(above.map(Arc::as_ref), target)
             });
-            if followed.is_some() {
+            let leads_to = followed.as_ref().map(|target| target.identity.to_owned());
+            if leads_to.is_some() {
                 link = None;
             }
             let mut entry = NewEntry {
@@ -393,6 +394,7 @@ impl<'a> Scanner<'a> {
                 size: 0,
                 modified_ms: 0,
                 link,
+                followed: leads_to,
                 read,
                 error: None,
             };

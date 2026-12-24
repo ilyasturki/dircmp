@@ -135,6 +135,7 @@ fn sort_out(listed: &[Value], ignore: &Matcher, task: &Task) -> Result<Folders, 
                     .map_or(0, jiff::Timestamp::as_millisecond),
                 link: None,
                 read: None,
+                followed: None,
                 error: None,
             });
     }

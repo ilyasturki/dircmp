@@ -4,9 +4,15 @@ mod portable;
 mod unix;
 
 #[cfg(not(unix))]
-pub(super) use portable::{Folder, Identity, open_file, read_at};
+pub(crate) use portable::Identity;
+#[cfg(not(unix))]
+pub(super) use portable::{Folder, open_file, read_at};
 #[cfg(unix)]
-pub(super) use unix::{Folder, Identity, open_file, read_at};
+pub(crate) use unix::Identity;
+#[cfg(unix)]
+pub(super) use unix::{Folder, open_file, read_at};
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::Kind;
 
@@ -26,6 +32,13 @@ impl FileType {
             FileType::Symlink => Kind::Symlink,
             FileType::Special => Kind::Special,
         }
+    }
+}
+
+pub(super) fn milliseconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_millis() as i64,
+        Err(before) => -(before.duration().as_nanos().div_ceil(1_000_000) as i64),
     }
 }
 

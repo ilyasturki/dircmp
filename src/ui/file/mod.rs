@@ -311,7 +311,13 @@ impl FileScreen {
         };
         self.awaiting = Some(shared.disk_version());
         let [from, path] = [to.other(), to].map(|side| self.pair.paths[side].clone());
-        let write = Operation::write(from, path, Arc::clone(&target.bytes), splice);
+        let write = Operation::write(
+            from,
+            path,
+            document.real[to].clone(),
+            Arc::clone(&target.bytes),
+            splice,
+        );
         shared.operate(write, None);
     }
 

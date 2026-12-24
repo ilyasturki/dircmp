@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::engine::Identity;
 use crate::remote::Remote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,6 +53,8 @@ pub struct NewEntry {
     pub link: Option<Link>,
     // The same number for what several followed links lead to, read once.
     pub read: Option<u32>,
+    // What it leads to, for a link shown as its target.
+    pub followed: Option<Identity>,
     pub error: Option<String>,
 }
 
@@ -73,6 +76,7 @@ pub struct Tree {
     entries: Vec<Entry>,
     child_ids: Vec<EntryId>,
     links: HashMap<EntryId, Link>,
+    followed: HashMap<EntryId, Identity>,
     errors: HashMap<EntryId, String>,
     reads: Vec<u32>,
 }
@@ -95,6 +99,7 @@ impl Tree {
             }],
             child_ids: Vec::new(),
             links: HashMap::new(),
+            followed: HashMap::new(),
             errors: HashMap::new(),
             reads: vec![0],
         }
@@ -185,6 +190,10 @@ impl Tree {
         self.links.get(&id)
     }
 
+    pub(crate) fn followed(&self) -> impl Iterator<Item = (EntryId, &Identity)> {
+        self.followed.iter().map(|(&id, identity)| (id, identity))
+    }
+
     pub fn error(&self, id: EntryId) -> Option<&str> {
         self.errors.get(&id).map(String::as_str)
     }
@@ -266,6 +275,12 @@ impl Tree {
                 .iter()
                 .map(|(&id, link)| (moved(id), link.clone())),
         );
+        self.followed.extend(
+            update
+                .followed
+                .iter()
+                .map(|(&id, identity)| (moved(id), identity.to_owned())),
+        );
         self.errors.extend(
             update
                 .errors
@@ -323,6 +338,9 @@ impl Tree {
         });
         if let Some(link) = new.link {
             self.links.insert(id, link);
+        }
+        if let Some(identity) = new.followed {
+            self.followed.insert(id, identity);
         }
         if let Some(error) = new.error {
             self.errors.insert(id, error);

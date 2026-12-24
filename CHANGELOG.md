@@ -17,6 +17,11 @@
 
 ### Fixed
 
+- Copying, deleting, undoing and saving a hunk never go through a link inside the compared folders, even one put there since the comparison: the message names it, and nothing outside is touched. Links followed with `--follow-symlinks` are gone through, and the row then shows the result
+- A copy or a delete no longer takes what was edited, created or replaced since the comparison: it says so and asks to refresh first
+- Copying into a read-only folder names that folder, and so does a folder that cannot be read
+- What a killed copy leaves in the destination is removed at the next start
+- A `config.json` that cannot be read is kept as `config.json.bak` before a preference is saved
 - On Windows, a file or folder deleted while the folders are read is left out instead of reported as "Permission denied"
 - With the trash on another disk, a folder holding a socket or a pipe is refused before anything moves, and the message names it
 - `--follow-symlinks` stops with an error naming the folder when links between folders repeat more than a million entries, instead of growing without end

@@ -18,6 +18,7 @@ pub use scan::{ScanOptions, scan, scan_names};
 pub use task::{Stop, Task};
 pub use workers::for_each;
 
+pub(crate) use folder::Identity;
 pub(crate) use operations::is_staging;
 pub(crate) use reason::failed;
 

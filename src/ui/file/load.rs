@@ -53,6 +53,8 @@ impl Text {
 
 pub struct Document {
     pub texts: Sides<Text>,
+    // Where each file really was when it was read, links followed.
+    pub real: Sides<PathBuf>,
     pub blocks: Vec<Block>,
     pub words: HashMap<(usize, usize), Words>,
 }
@@ -63,6 +65,10 @@ pub enum Content {
 }
 
 pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
+    let real = Sides::from_fn(|side| {
+        let path = &paths[side];
+        path.canonicalize().unwrap_or_else(|_| path.clone())
+    });
     let mut contents = Sides::new(Vec::new(), Vec::new());
     for side in Side::ALL {
         match read(&paths[side], side) {
@@ -110,6 +116,7 @@ pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
     }
     Ok(Content::Diff(Document {
         texts,
+        real,
         blocks,
         words,
     }))

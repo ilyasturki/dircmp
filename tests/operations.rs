@@ -11,14 +11,15 @@ use dircmp::side::{Side, Sides};
 
 use crate::support::{Sandbox, find};
 
-struct Desk {
-    sandbox: Sandbox,
+pub struct Desk {
+    pub sandbox: Sandbox,
     operations: Operations,
     ignore: Arc<Matcher>,
+    pub follow_links: bool,
 }
 
 impl Desk {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let sandbox = Sandbox::new();
         let cache = sandbox.path("cache/dircmp");
         Self::with_cache(sandbox, &cache)
@@ -26,13 +27,14 @@ impl Desk {
 
     fn with_cache(sandbox: Sandbox, cache: &Path) -> Self {
         Self {
-            operations: Operations::start(cache.to_owned()),
+            operations: Operations::start(cache.to_owned(), &sandbox.path("data/dircmp")),
             ignore: Arc::new(Matcher::new(["node_modules", ".git"])),
+            follow_links: false,
             sandbox,
         }
     }
 
-    fn compare(&self) -> Comparison {
+    pub fn compare(&self) -> Comparison {
         let request = Request {
             roots: Sides::from_fn(|side| {
                 Arc::new(Root {
@@ -42,7 +44,7 @@ impl Desk {
             }),
             scan: ScanOptions {
                 ignore: self.ignore.clone(),
-                follow_links: false,
+                follow_links: self.follow_links,
             },
             pairs: Vec::new(),
             compare: CompareOptions {
@@ -53,23 +55,30 @@ impl Desk {
         run(&request, &Task::default()).unwrap()
     }
 
-    fn node(comparison: &Comparison, side: Side, path: &str) -> NodeId {
+    pub fn node(comparison: &Comparison, side: Side, path: &str) -> NodeId {
         let entry = comparison.tree(side).find(Path::new(path)).unwrap();
         comparison.node_of(side, entry)
     }
 
-    fn copy(&self, from: Side, path: &str) -> Operation {
+    pub fn copy(&self, from: Side, path: &str) -> Operation {
         let comparison = self.compare();
         let id = Self::node(&comparison, from, path);
         Operation::copy(&comparison, id, from.other()).unwrap()
     }
 
-    fn delete(&self, side: Side, path: &str) -> Operation {
+    #[cfg(unix)]
+    pub fn copy_of_the_empty_side(&self, present: Side, path: &str) -> Operation {
+        let comparison = self.compare();
+        let id = Self::node(&comparison, present, path);
+        Operation::copy(&comparison, id, present).unwrap()
+    }
+
+    pub fn delete(&self, side: Side, path: &str) -> Operation {
         let comparison = self.compare();
         Operation::delete(&comparison, Self::node(&comparison, side, path), side).unwrap()
     }
 
-    fn run(&mut self, operation: Operation) -> Result<(), Stop> {
+    pub fn run(&mut self, operation: Operation) -> Result<(), Stop> {
         let setting = Setting {
             ignore: self.ignore.clone(),
             pairs: Vec::new(),
@@ -78,12 +87,12 @@ impl Desk {
         self.outcome().result
     }
 
-    fn undo(&mut self) -> Result<(), Stop> {
+    pub fn undo(&mut self) -> Result<(), Stop> {
         self.operations.undo();
         self.outcome().result
     }
 
-    fn redo(&mut self) -> Result<(), Stop> {
+    pub fn redo(&mut self) -> Result<(), Stop> {
         self.operations.redo();
         self.outcome().result
     }
@@ -92,7 +101,7 @@ impl Desk {
         self.operations.wait().unwrap()
     }
 
-    fn listing(&self, folder: &str) -> Vec<String> {
+    pub fn listing(&self, folder: &str) -> Vec<String> {
         let root = self.sandbox.path(folder);
         let mut found = Vec::new();
         let mut pending = vec![root.clone()];
@@ -122,7 +131,7 @@ impl Desk {
     }
 }
 
-fn message(result: Result<(), Stop>) -> String {
+pub fn message(result: Result<(), Stop>) -> String {
     match result {
         Err(Stop::Failed(message)) => message,
         other => panic!("expected a refusal, got {other:?}"),
@@ -346,8 +355,12 @@ fn files_that_appeared_since_the_confirmation_are_not_removed() {
     desk.sandbox.write("right/d/appeared.txt", "work\n");
     let before = desk.listing("right");
 
-    assert!(message(desk.run(copy)).contains("more files than shown"));
-    assert!(message(desk.run(delete)).contains("more files than shown"));
+    let changed = "It changed since the comparison, refresh first";
+    for operation in [copy, delete] {
+        let refusal = message(desk.run(operation));
+        assert!(refusal.contains(changed), "{refusal}");
+        assert!(refusal.ends_with("appeared.txt"), "{refusal}");
+    }
     assert_eq!(desk.listing("right"), before);
 }
 
@@ -470,7 +483,13 @@ fn a_saved_hunk_keeps_the_executable_bit_and_is_undone_like_the_rest() {
             from: 0..content.len(),
         };
         let expected = Arc::new(expected.into());
-        Operation::write(source.clone(), link.clone(), expected, splice)
+        Operation::write(
+            source.clone(),
+            link.clone(),
+            script.canonicalize().unwrap(),
+            expected,
+            splice,
+        )
     };
     desk.run(write("old\n", "new\n")).unwrap();
     assert_eq!(

@@ -1,22 +1,28 @@
+use std::ffi::OsStr;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::directory::Directory;
 use super::files::{self, Stamp};
+use super::location::{At, Location, Opened};
 use super::operation::{Spot, Work};
-use super::plan::{Plan, Step};
+use super::plan::{Plan, Scanned, Step};
+use super::staging::{Staging, Stagings};
 use super::trash::Trash;
-use super::{Operation, Outcome, PairChange, STAGING, Setting};
+use super::{Operation, Outcome, PairChange, Setting};
+use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Pair, Stop, Task};
 use crate::side::{Side, Sides};
 use crate::text;
 
 const LIMIT: usize = 50;
+const CHANGED_SINCE: &str = "It changed since";
 
 pub(super) struct History {
     trash: Trash,
+    stagings: Stagings,
     done: Vec<Entry>,
     undone: Vec<Entry>,
 }
@@ -33,8 +39,8 @@ enum Entry {
 }
 
 struct Exchange {
-    path: PathBuf,
-    held: Option<PathBuf>,
+    location: Location,
+    held: Option<Location>,
     shown: Stamp,
 }
 
@@ -70,9 +76,10 @@ impl Outcome {
 }
 
 impl History {
-    pub fn new(trash: Trash) -> Self {
+    pub fn new(trash: Trash, stagings: Stagings) -> Self {
         Self {
             trash,
+            stagings,
             done: Vec::new(),
             undone: Vec::new(),
         }
@@ -80,29 +87,39 @@ impl History {
 
     pub fn run(&mut self, operation: Operation, setting: &Setting, task: &Task) -> Outcome {
         let announced = operation.files;
+        let shown = operation.shown.map(|shown| shown.map(Scanned::new));
         let (target, exchanges, what) = match operation.work {
             Work::Pair(pair) => return self.record(Entry::Pair { pair, added: true }),
             Work::Unpair(pair) => return self.record(Entry::Pair { pair, added: false }),
             Work::Copy { spots, to } => {
-                let result = self.copy(&spots, to, announced, setting, task);
+                let result = planned(&shown, to, setting, task)
+                    .and_then(|plan| self.copy(&spots, to, announced, plan, task));
                 (spots[to].path(), result, "Not copied")
             }
-            Work::Clear(spot) => {
-                let result = self.clear(&spot, setting, task);
+            Work::Clear(spot, side) => {
+                let result = planned(&shown, side, setting, task).and_then(|mut plan| {
+                    plan.clear(&spot.relative)?;
+                    self.exchange(plan.steps)
+                });
                 (spot.path(), result, "Not deleted")
             }
-            Work::Delete(spot) => {
-                let result = self.delete(&spot, announced, setting, task);
+            Work::Delete(spot, side) => {
+                let result = planned(&shown, side, setting, task).and_then(|mut plan| {
+                    plan.delete(&spot.relative)?;
+                    plan.refuse_more_than(announced, &spot.path())?;
+                    self.exchange(plan.steps)
+                });
                 (spot.path(), result, "Not deleted")
             }
             Work::Write {
                 source,
                 path,
+                real,
                 expected,
                 splice,
             } => {
                 let result = unchanged(&source, &splice.source)
-                    .and_then(|()| self.write(&path, &expected, &splice.apply(&expected)));
+                    .and_then(|()| self.write(&path, &real, &expected, &splice.apply(&expected)));
                 (path, result, "Not saved")
             }
         };
@@ -182,96 +199,57 @@ impl History {
         spots: &Sides<Spot>,
         to: Side,
         announced: u32,
-        setting: &Setting,
+        mut plan: Plan,
         task: &Task,
     ) -> Result<Vec<Exchange>, Stop> {
         let (source, target) = (spots[to.other()].path(), spots[to].path());
+        plan.refuse_links(&spots[to.other()].relative, &spots[to].relative)?;
         refuse_overlap(&source, &target)?;
-        let mut plan = Plan::new(
-            spots.as_ref().map(|spot| spot.root.as_path()),
-            to,
-            setting,
-            task,
-        );
         plan.copy(&spots[to.other()].relative, &spots[to].relative)?;
         plan.refuse_more_than(announced, &target)?;
         self.stage_and_exchange(plan.steps, |exchange, from, staged| {
-            if exchange.path == target {
-                stage_with_parents(exchange, &source, staged, task)
+            if exchange.location.path() == target {
+                stage_with_parents(exchange, from, staged, task)
             } else {
-                files::copy(from, staged, task)
+                from.copy_to(staged, task)
             }
         })
-    }
-
-    fn clear(
-        &mut self,
-        spot: &Spot,
-        setting: &Setting,
-        task: &Task,
-    ) -> Result<Vec<Exchange>, Stop> {
-        let mut plan = Plan::new(
-            Sides::from_fn(|_| spot.root.as_path()),
-            Side::Left,
-            setting,
-            task,
-        );
-        plan.remove(&spot.relative)?;
-        if plan.steps.is_empty() {
-            let why = match files::metadata(&spot.path())? {
-                Some(_) => "It holds only ignored files",
-                None => "No longer there",
-            };
-            return Err(refused(&spot.path(), why));
-        }
-        self.exchange(plan.steps)
-    }
-
-    fn delete(
-        &mut self,
-        spot: &Spot,
-        announced: u32,
-        setting: &Setting,
-        task: &Task,
-    ) -> Result<Vec<Exchange>, Stop> {
-        let path = spot.path();
-        let mut plan = Plan::new(
-            Sides::from_fn(|_| spot.root.as_path()),
-            Side::Left,
-            setting,
-            task,
-        );
-        plan.delete(&spot.relative)?;
-        plan.refuse_more_than(announced, &path)?;
-        self.exchange(plan.steps)
     }
 
     fn write(
         &mut self,
         path: &Path,
+        real: &Path,
         expected: &[u8],
         content: &[u8],
     ) -> Result<Vec<Exchange>, Stop> {
-        let path = path.canonicalize().map_err(|error| failed(path, &error))?;
-        let shown = Stamp::read(&path);
-        let found = std::fs::metadata(&path).map_err(|error| failed(&path, &error))?;
-        if !found.is_file() {
-            return Err(refused(&path, "No longer a file"));
+        let leads_to = path.canonicalize().map_err(|error| failed(path, &error))?;
+        if leads_to != real {
+            return Err(refused(path, "It leads elsewhere since it was opened"));
         }
-        let current = std::fs::read(&path).map_err(|error| failed(&path, &error))?;
+        let location = Location::real(real);
+        let opened = location
+            .open()?
+            .ok_or_else(|| refused(path, "No longer there"))?;
+        let shown = Stamp::read(opened.at());
+        let found = files::find(opened.at())?;
+        if found.is_none_or(|found| found.file_type != FileType::File) {
+            return Err(refused(path, "No longer a file"));
+        }
+        let (current, permissions) = files::read(opened.at())?;
         if current != expected {
-            return Err(refused(&path, "It changed on disk"));
+            return Err(refused(path, "It changed on disk"));
         }
         if current == content {
             return Ok(Vec::new());
         }
         let step = Step {
-            source: Some(path.clone()),
-            path,
+            source: Some(location.clone()),
+            location,
             shown,
         };
         self.stage_and_exchange(vec![step], |_, _, staged| {
-            files::write(staged, content, found.permissions())
+            files::write(staged, content, permissions.clone())
         })
     }
 
@@ -284,26 +262,51 @@ impl History {
     fn stage_and_exchange(
         &mut self,
         steps: Vec<Step>,
-        stage: impl Fn(&mut Exchange, &Path, &Path) -> Result<(), Stop>,
+        stage: impl Fn(&mut Exchange, &Location, At) -> Result<(), Stop>,
     ) -> Result<Vec<Exchange>, Stop> {
         let Some(first) = steps.iter().find(|step| step.source.is_some()) else {
             return self.exchange(steps);
         };
-        let staging = Staging::near(&first.path, &mut self.trash)?;
+        let staging: Staging = self.stagings.near(&first.location, &mut self.trash)?;
         let mut exchanges = Vec::with_capacity(steps.len());
-        for (index, step) in steps.into_iter().enumerate() {
-            let source = step.source.clone();
+        for (index, mut step) in steps.into_iter().enumerate() {
+            let source = step.source.take();
+            let path = step.location.path();
             let mut exchange = Exchange::new(step);
             if let Some(source) = source {
-                let staged = staging.0.join(index.to_string());
-                stage(&mut exchange, &source, &staged)?;
-                exchange.held = Some(staged);
+                let held = Location {
+                    relative: staging.location.relative.join(index.to_string()),
+                    ..staging.location.clone()
+                };
+                let staged = open(&held)?;
+                let staged = At {
+                    path: &path,
+                    ..staged.at()
+                };
+                stage(&mut exchange, &source, staged)?;
+                exchange.held = Some(held);
             }
             exchanges.push(exchange);
         }
         exchange_all(&mut exchanges, &mut self.trash)?;
         Ok(exchanges)
     }
+}
+
+fn planned<'a>(
+    shown: &'a Option<Sides<Scanned>>,
+    to: Side,
+    setting: &'a Setting,
+    task: &'a Task,
+) -> Result<Plan<'a>, Stop> {
+    let shown = shown.as_ref().ok_or(Stop::Cancelled)?;
+    Ok(Plan::new(shown, to, setting, task))
+}
+
+fn open(location: &Location) -> Result<Opened, Stop> {
+    location
+        .open()?
+        .ok_or_else(|| refused(&location.path(), "No longer there"))
 }
 
 // The lines to copy come from the file as it was shown.
@@ -317,35 +320,6 @@ fn unchanged(source: &Path, shown: &[u8]) -> Result<(), Stop> {
         return Err(refused(source, "It changed on disk"));
     }
     Ok(())
-}
-
-struct Staging(PathBuf);
-
-impl Staging {
-    fn near(path: &Path, trash: &mut Trash) -> Result<Self, Stop> {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-
-        let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
-        let name = format!(
-            "{STAGING}{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        );
-        if let Some(staging) = folder.map(|folder| folder.join(name))
-            && std::fs::create_dir(&staging).is_ok()
-        {
-            return Ok(Self(staging));
-        }
-        let staging = trash.slot(Path::new("staging"))?;
-        std::fs::create_dir(&staging).map_err(|error| failed(&staging, &error))?;
-        Ok(Self(staging))
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = files::remove(&self.0);
-    }
 }
 
 fn refuse_overlap(source: &Path, target: &Path) -> Result<(), Stop> {
@@ -369,33 +343,49 @@ fn refuse_overlap(source: &Path, target: &Path) -> Result<(), Stop> {
 
 fn stage_with_parents(
     exchange: &mut Exchange,
-    source: &Path,
-    staged: &Path,
+    source: &Location,
+    staged: At,
     task: &Task,
 ) -> Result<(), Stop> {
-    let target = exchange.path.clone();
-    let missing: Vec<(&Path, &Path)> = target
-        .ancestors()
-        .zip(source.ancestors())
-        .skip(1)
-        .take_while(|(target, _)| !target.exists())
+    let target = &exchange.location;
+    let (_, reached) = target.nearest()?;
+    let folder = target.relative.parent().unwrap_or(Path::new(""));
+    let missing: Vec<&OsStr> = folder
+        .strip_prefix(&reached)
+        .unwrap_or(Path::new(""))
+        .iter()
         .collect();
-    let Some((topmost, _)) = missing.last() else {
-        return files::copy(source, staged, task);
+    let Some(topmost) = missing.first() else {
+        return source.copy_to(staged, task);
     };
-    let mut folder = staged.join(target.strip_prefix(topmost).unwrap_or(Path::new("")));
-    folder.pop();
-    std::fs::create_dir_all(&folder).map_err(|error| failed(&folder, &error))?;
-    let name = target.file_name().unwrap_or_default();
-    files::copy(source, &folder.join(name), task)?;
-    for (_, source) in &missing {
-        if let Ok(found) = std::fs::metadata(source) {
-            let _ = std::fs::set_permissions(&folder, found.permissions());
-        }
-        folder.pop();
+    let unmade = |error| failed(staged.path, &error);
+    let names = std::iter::once(staged.name).chain(missing[1..].iter().copied());
+    let mut folders: Vec<Directory> = Vec::with_capacity(missing.len());
+    for name in names {
+        let above = folders.last().unwrap_or(staged.folder);
+        above.create_folder(name, false).map_err(unmade)?;
+        let made = above.inside(name).map_err(unmade)?;
+        folders.push(made);
     }
-    exchange.path = topmost.to_path_buf();
-    exchange.shown = Stamp::read(topmost);
+    if let Some(folder) = folders.last() {
+        let copied = At {
+            folder,
+            name: target.relative.file_name().unwrap_or_default(),
+            path: staged.path,
+        };
+        source.copy_to(copied, task)?;
+    }
+    let source = source.path();
+    for (made, source) in folders.iter().rev().zip(source.ancestors().skip(1)) {
+        if let Ok(found) = std::fs::metadata(source) {
+            made.finish(None, found.permissions());
+        }
+    }
+    exchange.location = Location {
+        relative: reached.join(topmost),
+        ..target.clone()
+    };
+    exchange.shown = Stamp::Absent;
     Ok(())
 }
 
@@ -406,7 +396,7 @@ impl Entry {
                 .iter()
                 .filter_map(|exchange| exchange.held.as_ref())
             {
-                Trash::discard(held);
+                Trash::discard(&held.path());
             }
         }
     }
@@ -415,73 +405,83 @@ impl Entry {
 impl Exchange {
     fn new(step: Step) -> Self {
         Self {
-            path: step.path,
+            location: step.location,
             held: None,
             shown: step.shown,
         }
     }
 
     fn run(&mut self, trash: &mut Trash) -> Result<(), Stop> {
+        let opened = match &self.held {
+            Some(_) => self.location.open_or_create()?,
+            None => open(&self.location)?,
+        };
         let taken = match self.shown {
             Stamp::Absent => None,
-            _ => {
-                let slot = trash.slot(&self.path)?;
-                if let Err(stop) = files::relocate(&self.path, &slot) {
-                    return Err(rescue_after(stop, &slot, trash));
-                }
-                Some(slot)
-            }
+            _ => Some(self.take(opened.at(), trash)?),
         };
         if let Some(held) = &self.held
-            && let Err(stop) = place(held, &self.path)
+            && let Err(stop) = place(held, opened.at())
         {
             return Err(match &taken {
-                Some(slot) => match files::relocate(slot, &self.path) {
-                    Ok(()) => stop,
-                    Err(_) => rescue_after(stop, slot, trash),
-                },
+                Some(slot) => put_back(slot, opened.at(), stop, trash),
                 None => stop,
             });
         }
         self.held = taken;
-        self.shown = Stamp::read(&self.path);
+        self.shown = Stamp::read(opened.at());
         Ok(())
+    }
+
+    fn take(&self, at: At, trash: &mut Trash) -> Result<Location, Stop> {
+        let slot = Location::own(&trash.slot(at.path)?);
+        let to = open(&slot)?;
+        match files::relocate(at, to.at(), at.path) {
+            // It may have been replaced since it was checked.
+            Ok(true) if Stamp::read(to.at()) != self.shown => {
+                Err(put_back(&slot, at, refused(at.path, CHANGED_SINCE), trash))
+            }
+            Ok(_) => Ok(slot),
+            Err(stop) => Err(rescue_after(stop, &slot, trash)),
+        }
     }
 }
 
-fn rescue_after(stop: Stop, held: &Path, trash: &mut Trash) -> Stop {
-    if files::metadata(held).is_ok_and(|found| found.is_none()) {
+fn put_back(slot: &Location, at: At, stop: Stop, trash: &mut Trash) -> Stop {
+    let back = open(slot).and_then(|held| files::relocate(held.at(), at, at.path));
+    match back {
+        Ok(_) => stop,
+        Err(_) => rescue_after(stop, slot, trash),
+    }
+}
+
+fn rescue_after(stop: Stop, held: &Location, trash: &mut Trash) -> Stop {
+    if held.stamp() == Ok(Stamp::Absent) {
         return stop;
     }
-    let safe = trash.rescue(held);
+    let safe = trash.rescue(&held.path());
     Stop::Failed(format!(
         "{stop}. What was there is in {}",
         text::name(safe.as_os_str())
     ))
 }
 
-fn place(held: &Path, path: &Path) -> Result<(), Stop> {
-    if files::metadata(path)?.is_some() {
-        let why = match files::is_listed(path) {
+fn place(held: &Location, at: At) -> Result<(), Stop> {
+    if files::find(at)?.is_some() {
+        let why = match files::is_listed(at) {
             true => "Something else is there now",
             false => files::SPELLED_ALIKE,
         };
-        return Err(refused(path, why));
+        return Err(refused(at.path, why));
     }
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        std::fs::create_dir_all(parent).map_err(|error| failed(parent, &error))?;
-    }
-    files::relocate(held, path)
+    files::relocate(open(held)?.at(), at, at.path).map(drop)
 }
 
 fn exchange_all(exchanges: &mut [Exchange], trash: &mut Trash) -> Result<(), Stop> {
-    if let Some(changed) = exchanges
-        .iter()
-        .find(|exchange| Stamp::read(&exchange.path) != exchange.shown)
-    {
-        return Err(refused(&changed.path, "It changed since"));
+    for exchange in exchanges.iter() {
+        if exchange.location.stamp()? != exchange.shown {
+            return Err(refused(&exchange.location.path(), CHANGED_SINCE));
+        }
     }
     #[cfg(unix)]
     refuse_unmovable(exchanges, trash)?;
@@ -506,9 +506,10 @@ fn exchange_all(exchanges: &mut [Exchange], trash: &mut Trash) -> Result<(), Sto
 fn refuse_unmovable(exchanges: &[Exchange], trash: &Trash) -> Result<(), Stop> {
     let elsewhere = trash.device();
     for exchange in exchanges {
-        let found = std::fs::symlink_metadata(&exchange.path);
+        let path = exchange.location.path();
+        let found = std::fs::symlink_metadata(&path);
         if found.is_ok_and(|found| Some(found.dev()) != elsewhere)
-            && let Some(special) = files::find_special(&exchange.path)?
+            && let Some(special) = exchange.shown.find_special(&path)
         {
             let why = "A socket or a pipe cannot be moved to the trash on another disk";
             return Err(refused(&special, why));

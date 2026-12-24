@@ -92,7 +92,7 @@ impl Shared {
             toast_is_scan: false,
             scan: None,
             refresh: VecDeque::new(),
-            operations: Operations::start(paths.cache.clone()),
+            operations: Operations::start(paths.cache.clone(), &paths.data),
             doing: VecDeque::new(),
             busy_since: None,
             slow: false,
@@ -188,7 +188,7 @@ impl Shared {
         if self.unsettled.contains(&operation) {
             return;
         }
-        self.unsettled.push(operation.clone());
+        self.unsettled.push(operation.outline());
         let setting = Setting {
             ignore: self.matcher(),
             pairs: self.pairs.clone(),

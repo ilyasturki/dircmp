@@ -6,11 +6,19 @@ use crate::engine::Pair;
 use crate::model::{Comparison, EntryId, Kind, NodeId, Status, Tree};
 use crate::side::{Side, Sides};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Operation {
     pub(super) work: Work,
     pub(super) files: u32,
+    // Both sides as they are on screen, for what a refresh had not shown yet to be left alone.
+    pub(super) shown: Option<Sides<Arc<Tree>>>,
     removes: Option<Removal>,
+}
+
+impl PartialEq for Operation {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.work, self.files, &self.removes) == (&other.work, other.files, &other.removes)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,11 +34,12 @@ pub(super) enum Work {
         spots: Sides<Spot>,
         to: Side,
     },
-    Clear(Spot),
-    Delete(Spot),
+    Clear(Spot, Side),
+    Delete(Spot, Side),
     Write {
         source: PathBuf,
         path: PathBuf,
+        real: PathBuf,
         expected: Arc<Vec<u8>>,
         splice: Splice,
     },
@@ -64,7 +73,10 @@ impl Operation {
             return None;
         }
         if comparison.entry(id, to.other()).is_none() {
-            return Some(Self::quiet(Work::Clear(Spot::of(comparison, id, to))));
+            return Some(Self {
+                shown: Some(comparison.shared_trees()),
+                ..Self::quiet(Work::Clear(Spot::of(comparison, id, to), to))
+            });
         }
         let spots = Sides::from_fn(|side| Spot::of(comparison, id, side));
         let replaced = comparison.entry(id, to).map(|_| id).or_else(|| {
@@ -87,6 +99,7 @@ impl Operation {
         });
         Some(Self {
             files: removes.as_ref().map_or(0, |removal| removal.files),
+            shown: Some(comparison.shared_trees()),
             work: Work::Copy { spots, to },
             removes,
         })
@@ -105,14 +118,23 @@ impl Operation {
                 kind: tree.kind(entry),
                 files,
             }),
-            work: Work::Delete(spot),
+            work: Work::Delete(spot, side),
+            shown: Some(comparison.shared_trees()),
         })
     }
 
-    pub fn write(source: PathBuf, path: PathBuf, expected: Arc<Vec<u8>>, splice: Splice) -> Self {
+    // `real` is where `path` led when it was read, links followed.
+    pub fn write(
+        source: PathBuf,
+        path: PathBuf,
+        real: PathBuf,
+        expected: Arc<Vec<u8>>,
+        splice: Splice,
+    ) -> Self {
         Self::quiet(Work::Write {
             source,
             path,
+            real,
             expected,
             splice,
         })
@@ -130,10 +152,21 @@ impl Operation {
         self.removes.as_ref()
     }
 
+    // Enough to recognise it by, without holding on to the trees.
+    pub fn outline(&self) -> Self {
+        Self {
+            work: self.work.clone(),
+            files: self.files,
+            shown: None,
+            removes: self.removes.clone(),
+        }
+    }
+
     fn quiet(work: Work) -> Self {
         Self {
             work,
             files: 0,
+            shown: None,
             removes: None,
         }
     }

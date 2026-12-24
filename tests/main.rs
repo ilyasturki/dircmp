@@ -6,6 +6,8 @@ mod folder_bugs;
 mod folder_screen;
 mod ignoring;
 mod operations;
+#[cfg(unix)]
+mod outside;
 mod packaging;
 #[cfg(unix)]
 mod remote;

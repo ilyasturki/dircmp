@@ -1,29 +1,76 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::Setting;
+use super::directory::{CHANGED, Details, Directory, identity_of};
 use super::files::{self, Stamp};
+use super::location::{At, Links, Location, enter};
+use super::{Setting, location};
+use crate::engine::folder::{FileType, milliseconds};
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task, contents};
+use crate::model::{EntryId, Kind, Tree};
 use crate::side::{Side, Sides};
 
 #[derive(Debug)]
 pub(super) struct Step {
-    pub path: PathBuf,
-    pub source: Option<PathBuf>,
+    pub location: Location,
+    pub source: Option<Location>,
     pub shown: Stamp,
 }
 
+// A compared folder as the screen shows it.
+pub(super) struct Scanned {
+    tree: Arc<Tree>,
+    links: Links,
+}
+
+impl Scanned {
+    pub fn new(tree: Arc<Tree>) -> Self {
+        let links = tree
+            .followed()
+            .map(|(id, identity)| (tree.relative_path(id), identity.to_owned()))
+            .collect();
+        Self {
+            links: Arc::new(links),
+            tree,
+        }
+    }
+
+    pub fn location(&self, relative: &Path) -> Location {
+        Location {
+            root: self.tree.root().path.clone(),
+            relative: relative.to_owned(),
+            links: Arc::clone(&self.links),
+        }
+    }
+}
+
 pub(super) struct Plan<'a> {
-    roots: Sides<&'a Path>,
+    sides: &'a Sides<Scanned>,
     to: Side,
     setting: &'a Setting,
     task: &'a Task,
     pub steps: Vec<Step>,
     lost: u32,
     listed: HashMap<PathBuf, HashSet<OsString>>,
+    reached: HashSet<PathBuf>,
+}
+
+struct Found {
+    details: Details,
+    is_link: bool,
+}
+
+impl Found {
+    fn is_folder(&self) -> bool {
+        self.details.file_type == FileType::Folder
+    }
+
+    fn is_file(&self) -> bool {
+        self.details.file_type == FileType::File
+    }
 }
 
 #[derive(Default)]
@@ -33,29 +80,59 @@ struct Contents {
 }
 
 impl<'a> Plan<'a> {
-    pub fn new(roots: Sides<&'a Path>, to: Side, setting: &'a Setting, task: &'a Task) -> Self {
+    pub fn new(sides: &'a Sides<Scanned>, to: Side, setting: &'a Setting, task: &'a Task) -> Self {
         Self {
-            roots,
+            sides,
             to,
             setting,
             task,
             steps: Vec::new(),
             lost: 0,
             listed: HashMap::new(),
+            reached: HashSet::new(),
         }
     }
 
+    // A link above either entry is what to name, before what else it causes.
+    pub fn refuse_links(&self, source: &Path, target: &Path) -> Result<(), Stop> {
+        self.sides[self.to.other()].location(source).nearest()?;
+        self.sides[self.to].location(target).nearest()?;
+        Ok(())
+    }
+
     pub fn copy(&mut self, source: &Path, target: &Path) -> Result<(), Stop> {
-        let path = self.roots[self.to.other()].join(source);
-        let found = files::metadata(&path)?.ok_or_else(|| refused(&path, "No longer there"))?;
-        self.put(source, &found, target)
+        let from = self.sides[self.to.other()].location(source);
+        let opened = from.open()?;
+        let opened = opened.ok_or_else(|| refused(&from.path(), "No longer there"))?;
+        match self.sides[self.to].location(target).open()? {
+            Some(to) => self.put(opened.at(), source, to.at(), target),
+            None => {
+                files::find(opened.at())?
+                    .ok_or_else(|| refused(&from.path(), "No longer there"))?;
+                self.create(source, target);
+                Ok(())
+            }
+        }
     }
 
     pub fn delete(&mut self, target: &Path) -> Result<(), Stop> {
-        let path = self.roots[self.to].join(target);
-        let found = files::metadata(&path)?.ok_or_else(|| refused(&path, "No longer there"))?;
-        self.lost += self.contents(target, &found)?.files;
-        self.step(path, None);
+        let to = self.sides[self.to].location(target);
+        let gone = || refused(&to.path(), "No longer there");
+        let opened = to.open()?.ok_or_else(gone)?;
+        let found = files::find(opened.at())?.ok_or_else(gone)?;
+        self.lost += self.contents(opened.at(), target, &found)?.files;
+        self.replace(opened.at(), target, None)
+    }
+
+    pub fn clear(&mut self, target: &Path) -> Result<(), Stop> {
+        let to = self.sides[self.to].location(target);
+        let gone = || refused(&to.path(), "No longer there");
+        let opened = to.open()?.ok_or_else(gone)?;
+        files::find(opened.at())?.ok_or_else(gone)?;
+        self.remove(opened.at(), target)?;
+        if self.steps.is_empty() {
+            return Err(refused(&to.path(), "It holds only ignored files"));
+        }
         Ok(())
     }
 
@@ -69,125 +146,172 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    fn put(&mut self, source: &Path, found: &Metadata, target: &Path) -> Result<(), Stop> {
+    fn put(&mut self, from: At, source: &Path, to: At, target: &Path) -> Result<(), Stop> {
         self.task.check()?;
-        let from = self.roots[self.to.other()].join(source);
-        let path = self.roots[self.to].join(target);
-        let Some(replaced) = files::metadata(&path)? else {
-            self.step(path, Some(from));
+        let found = self
+            .find(self.to.other(), from, source)?
+            .ok_or_else(|| refused(from.path, "No longer there"))?;
+        let Some(replaced) = self.find(self.to, to, target)? else {
+            self.create(source, target);
             return Ok(());
         };
-        if self.setting.ignore.is_ignored(target, replaced.is_dir()) {
+        let holds_files = replaced.is_folder() && !replaced.is_link;
+        if self.setting.ignore.is_ignored(target, holds_files) {
             return Ok(());
         }
-        if !self.is_listed(&path)? {
-            return Err(refused(&path, files::SPELLED_ALIKE));
+        if !self.is_listed(to, target)? {
+            return Err(refused(to.path, files::SPELLED_ALIKE));
         }
-        if found.is_dir() && replaced.is_dir() {
-            return self.merge(source, target);
+        if found.is_folder() && replaced.is_folder() {
+            let from = self.enter(self.to.other(), from, source)?;
+            let to = self.enter(self.to, to, target)?;
+            return self.merge(&from, source, &to, target);
         }
-        if found.is_dir() || replaced.is_dir() {
-            let contents = self.contents(target, &replaced)?;
+        if holds_files {
+            let contents = self.contents(to, target, &replaced.details)?;
             if contents.has_ignored {
                 return Err(refused(
-                    &path,
+                    to.path,
                     "It holds ignored files, which are never removed",
                 ));
             }
-            if !replaced.is_symlink() {
-                self.lost += contents.files;
-            }
+            self.lost += contents.files;
+        } else if found.is_folder() && !replaced.is_link {
+            self.lost += 1;
         }
-        if !self.same(&from, found, &path, &replaced)? {
-            self.step(path, Some(from));
+        if self.same(from, &found, to, &replaced)? {
+            return Ok(());
         }
-        Ok(())
+        if found.is_file() && replaced.is_file() && replaced.is_link {
+            return self.write_behind(to, target, source);
+        }
+        self.replace(to, target, Some(source))
     }
 
     // Each folder is read once: a merge asks for all its names.
-    fn is_listed(&mut self, path: &Path) -> Result<bool, Stop> {
-        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(true);
-        };
+    fn is_listed(&mut self, at: At, target: &Path) -> Result<bool, Stop> {
+        let folder = target.parent().unwrap_or(Path::new(""));
         if !self.listed.contains_key(folder) {
-            let names = files::names(folder).map_err(|error| failed(folder, &error))?;
+            let names = at.folder.names().map_err(|error| {
+                let path = at.path.parent().unwrap_or(at.path);
+                failed(path, &error)
+            })?;
             self.listed
                 .insert(folder.to_owned(), names.into_iter().collect());
         }
-        Ok(self.listed[folder].contains(name))
+        Ok(self.listed[folder].contains(at.name))
     }
 
-    fn merge(&mut self, source: &Path, target: &Path) -> Result<(), Stop> {
-        let from = self.roots[self.to.other()].join(source);
-        let to = self.roots[self.to].join(target);
-        let list = |folder: &Path| files::names(folder).map_err(|error| failed(folder, &error));
+    fn merge(
+        &mut self,
+        from: &Directory,
+        source: &Path,
+        to: &Directory,
+        target: &Path,
+    ) -> Result<(), Stop> {
+        let paths = Sides::from_fn(|side| {
+            let relative = if side == self.to { target } else { source };
+            self.sides[side].location(relative).path()
+        });
+        let (from_path, to_path) = (&paths[self.to.other()], &paths[self.to]);
+        let list =
+            |folder: &Directory, path: &Path| folder.names().map_err(|error| failed(path, &error));
         let mut kept = HashSet::new();
-        for name in list(&from)? {
+        for name in list(from, from_path)? {
             let source = source.join(&name);
             let target = self
-                .partner(&source)
+                .partner(&source, self.to)
                 .filter(|partner| partner.parent() == Some(target))
-                .filter(|partner| {
-                    let name = partner.file_name().unwrap_or_default();
-                    from.join(name).symlink_metadata().is_err()
-                })
+                .filter(|partner| from.find(partner.file_name().unwrap_or_default()).is_err())
                 .map_or_else(|| target.join(&name), Path::to_owned);
-            if let Some(found) = files::metadata(&from.join(&name))? {
-                self.put(&source, &found, &target)?;
-                kept.insert(target);
-            }
+            let new = target.file_name().unwrap_or_default();
+            let entry = At {
+                folder: from,
+                name: &name,
+                path: &from_path.join(&name),
+            };
+            let replaced = At {
+                folder: to,
+                name: new,
+                path: &to_path.join(new),
+            };
+            self.put(entry, &source, replaced, &target)?;
+            kept.insert(target);
         }
-        for name in list(&to)? {
+        for name in list(to, to_path)? {
             let target = target.join(&name);
-            if !kept.contains(&target) {
-                self.remove(&target)?;
+            if kept.contains(&target) {
+                continue;
             }
+            let source = self
+                .partner(&target, self.to.other())
+                .filter(|partner| partner.parent() == Some(source))
+                .map_or_else(|| source.join(&name), Path::to_owned);
+            let gone = source.file_name().unwrap_or_default();
+            if self.sides[self.to.other()].tree.find(&source).is_some() && from.find(gone).is_err()
+            {
+                return Err(refused(&from_path.join(gone), CHANGED));
+            }
+            let entry = At {
+                folder: to,
+                name: &name,
+                path: &to_path.join(&name),
+            };
+            self.remove(entry, &target)?;
         }
         Ok(())
     }
 
-    pub fn remove(&mut self, target: &Path) -> Result<(), Stop> {
-        let path = self.roots[self.to].join(target);
-        let Some(found) = files::metadata(&path)? else {
+    fn remove(&mut self, at: At, target: &Path) -> Result<(), Stop> {
+        let Some(found) = files::find(at)? else {
             return Ok(());
         };
-        if self.setting.ignore.is_ignored(target, found.is_dir()) {
+        let is_folder = found.file_type == FileType::Folder;
+        if self.setting.ignore.is_ignored(target, is_folder) {
             return Ok(());
         }
-        let contents = self.contents(target, &found)?;
+        let contents = self.contents(at, target, &found)?;
         if !contents.has_ignored {
             self.lost += contents.files;
-            self.step(path, None);
-            return Ok(());
+            return self.replace(at, target, None);
         }
-        for name in files::names(&path).map_err(|error| failed(&path, &error))? {
-            self.remove(&target.join(name))?;
+        let folder = open(at)?;
+        for name in names(&folder, at.path)? {
+            let entry = At {
+                folder: &folder,
+                name: &name,
+                path: &at.path.join(&name),
+            };
+            self.remove(entry, &target.join(&name))?;
         }
         Ok(())
     }
 
-    fn contents(&self, target: &Path, found: &Metadata) -> Result<Contents, Stop> {
+    fn contents(&self, at: At, target: &Path, found: &Details) -> Result<Contents, Stop> {
         self.task.check()?;
-        let folder = self.roots[self.to].join(target);
-        let names = match found.is_dir().then(|| files::names(&folder)) {
-            Some(Ok(names)) => names,
-            _ => {
-                return Ok(Contents {
-                    files: 1,
-                    has_ignored: false,
-                });
-            }
-        };
+        if found.file_type != FileType::Folder {
+            return Ok(Contents {
+                files: 1,
+                has_ignored: false,
+            });
+        }
+        let folder = open(at)?;
         let mut contents = Contents::default();
-        for name in names {
-            let Some(found) = files::metadata(&folder.join(&name))? else {
+        for name in names(&folder, at.path)? {
+            let entry = At {
+                folder: &folder,
+                name: &name,
+                path: &at.path.join(&name),
+            };
+            let Some(found) = files::find(entry)? else {
                 continue;
             };
-            let target = target.join(name);
-            if self.setting.ignore.is_ignored(&target, found.is_dir()) {
+            let target = target.join(&name);
+            let is_folder = found.file_type == FileType::Folder;
+            if self.setting.ignore.is_ignored(&target, is_folder) {
                 contents.has_ignored = true;
             } else {
-                let inside = self.contents(&target, &found)?;
+                let inside = self.contents(entry, &target, &found)?;
                 contents.files += inside.files;
                 contents.has_ignored |= inside.has_ignored;
             }
@@ -195,37 +319,157 @@ impl<'a> Plan<'a> {
         Ok(contents)
     }
 
-    fn partner(&self, source: &Path) -> Option<&Path> {
+    fn partner(&self, path: &Path, side: Side) -> Option<&Path> {
         self.setting
             .pairs
             .iter()
-            .find(|pair| pair[self.to.other()] == source)
-            .map(|pair| pair[self.to].as_path())
+            .find(|pair| pair[side.other()] == path)
+            .map(|pair| pair[side].as_path())
     }
 
-    fn same(
-        &self,
-        from: &Path,
-        found: &Metadata,
-        path: &Path,
-        replaced: &Metadata,
-    ) -> Result<bool, Stop> {
-        if found.is_symlink() && replaced.is_symlink() {
-            return Ok(Stamp::read(from) == Stamp::read(path));
+    fn find(&self, side: Side, at: At, relative: &Path) -> Result<Option<Found>, Stop> {
+        let Some(details) = files::find(at)? else {
+            return Ok(None);
+        };
+        let is_link = details.file_type == FileType::Symlink;
+        let followed = self.sides[side].links.get(relative);
+        let details = match followed.filter(|_| is_link) {
+            Some(identity) => at
+                .folder
+                .find_target(at.name, identity)
+                .map_err(|error| failed(at.path, &error))?,
+            None => details,
+        };
+        Ok(Some(Found { details, is_link }))
+    }
+
+    fn enter(&self, side: Side, at: At, relative: &Path) -> Result<Directory, Stop> {
+        let followed = self.sides[side].links.get(relative);
+        enter(at.folder, at.name, followed, || at.path.to_owned())?
+            .ok_or_else(|| refused(at.path, "No longer there"))
+    }
+
+    fn same(&self, from: At, found: &Found, to: At, replaced: &Found) -> Result<bool, Stop> {
+        let (one, other) = (&found.details, &replaced.details);
+        if one.file_type == FileType::Symlink && other.file_type == FileType::Symlink {
+            return Ok(Stamp::read(from) == Stamp::read(to));
         }
         let alike = found.is_file()
             && replaced.is_file()
-            && found.len() == replaced.len()
-            && found.permissions() == replaced.permissions()
-            && found.modified().ok() == replaced.modified().ok();
-        Ok(alike && contents::same_files(&Sides::new(from, path), self.task)?)
+            && one.size == other.size
+            && one.permissions == other.permissions
+            && one.modified == other.modified;
+        Ok(alike && contents::same_files(&Sides::new(from.path, to.path), self.task)?)
     }
 
-    fn step(&mut self, path: PathBuf, source: Option<PathBuf>) {
+    fn create(&mut self, source: &Path, target: &Path) {
         self.steps.push(Step {
-            shown: Stamp::read(&path),
-            path,
-            source,
+            location: self.sides[self.to].location(target),
+            source: Some(self.sides[self.to.other()].location(source)),
+            shown: Stamp::Absent,
         });
     }
+
+    fn replace(&mut self, at: At, target: &Path, source: Option<&Path>) -> Result<(), Stop> {
+        let scanned = &self.sides[self.to];
+        let shown = Stamp::read(at);
+        let entry = scanned.tree.find(target);
+        if let Some(changed) = self.find_change(entry, &shown, target) {
+            return Err(refused(&scanned.location(&changed).path(), CHANGED));
+        }
+        self.step(scanned.location(target), source, shown)
+    }
+
+    // The link stays, and the file it leads to is replaced.
+    fn write_behind(&mut self, at: At, target: &Path, source: &Path) -> Result<(), Stop> {
+        let scanned = &self.sides[self.to];
+        let location = std::fs::canonicalize(at.path)
+            .map(|path| Location::real(&path))
+            .map_err(|error| failed(at.path, &error))?;
+        let shown = location.stamp()?;
+        let unchanged = scanned.tree.find(target).is_some_and(|entry| {
+            let leads_there = identity_of(&location.path()).ok();
+            leads_there.as_ref() == scanned.links.get(target) && self.is_shown(entry, &shown)
+        });
+        if !unchanged {
+            return Err(refused(at.path, CHANGED));
+        }
+        self.step(location, Some(source), shown)
+    }
+
+    fn step(
+        &mut self,
+        location: Location,
+        source: Option<&Path>,
+        shown: Stamp,
+    ) -> Result<(), Stop> {
+        // Through links, two rows may be one entry: the second would undo the first.
+        if !self.sides[self.to].links.is_empty() {
+            let path = location.path();
+            let real = path
+                .parent()
+                .and_then(|folder| Some(folder.canonicalize().ok()?.join(path.file_name()?)));
+            if real.is_some_and(|real| !self.reached.insert(real)) {
+                return Err(refused(&path, "Another link leads there too"));
+            }
+        }
+        self.steps.push(Step {
+            location,
+            source: source.map(|source| self.sides[self.to.other()].location(source)),
+            shown,
+        });
+        Ok(())
+    }
+
+    // What `stamp` holds that the scan had not seen, or not as it is now.
+    fn find_change(&self, entry: Option<EntryId>, stamp: &Stamp, target: &Path) -> Option<PathBuf> {
+        let scanned = &self.sides[self.to];
+        let Some(entry) = entry else {
+            let is_folder = matches!(stamp, Stamp::Folder(_));
+            let is_new =
+                *stamp != Stamp::Absent && !self.setting.ignore.is_ignored(target, is_folder);
+            return is_new.then(|| target.to_owned());
+        };
+        let was_followed = scanned.links.contains_key(target);
+        let is_shown = match stamp {
+            Stamp::Link(_) if was_followed => true,
+            stamp => !was_followed && self.is_shown(entry, stamp),
+        };
+        if !is_shown {
+            return Some(target.to_owned());
+        }
+        let Stamp::Folder(children) = stamp else {
+            return None;
+        };
+        children.iter().find_map(|(name, stamp)| {
+            let child = scanned.tree.child(entry, name);
+            self.find_change(child, stamp, &target.join(name))
+        })
+    }
+
+    fn is_shown(&self, entry: EntryId, stamp: &Stamp) -> bool {
+        let tree = &self.sides[self.to].tree;
+        match stamp {
+            Stamp::Absent => true,
+            Stamp::File { size, modified } => {
+                // rclone lists dates its mount may show otherwise.
+                let same_date = tree.root().remote.is_some()
+                    || modified.map(milliseconds) == Some(tree.modified_ms(entry));
+                tree.kind(entry) == Kind::File && tree.size(entry) == *size && same_date
+            }
+            Stamp::Link(target) => tree.link(entry).is_some_and(|link| link.target == *target),
+            Stamp::Folder(_) => tree.kind(entry) == Kind::Folder,
+            Stamp::Special => tree.kind(entry) == Kind::Special,
+            Stamp::Unknown => tree.kind(entry) == Kind::Unreadable,
+        }
+    }
+}
+
+fn open(at: At) -> Result<Directory, Stop> {
+    location::enter(at.folder, at.name, None, || at.path.to_owned())?
+        .ok_or_else(|| refused(at.path, "No longer there"))
+}
+
+fn names(folder: &Directory, path: &Path) -> Result<Vec<OsString>, Stop> {
+    folder.names().map_err(|error| failed(path, &error))
 }

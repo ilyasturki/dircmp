@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,7 @@ impl Trash {
 
     pub fn discard(held: &Path) {
         if let Some(slot) = held.parent() {
-            let _ = files::remove(slot);
+            files::remove_own(slot);
         }
     }
 
@@ -74,12 +75,12 @@ impl Trash {
 impl Drop for Trash {
     fn drop(&mut self) {
         if let Some(session) = &self.session {
-            let _ = files::remove(session);
+            files::remove_own(session);
         }
     }
 }
 
-fn create_private(folder: &Path) -> io::Result<()> {
+pub(super) fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -87,8 +88,13 @@ fn create_private(folder: &Path) -> io::Result<()> {
     builder.create(folder)
 }
 
+pub(super) fn names(folder: &Path) -> impl Iterator<Item = OsString> {
+    let items = fs::read_dir(folder).into_iter().flatten().flatten();
+    items.map(|item| item.file_name())
+}
+
 fn purge_orphans(root: &Path) {
-    for name in files::names(root).unwrap_or_default() {
+    for name in names(root) {
         let owner = name.to_str().and_then(|name| {
             let (process, started) = name.split_once('-')?;
             started.parse::<u64>().ok()?;
@@ -96,13 +102,13 @@ fn purge_orphans(root: &Path) {
         });
         let session = root.join(name);
         if owner.is_some_and(|process| is_orphan(process, &session)) {
-            let _ = files::remove(&session);
+            files::remove_own(&session);
         }
     }
 }
 
 #[cfg(unix)]
-fn is_orphan(process: i32, _session: &Path) -> bool {
+pub(super) fn is_orphan(process: i32, _session: &Path) -> bool {
     let Some(process) = rustix::process::Pid::from_raw(process) else {
         return false;
     };
@@ -111,7 +117,7 @@ fn is_orphan(process: i32, _session: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_orphan(_process: i32, session: &Path) -> bool {
+pub(super) fn is_orphan(_process: i32, session: &Path) -> bool {
     const LONGEST_SESSION: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
     fs::metadata(session)

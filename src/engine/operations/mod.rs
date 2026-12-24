@@ -1,24 +1,26 @@
+mod directory;
 mod files;
 mod history;
+mod location;
 mod operation;
 mod plan;
+mod staging;
 mod trash;
 
 use std::collections::VecDeque;
-use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use history::History;
+use staging::Stagings;
 use trash::Trash;
 
 pub use operation::{Operation, Removal};
+pub(crate) use staging::is_staging;
 
 use super::{Matcher, Pair, Stop, Task};
-
-const STAGING: &str = ".dircmp-";
 
 #[derive(Clone, Debug)]
 pub struct Setting {
@@ -57,11 +59,13 @@ pub struct Operations {
 }
 
 impl Operations {
-    pub fn start(cache: PathBuf) -> Self {
+    pub fn start(cache: PathBuf, data: &Path) -> Self {
+        let mut stagings = Stagings::open(data);
         let (requests, received) = channel();
         let (sender, outcomes) = channel();
         let worker = thread::spawn(move || {
-            let mut history = History::new(Trash::open(&cache));
+            stagings.remove_left_behind();
+            let mut history = History::new(Trash::open(&cache), stagings);
             let mut swaps = 0;
             for request in received {
                 let effect = match request {
@@ -158,10 +162,4 @@ impl Drop for Operations {
             let _ = worker.join();
         }
     }
-}
-
-pub(crate) fn is_staging(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix(STAGING)?.split_once('-'))
-        .is_some_and(|(process, _)| process == std::process::id().to_string())
 }

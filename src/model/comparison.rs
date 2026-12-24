@@ -97,6 +97,10 @@ pub struct Patch {
 impl Comparison {
     pub const ROOT: NodeId = NodeId(0);
 
+    pub(crate) fn shared_trees(&self) -> Sides<Arc<Tree>> {
+        self.trees.clone()
+    }
+
     pub fn new(trees: Sides<Arc<Tree>>, options: CompareOptions) -> Self {
         Self {
             nodes_by_entry: Sides::from_fn(|side| vec![Self::ROOT; trees[side].len() + 1]),
