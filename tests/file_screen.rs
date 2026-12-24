@@ -220,6 +220,20 @@ fn what_cannot_be_diffed_is_said_in_plain_words() {
 
 #[cfg(unix)]
 #[test]
+fn a_file_replaced_by_a_special_one_is_not_read() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
+    screen.wait_for("hunk 1 of 1");
+
+    let path = sandbox.path("right/file.txt");
+    std::fs::remove_file(&path).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(path).unwrap();
+    screen.press("r");
+    screen.wait_for("The right side is not a regular file");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_that_cannot_be_read_is_named() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -31,6 +31,7 @@
 ### Performance
 
 - `dircmp diff` and the change counts finish quickly on large rewritten files
+- The file diff stays quick on very large files and long lines: opening, moving and copying a hunk no longer slow down with the size
 
 ## [1.5.2] - 2026-06-02
 
