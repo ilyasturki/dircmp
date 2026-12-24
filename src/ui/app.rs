@@ -1,5 +1,5 @@
 use std::io;
-use std::process::Command as Program;
+use std::process::{Command as Program, ExitStatus};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
@@ -134,6 +134,9 @@ impl App {
         let Some(view) = self.views.last_mut() else {
             return;
         };
+        if view.intercept(key) {
+            return;
+        }
         let command = view.mode().and_then(|mode| {
             self.shortcuts
                 .read(key, mode, &self.shared.keymap, Instant::now())
@@ -183,7 +186,18 @@ impl App {
                     );
                 }
             }
-            Action::Run(program) => self.run(program, terminal)?,
+            Action::Run(mut program) => {
+                self.run(&mut program, terminal)?;
+            }
+            Action::Edit(mut editor) => {
+                if let Some(status) = self.run(&mut editor, terminal)?
+                    && !status.success()
+                {
+                    let program = editor.get_program().display();
+                    self.shared
+                        .show_toast(format!("The editor {program} failed ({status})"));
+                }
+            }
         }
         Ok(())
     }
@@ -197,16 +211,21 @@ impl App {
         }
     }
 
-    fn run(&mut self, mut program: Program, terminal: &mut Terminal) -> io::Result<()> {
+    fn run(
+        &mut self,
+        program: &mut Program,
+        terminal: &mut Terminal,
+    ) -> io::Result<Option<ExitStatus>> {
         let result = terminal.suspend(|| program.status())?;
         self.signals.forget_interrupt();
-        if let Err(error) = result {
-            self.shared.show_toast(format!(
-                "Failed to run: {} ({error})",
-                program.get_program().display()
-            ));
-        }
-        Ok(())
+        Ok(result
+            .inspect_err(|error| {
+                self.shared.show_toast(format!(
+                    "Failed to run: {} ({error})",
+                    program.get_program().display()
+                ));
+            })
+            .ok())
     }
 
     fn draw(&mut self, terminal: &mut Terminal) -> io::Result<()> {

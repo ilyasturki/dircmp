@@ -1,14 +1,35 @@
+mod line;
+mod load;
+mod scroll;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::Command as Program;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Action, Canvas, Context, Shared, View, dialogs, widgets};
+use self::load::{Content, Document};
+use self::scroll::{Position, Rows};
+use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
 use crate::command::Command;
+use crate::diff::{self, Layout, Row, Words};
+use crate::engine::Stop;
 use crate::model::NodeId;
 use crate::settings::{FILE_HINTS, Mode};
 use crate::side::{Side, Sides};
 use crate::{text, theme};
+
+const CONTEXT: usize = 3;
+const CACHED_LINES: usize = 4096;
+const ANSWER_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug)]
 pub struct FilePair {
@@ -18,12 +39,497 @@ pub struct FilePair {
 
 pub struct FileScreen {
     pair: FilePair,
+    content: Option<Content>,
+    job: Option<Job<Result<Content, Stop>>>,
+    // None, or behind the engine's: the files are to be read again.
+    read_at: Option<u64>,
+    edited: bool,
+    layout: Layout,
+    context: usize,
+    wrap: bool,
+    hunk: usize,
+    line: Option<usize>,
+    top: Position,
+    reveal: bool,
+    pending: Option<char>,
+    columns: usize,
+    height: usize,
+    breaks: Breaks,
+    words: HashMap<(usize, usize), Rc<Words>>,
+}
+
+#[derive(Default)]
+struct Breaks(HashMap<(Side, usize), Rc<[usize]>>);
+
+impl Breaks {
+    fn of(&mut self, document: &Document, side: Side, line: usize, columns: usize) -> Rc<[usize]> {
+        if self.0.len() >= CACHED_LINES {
+            self.0.clear();
+        }
+        self.0
+            .entry((side, line))
+            .or_insert_with(|| line::breaks(document.texts[side].shown(line), columns).into())
+            .clone()
+    }
+
+    fn height(
+        &mut self,
+        document: &Document,
+        layout: &Layout,
+        columns: usize,
+        row: usize,
+    ) -> usize {
+        let Row::Lines { left, right, .. } = layout.row(&document.blocks, row) else {
+            return 1;
+        };
+        [(Side::Left, left), (Side::Right, right)]
+            .into_iter()
+            .filter_map(|(side, line)| Some(self.of(document, side, line?, columns).len()))
+            .max()
+            .unwrap_or(1)
+    }
 }
 
 impl FileScreen {
     pub fn new(pair: FilePair) -> Self {
-        Self { pair }
+        Self {
+            pair,
+            content: None,
+            job: None,
+            read_at: None,
+            edited: false,
+            layout: Layout::default(),
+            context: CONTEXT,
+            wrap: false,
+            hunk: 0,
+            line: None,
+            top: Position::default(),
+            reveal: true,
+            pending: None,
+            columns: 0,
+            height: 0,
+            breaks: Breaks::default(),
+            words: HashMap::new(),
+        }
     }
+
+    fn document(&self) -> Option<&Document> {
+        match &self.content {
+            Some(Content::Diff(document)) => Some(document),
+            _ => None,
+        }
+    }
+
+    fn relayout(&mut self) {
+        self.layout = match self.document() {
+            Some(document) => Layout::new(
+                &document.blocks,
+                document.texts[Side::Left].len(),
+                self.context,
+            ),
+            None => Layout::default(),
+        };
+        let hunks = self.document().map_or(0, |document| document.blocks.len());
+        self.hunk = self.hunk.min(hunks.saturating_sub(1));
+        let changed = self.layout.changed_rows();
+        self.line = self
+            .line
+            .filter(|_| changed > 0)
+            .map(|line| line.min(changed - 1));
+        self.reveal = true;
+    }
+
+    fn set_context(&mut self, context: usize) {
+        self.context = context;
+        // The old app scrolled once before its rows changed and once after.
+        self.reveal = true;
+        self.settle_scroll();
+        self.relayout();
+    }
+
+    fn focused_rows(&self) -> Option<(usize, usize)> {
+        if self.layout.is_empty() {
+            return None;
+        }
+        Some(match self.line {
+            Some(line) => {
+                let (_, row) = self.layout.changed_row(line);
+                (row, row)
+            }
+            None => {
+                let rows = self.layout.block_rows(self.hunk);
+                (rows.start, rows.end - 1)
+            }
+        })
+    }
+
+    fn with_rows<T>(
+        &mut self,
+        use_rows: impl FnOnce(&mut Rows<&mut dyn FnMut(usize) -> usize>) -> T,
+    ) -> Option<T> {
+        let Some(Content::Diff(document)) = &self.content else {
+            return None;
+        };
+        let (layout, breaks) = (&self.layout, &mut self.breaks);
+        let (wrap, columns) = (self.wrap, self.columns);
+        let mut height = |row| {
+            if wrap {
+                breaks.height(document, layout, columns, row)
+            } else {
+                1
+            }
+        };
+        Some(use_rows(&mut Rows {
+            count: layout.len(),
+            height: &mut height,
+        }))
+    }
+
+    fn settle_scroll(&mut self) {
+        let focused = self.focused_rows();
+        let (top, window, context) = (self.top, self.height, self.context);
+        let reveal = std::mem::take(&mut self.reveal);
+        let top = self.with_rows(|rows| {
+            let top = rows.clamp(top);
+            match focused {
+                Some((first, last)) if reveal => {
+                    let last = rows.clamp(Position {
+                        row: last,
+                        sub: usize::MAX,
+                    });
+                    let first = Position { row: first, sub: 0 };
+                    rows.reveal(top, first, last, window.max(1), context)
+                }
+                _ => top,
+            }
+        });
+        self.top = top.unwrap_or_default();
+    }
+
+    fn scroll(&mut self, key: char) {
+        let (top, window) = (self.top, self.height.max(1));
+        let Some((first, _)) = self.focused_rows() else {
+            return;
+        };
+        let first = Position { row: first, sub: 0 };
+        let top = self.with_rows(|rows| match key {
+            'z' => rows.back(first, window / 2),
+            't' => first,
+            'b' => rows.back(first, window - 1),
+            'e' => rows.forward(top, 1).min(rows.bottom(window)),
+            _ => rows.back(top, 1),
+        });
+        self.top = top.unwrap_or(self.top);
+    }
+
+    fn go(&mut self, to: impl FnOnce(usize) -> usize) {
+        let (current, count) = match self.line {
+            Some(line) => (line, self.layout.changed_rows()),
+            None => (
+                self.hunk,
+                self.document().map_or(0, |document| document.blocks.len()),
+            ),
+        };
+        if count == 0 {
+            return;
+        }
+        let next = to(current).min(count - 1);
+        if next != current {
+            match &mut self.line {
+                Some(line) => *line = next,
+                None => self.hunk = next,
+            }
+            self.reveal = true;
+        }
+    }
+
+    fn toggle_line_mode(&mut self) {
+        if self.line.take().is_none() && self.layout.changed_rows() > 0 {
+            self.line = Some(self.layout.changed_before(self.hunk));
+        }
+        self.reveal = true;
+    }
+
+    fn edit(&mut self, context: &mut Context) {
+        let side = context.shared.focus;
+        let path = &self.pair.paths[side];
+        if !path.exists() {
+            let other = side.other().label();
+            return context.shared.show_toast(format!("Only exists on {other}"));
+        }
+        let editor = ["EDITOR", "VISUAL"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|value| value.to_string_lossy().into_owned())
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_default();
+        let mut words = editor.split_whitespace().map(OsString::from);
+        let Some(program) = words.next() else {
+            return context
+                .shared
+                .show_toast("No editor set: $EDITOR and $VISUAL are empty");
+        };
+        let mut program = Program::new(program);
+        program.args(words).arg(path);
+        context.push(Action::Edit(program));
+        self.edited = true;
+    }
+
+    fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
+        let focused = self.focused_rows();
+        let Some(Content::Diff(document)) = &self.content else {
+            return;
+        };
+        let height = usize::from(panels[Side::Left].height);
+        let mut row = self.top.row;
+        let mut sub = self.top.sub;
+        let mut screen = 0;
+        while screen < height && row < self.layout.len() {
+            let in_focus = focused.is_some_and(|(first, last)| (first..=last).contains(&row));
+            match self.layout.row(&document.blocks, row) {
+                Row::Header { skipped } => {
+                    for panel in panels.as_ref().into_array() {
+                        header(buffer, *panel, screen as u16, skipped);
+                    }
+                    screen += 1;
+                }
+                Row::Lines {
+                    left,
+                    right,
+                    changed,
+                } => {
+                    let lines = Sides::new(left, right);
+                    let breaks = Sides::from_fn(|side| match lines[side] {
+                        Some(line) if self.wrap => {
+                            Some(self.breaks.of(document, side, line, self.columns))
+                        }
+                        _ => None,
+                    });
+                    let words = match (changed, left, right) {
+                        (true, Some(left), Some(right)) => {
+                            Some(document.words.get(&(left, right)).map_or_else(
+                                || cached_words(&mut self.words, document, left, right),
+                                |words| Rc::new(words.clone()),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    let rows = breaks
+                        .as_ref()
+                        .into_array()
+                        .into_iter()
+                        .filter_map(|breaks| Some(breaks.as_ref()?.len()))
+                        .max()
+                        .unwrap_or(1);
+                    while sub < rows && screen < height {
+                        for side in Side::ALL {
+                            let shown = lines[side].and_then(|number| {
+                                let text = document.texts[side].shown(number);
+                                let (from, to) = match &breaks[side] {
+                                    Some(breaks) => (
+                                        *breaks.get(sub)?,
+                                        breaks.get(sub + 1).copied().unwrap_or(text.len()),
+                                    ),
+                                    None => (0, text.len()),
+                                };
+                                Some((number, text, from, to))
+                            });
+                            let color = match (changed, shown.is_some(), lines[side.other()]) {
+                                (false, _, _) => None,
+                                (true, false, _) => Some(theme::ERROR_TEXT),
+                                (true, true, None) if side == Side::Right => {
+                                    Some(theme::DIFF_ADDED_LINE)
+                                }
+                                (true, true, _) => Some(theme::DIFF_REMOVED_LINE),
+                            };
+                            let changed = words.as_ref().map_or(&[][..], |words| match side {
+                                Side::Left => &words.left,
+                                Side::Right => &words.right,
+                            });
+                            let cell = Cell {
+                                number: shown.filter(|_| sub == 0).map(|shown| shown.0 + 1),
+                                piece: shown.map(|(_, text, from, to)| line::Piece {
+                                    line: text,
+                                    from,
+                                    to,
+                                    changed,
+                                    cut_mark: !self.wrap,
+                                }),
+                                color,
+                                focused_side: side == focus,
+                                in_focus,
+                            };
+                            cell.draw(buffer, panels[side], screen as u16, gutter, self.columns);
+                        }
+                        sub += 1;
+                        screen += 1;
+                    }
+                }
+            }
+            row += 1;
+            sub = 0;
+        }
+    }
+
+    fn footer(&self, buffer: &mut Buffer, area: Rect, shared: &Shared) {
+        let position = match (self.line, self.document()) {
+            (Some(line), Some(_)) => {
+                format!(" LINE {} of {}", line + 1, self.layout.changed_rows())
+            }
+            (None, Some(document)) => {
+                format!(" hunk {} of {}", self.hunk + 1, document.blocks.len())
+            }
+            _ => String::new(),
+        };
+        let keymap = &shared.keymap;
+        let right = match shared.toast() {
+            Some(toast) => Line::from(Span::styled(text::escape(toast), theme::dim())),
+            None => {
+                let wrap = keymap.help_key("fileDiffToggleWrap");
+                let keys = [
+                    keymap.help_key("fileDiffIncreaseContext"),
+                    keymap.help_key("fileDiffDecreaseContext"),
+                ];
+                let keys = keys
+                    .into_iter()
+                    .filter(|key| !key.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let bracketed = |key: &str| match key {
+                    "" => String::new(),
+                    key => format!(" ({key})"),
+                };
+                let wrap_style = if self.wrap {
+                    Style::new().fg(theme::STATUS_BAR_MODE)
+                } else {
+                    theme::dim()
+                };
+                Line::from(vec![
+                    Span::styled(format!("wrap{} ", bracketed(wrap)), wrap_style),
+                    Span::styled(
+                        format!("context {}{} ", self.context, bracketed(&keys)),
+                        theme::dim(),
+                    ),
+                ])
+            }
+        };
+        let width = (right.width() as u16).min(area.width);
+        buffer.set_stringn(
+            area.x,
+            area.y,
+            position,
+            usize::from(area.width - width),
+            theme::dim(),
+        );
+        buffer.set_line(area.x + area.width - width, area.y, &right, width);
+    }
+}
+
+fn cached_words(
+    cache: &mut HashMap<(usize, usize), Rc<Words>>,
+    document: &Document,
+    left: usize,
+    right: usize,
+) -> Rc<Words> {
+    if cache.len() >= CACHED_LINES {
+        cache.clear();
+    }
+    cache
+        .entry((left, right))
+        .or_insert_with(|| {
+            let lines = [
+                document.texts[Side::Left].shown(left),
+                document.texts[Side::Right].shown(right),
+            ];
+            let short = lines.iter().all(|line| line.len() < load::LONG_LINE);
+            Rc::new(if short {
+                diff::words(lines[0], lines[1])
+            } else {
+                Words::default()
+            })
+        })
+        .clone()
+}
+
+fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
+    let width = usize::from(panel.width);
+    let label = match skipped {
+        0 => String::new(),
+        1 => " 1 unchanged line ".to_owned(),
+        _ => format!(" {skipped} unchanged lines "),
+    };
+    let bar = width.saturating_sub(label.len());
+    let line = format!(
+        "{}{label}{}",
+        "─".repeat(bar / 2),
+        "─".repeat(bar - bar / 2)
+    );
+    let style = Style::new().fg(theme::DIM_TEXT);
+    buffer.set_stringn(panel.x, panel.y + row, line, width, style);
+}
+
+struct Cell<'a> {
+    number: Option<usize>,
+    piece: Option<line::Piece<'a>>,
+    color: Option<ratatui::style::Color>,
+    focused_side: bool,
+    in_focus: bool,
+}
+
+impl Cell<'_> {
+    fn draw(&self, buffer: &mut Buffer, panel: Rect, row: u16, gutter: usize, columns: usize) {
+        let mut style = Style::new();
+        if let Some(color) = self.color {
+            style = style.fg(color);
+        }
+        if self.in_focus {
+            style = if self.focused_side {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style.bg(theme::DIM_SELECTED_BACKGROUND)
+            };
+        }
+        let width = usize::from(panel.width).min(gutter + 2 + columns);
+        let y = panel.y + row;
+        buffer.set_stringn(panel.x, y, " ".repeat(width), width, style);
+        let gutter_style = if self.focused_side {
+            style.fg(theme::DIFF_GUTTER_FOCUSED)
+        } else {
+            style.add_modifier(Modifier::DIM)
+        };
+        let number = self
+            .number
+            .map_or(String::new(), |number| number.to_string());
+        let shown = format!("{number:>gutter$}│");
+        buffer.set_stringn(panel.x, y, shown, width, gutter_style);
+        if let Some(piece) = &self.piece
+            && width > gutter + 2
+        {
+            let x = panel.x + (gutter + 2) as u16;
+            line::draw(buffer, x, y, width - gutter - 2, piece, style);
+        }
+    }
+}
+
+// A long path keeps its end, where the file's name is.
+fn keep_end(path: &str, columns: usize) -> String {
+    if text::width(path) <= columns {
+        return path.to_owned();
+    }
+    if columns == 0 {
+        return String::new();
+    }
+    let mut used = 1;
+    let start = path
+        .grapheme_indices(true)
+        .rev()
+        .take_while(|(_, cluster)| {
+            used += text::width(cluster);
+            used <= columns
+        })
+        .last()
+        .map_or(path.len(), |(start, _)| start);
+    format!("…{}", &path[start..])
 }
 
 impl View for FileScreen {
@@ -43,16 +549,52 @@ impl View for FileScreen {
             height: area.height.saturating_sub(bars),
             ..area
         };
-        for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
-            let title = self.pair.paths[side].to_string_lossy();
-            let focused = canvas.on_top && shared.focus == side;
-            widgets::panel(
-                canvas.buffer,
-                panel,
-                &text::escape(&title),
-                theme::border(focused),
-            );
+        let inner = {
+            let [left, right] = widgets::halves(panels);
+            let inner = [(Side::Left, left), (Side::Right, right)].map(|(side, panel)| {
+                let title = text::escape(&self.pair.paths[side].to_string_lossy()).into_owned();
+                let title = keep_end(&title, usize::from(panel.width.saturating_sub(5)));
+                let color = theme::border(shared.focus == side);
+                widgets::panel(canvas.buffer, panel, &title, color)
+            });
+            Sides::new(inner[0], inner[1])
+        };
+
+        let digits = |number: usize| number.checked_ilog10().map_or(1, |log| log as usize + 1);
+        let gutter = digits(self.layout.last_line());
+        let columns = usize::from(inner[Side::Right].width).saturating_sub(gutter + 2);
+        let height = usize::from(inner[Side::Left].height);
+        if (columns, height) != (self.columns, self.height) {
+            if columns != self.columns {
+                self.breaks = Breaks::default();
+            }
+            (self.columns, self.height) = (columns, height);
+            self.reveal = true;
         }
+
+        let message = match &self.content {
+            None => Some("Loading..."),
+            Some(Content::Message(message)) => Some(message.as_str()),
+            Some(Content::Diff(_)) => None,
+        };
+        match message {
+            Some(message) => widgets::centered(
+                canvas.buffer,
+                // A row above the middle of an even height, as the old app centred.
+                Rect {
+                    height: inner[Side::Left].height.saturating_sub(1).max(1),
+                    ..inner[Side::Left]
+                }
+                .intersection(inner[Side::Left]),
+                &text::escape(message),
+                Style::new().fg(theme::WARNING),
+            ),
+            None => {
+                self.settle_scroll();
+                self.draw_rows(canvas.buffer, inner, gutter, shared.focus);
+            }
+        }
+
         let line = |index| {
             Rect {
                 y: area.y + panels.height + index,
@@ -61,26 +603,93 @@ impl View for FileScreen {
             }
             .intersection(area)
         };
-        let toast = text::escape(shared.toast().unwrap_or_default());
         if !line(0).is_empty() {
-            widgets::between(canvas.buffer, line(0), &Line::default(), &toast);
+            self.footer(canvas.buffer, line(0), shared);
         }
         if shared.config.show_hints && !line(1).is_empty() {
             widgets::hints(canvas.buffer, line(1), &shared.keymap, FILE_HINTS);
         }
     }
 
+    fn intercept(&mut self, key: KeyEvent) -> bool {
+        let leaves_line_mode = self.line.is_some() && key.code == KeyCode::Esc;
+        if leaves_line_mode {
+            self.toggle_line_mode();
+        }
+        leaves_line_mode
+    }
+
     fn command(&mut self, command: Command, context: &mut Context) {
+        self.pending = None;
         match command {
             Command::CloseFile => context.push(Action::Close),
             Command::FocusSide(side) => context.shared.focus = side,
             Command::SwitchPanel => context.shared.focus = context.shared.focus.other(),
+            Command::ToggleDiffWrap => {
+                self.wrap = !self.wrap;
+                self.top.sub = 0;
+                self.reveal = true;
+            }
+            Command::ToggleLineMode => self.toggle_line_mode(),
+            Command::IncreaseDiffContext => self.set_context(self.context.saturating_add(1)),
+            Command::DecreaseDiffContext => self.set_context(self.context.saturating_sub(1)),
+            Command::Refresh => self.read_at = None,
+            Command::OpenInEditor => self.edit(context),
             _ => {
                 if let Some(dialog) = dialogs::open(command, context.shared) {
                     context.push(Action::Open(dialog));
                 }
             }
         }
+    }
+
+    fn key(&mut self, key: KeyEvent, _context: &mut Context) {
+        let pending = self.pending.take();
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char(char @ ('e' | 'y')) if control => self.scroll(char),
+            _ if control || key.modifiers.contains(KeyModifiers::ALT) => {}
+            KeyCode::Char(char @ ('z' | 't' | 'b')) if pending == Some('z') => self.scroll(char),
+            KeyCode::Char('z') => self.pending = Some('z'),
+            KeyCode::Char('j') | KeyCode::Down => self.go(|at| at + 1),
+            KeyCode::Char('k') | KeyCode::Up => self.go(|at| at.saturating_sub(1)),
+            KeyCode::Char('G') => self.go(|_| usize::MAX),
+            KeyCode::Char('g') if self.line.is_some() || pending == Some('g') => self.go(|_| 0),
+            KeyCode::Char('g') => self.pending = Some('g'),
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self, context: &mut Context) -> bool {
+        if std::mem::take(&mut self.edited) {
+            self.read_at = None;
+            if let Some(node) = self.pair.node {
+                context.shared.refresh(node);
+            }
+        }
+        let version = context.shared.disk_version();
+        if self.read_at != Some(version) {
+            self.read_at = Some(version);
+            let paths = self.pair.paths.clone();
+            let jobs = &context.shared.jobs;
+            self.job = Some(jobs.start(move |task| load::load(&paths, task)));
+        }
+        let Some(result) = self.job.as_ref().and_then(Job::poll) else {
+            return false;
+        };
+        self.job = None;
+        if let Ok(content) = result {
+            self.content = Some(content);
+            self.breaks = Breaks::default();
+            self.words.clear();
+            self.relayout();
+        }
+        true
+    }
+
+    // The loop misses a job that ends before it looks for one, so a pending answer is a deadline.
+    fn deadline(&self) -> Option<Instant> {
+        self.job.as_ref().map(|_| Instant::now() + ANSWER_POLL)
     }
 
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {

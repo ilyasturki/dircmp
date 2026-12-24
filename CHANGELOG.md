@@ -19,6 +19,10 @@
 - Copies keep the modification time, and saving a hunk keeps the file's permissions
 - A symlink in the way of a copy is replaced itself, never written through
 - Quitting during a copy finishes it first
+- The file diff stays on screen after `$EDITOR` closes, and says when no editor is set or it fails
+- Tabs, wide characters and control characters no longer break the rows of the file diff
+- A missing, unreadable or special file gets a plain message in the file diff
+- Messages show when two files are compared from the command line
 
 ### Performance
 

@@ -16,6 +16,7 @@ pub enum Action {
     Quit,
     Command(Command),
     Run(Program),
+    Edit(Program),
 }
 
 pub struct Context<'a> {
@@ -44,6 +45,11 @@ pub trait View {
     }
 
     fn command(&mut self, _command: Command, _context: &mut Context) {}
+
+    // True: the key is used up before any shortcut reads it.
+    fn intercept(&mut self, _key: KeyEvent) -> bool {
+        false
+    }
 
     fn key(&mut self, _key: KeyEvent, _context: &mut Context) {}
 

@@ -1,0 +1,123 @@
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::diff::{self, Block, Words};
+use crate::engine::{Stop, Task};
+use crate::side::{Side, Sides};
+
+const MAX_SIZE: u64 = 200_000_000;
+// Word differences of longer lines are worked out here, off the screen thread.
+pub const LONG_LINE: usize = 4096;
+const MAX_WORDS_LINE: usize = 4_000_000;
+
+pub struct Text {
+    pub bytes: Vec<u8>,
+    starts: Vec<usize>,
+}
+
+impl Text {
+    fn new(bytes: Vec<u8>) -> Self {
+        let mut starts = vec![0];
+        let mut end = 0;
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            end += line.len();
+            starts.push(end);
+        }
+        Self { bytes, starts }
+    }
+
+    pub fn len(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    pub fn line(&self, index: usize) -> &[u8] {
+        &self.bytes[self.starts[index]..self.starts[index + 1]]
+    }
+
+    pub fn shown(&self, index: usize) -> &[u8] {
+        let line = self.line(index);
+        line.strip_suffix(b"\n").unwrap_or(line)
+    }
+}
+
+pub struct Document {
+    pub texts: Sides<Text>,
+    pub blocks: Vec<Block>,
+    pub words: HashMap<(usize, usize), Words>,
+}
+
+pub enum Content {
+    Diff(Document),
+    Message(String),
+}
+
+pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
+    let mut contents = Sides::new(Vec::new(), Vec::new());
+    for side in Side::ALL {
+        match read(&paths[side], side) {
+            Ok(bytes) => contents[side] = bytes,
+            Err(message) => return Ok(Content::Message(message)),
+        }
+        task.check()?;
+    }
+    if Side::ALL
+        .into_iter()
+        .any(|side| diff::is_binary(&contents[side]))
+    {
+        return Ok(Content::Message("Binary file — cannot display diff".into()));
+    }
+    let texts = contents.map(Text::new);
+    let [left, right] = texts
+        .as_ref()
+        .map(|text| {
+            (0..text.len())
+                .map(|line| text.line(line))
+                .collect::<Vec<_>>()
+        })
+        .into_array();
+    let blocks = diff::diff_lines(&left, &right, task)?;
+    if blocks.is_empty() {
+        return Ok(Content::Message("Files are identical".into()));
+    }
+    let mut words = HashMap::new();
+    for block in &blocks {
+        for (left, right) in block.left.clone().zip(block.right.clone()) {
+            let lines = [
+                texts[Side::Left].shown(left),
+                texts[Side::Right].shown(right),
+            ];
+            let longest = lines[0].len().max(lines[1].len());
+            if (LONG_LINE..=MAX_WORDS_LINE).contains(&longest) {
+                task.check()?;
+                words.insert((left, right), diff::words(lines[0], lines[1]));
+            }
+        }
+    }
+    Ok(Content::Diff(Document {
+        texts,
+        blocks,
+        words,
+    }))
+}
+
+fn read(path: &Path, side: Side) -> Result<Vec<u8>, String> {
+    let failed = |error: io::Error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            format!("The {} file no longer exists", side.label())
+        } else {
+            format!("Cannot read the {} file: {error}", side.label())
+        }
+    };
+    // A pipe or a device would block the read for ever.
+    let metadata = std::fs::metadata(path).map_err(failed)?;
+    if metadata.is_dir() {
+        Err(format!("The {} side is a folder", side.label()))
+    } else if !metadata.is_file() {
+        Err(format!("The {} side is not a regular file", side.label()))
+    } else if metadata.len() > MAX_SIZE {
+        Err("File too large to diff inline".into())
+    } else {
+        std::fs::read(path).map_err(failed)
+    }
+}
