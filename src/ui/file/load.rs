@@ -61,7 +61,7 @@ pub struct Document {
 }
 
 impl Document {
-    /// Which of two lines with the same text lacks its newline, and where the note saying so wraps.
+    /// Which of two lines with the same text lacks its newline, and where the note about it wraps.
     pub fn unended(
         &self,
         left: Option<usize>,
@@ -180,8 +180,7 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop>
     })
 }
 
-// A last line with no ending is the same line as one the other file goes on after: no copy could
-// tell them apart. Not when both files end on that text, where only the ending differs, if at all.
+// An unended last line takes a matching ending from the other file, unless both end on its text.
 fn ended_last_line<'a>(lines: &[&'a [u8]], others: &[&'a [u8]]) -> Option<&'a [u8]> {
     let (&last, above) = lines.split_last()?;
     if last.ends_with(b"\n") {
