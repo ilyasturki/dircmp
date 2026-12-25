@@ -6,6 +6,7 @@ mod operations;
 mod reason;
 mod scan;
 mod task;
+mod third;
 mod workers;
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ pub use ignore::Matcher;
 pub use operations::{Kept, Operation, Operations, Outcome, PairChange, Removal, Setting};
 pub use scan::{ScanOptions, scan, scan_names};
 pub use task::{Stop, Task};
+pub use third::{Beside, dated, exchange, read_third, redate, refresh_paths, swap};
 pub use workers::for_each;
 
 pub(crate) use folder::Identity;

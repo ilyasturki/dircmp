@@ -4,25 +4,27 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::beside::{self, Beside};
 use crate::diff::{self, Block, Words};
 use crate::engine::{Stop, Task};
 use crate::line;
 use crate::remote;
 use crate::side::{Side, Sides};
 
-const MAX_SIZE: u64 = 200_000_000;
+pub const MAX_SIZE: u64 = 200_000_000;
 // Word differences of longer lines are worked out here, off the screen thread.
 pub const LONG_LINE: usize = 4096;
 const MAX_WORDS_LINE: usize = 4_000_000;
 pub const UNENDED: &[u8] = b"no newline at end of file";
 
+#[derive(Clone)]
 pub struct Text {
     pub bytes: Arc<Vec<u8>>,
-    starts: Vec<usize>,
+    starts: Arc<Vec<usize>>,
 }
 
 impl Text {
-    fn new(bytes: Vec<u8>) -> Self {
+    pub fn new(bytes: Vec<u8>) -> Self {
         let mut starts = vec![0];
         let mut end = 0;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
@@ -31,7 +33,7 @@ impl Text {
         }
         Self {
             bytes: Arc::new(bytes),
-            starts,
+            starts: Arc::new(starts),
         }
     }
 
@@ -51,6 +53,10 @@ impl Text {
     pub fn shown(&self, index: usize) -> &[u8] {
         let line = self.line(index);
         line.strip_suffix(b"\n").unwrap_or(line)
+    }
+
+    pub fn lines(&self) -> Vec<&[u8]> {
+        (0..self.len()).map(|line| self.line(line)).collect()
     }
 }
 
@@ -103,18 +109,35 @@ pub enum Content {
 }
 
 pub struct Loaded {
+    pub paths: Sides<PathBuf>,
     // Where each file really was before it was read, links followed.
     pub real: Sides<PathBuf>,
     pub content: Content,
+    // Against the third file as it was last read.
+    pub beside: Option<Beside>,
 }
 
-pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Loaded, Stop> {
+pub fn load(paths: &Sides<PathBuf>, third: Option<&Text>, task: &Task) -> Result<Loaded, Stop> {
     let real = Sides::from_fn(|side| {
         let path = &paths[side];
         path.canonicalize().unwrap_or_else(|_| path.clone())
     });
     let content = compare(paths, task)?;
-    Ok(Loaded { real, content })
+    let beside = match (&content, third) {
+        (Content::Diff(document), Some(third)) => Some(beside::hunks(
+            &document.texts,
+            &document.blocks,
+            third,
+            task,
+        )?),
+        _ => None,
+    };
+    Ok(Loaded {
+        paths: paths.clone(),
+        real,
+        content,
+        beside,
+    })
 }
 
 fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
@@ -146,18 +169,7 @@ fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
 
 pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop> {
     let texts = contents.map(Text::new);
-    let mut lines = texts.as_ref().map(|text| {
-        (0..text.len())
-            .map(|line| text.line(line))
-            .collect::<Vec<_>>()
-    });
-    let ended = Sides::from_fn(|side| ended_last_line(&lines[side], &lines[side.other()]));
-    for side in Side::ALL {
-        if let (Some(last), Some(ended)) = (lines[side].last_mut(), ended[side]) {
-            *last = ended;
-        }
-    }
-    let [left, right] = lines.into_array();
+    let [left, right] = with_endings(texts.as_ref()).into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;
     let mut words = HashMap::new();
     for block in &blocks {
@@ -180,8 +192,19 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop>
     })
 }
 
+pub fn with_endings(texts: Sides<&Text>) -> Sides<Vec<&[u8]>> {
+    let mut lines = texts.map(Text::lines);
+    let ended = Sides::from_fn(|side| ended_last_line(&lines[side], &lines[side.other()]));
+    for side in Side::ALL {
+        if let (Some(last), Some(ended)) = (lines[side].last_mut(), ended[side]) {
+            *last = ended;
+        }
+    }
+    lines
+}
+
 // An unended last line takes a matching ending from the other file, unless both end on its text.
-fn ended_last_line<'a>(lines: &[&'a [u8]], others: &[&'a [u8]]) -> Option<&'a [u8]> {
+pub fn ended_last_line<'a>(lines: &[&'a [u8]], others: &[&'a [u8]]) -> Option<&'a [u8]> {
     let (&last, above) = lines.split_last()?;
     if last.ends_with(b"\n") {
         return None;

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::command::Motion;
-use crate::model::{Comparison, Filter, NodeId, Sort, Status};
+use crate::model::{Comparison, Filter, NodeId, Sort};
 use crate::side::Side;
 use crate::text;
 use crate::ui::{Job, Jobs};
@@ -452,7 +452,7 @@ fn next_change(
 ) -> Result<Option<NodeId>, TooFar> {
     let query = fold(&listing.query);
     let kept = |id| {
-        listing.filter.matches(comparison.status(id))
+        comparison.passes(listing.filter, id)
             && (query.is_empty()
                 || std::iter::successors(Some(id), |&id| comparison.parent(id))
                     .filter(|&id| id != Comparison::ROOT)
@@ -481,10 +481,10 @@ fn next_change(
     loop {
         while let Some(id) = stack.pop() {
             if comparison.is_folder(id) {
-                if comparison.counts(id).total() > 0 {
+                if comparison.differences(id) > 0 {
                     stack.extend(in_turn(children(id)?));
                 }
-            } else if comparison.status(id) != Status::Identical && kept(id) {
+            } else if comparison.differences(id) > 0 && kept(id) {
                 return Ok(Some(id));
             }
         }
@@ -537,7 +537,7 @@ fn matching(comparison: &Comparison, listing: &Listing) -> Vec<Row> {
     for (index, row) in every.iter().enumerate().rev() {
         inside.resize((row.depth + 2).max(inside.len()), (false, false));
         let (holds_match, holds_kept) = std::mem::take(&mut inside[row.depth + 1]);
-        let filtered = holds_match || filter.matches(comparison.status(row.id));
+        let filtered = holds_match || comparison.passes(*filter, row.id);
         kept[index] = holds_kept || (filtered && named[index]);
         inside[row.depth].0 |= filtered;
         inside[row.depth].1 |= kept[index];

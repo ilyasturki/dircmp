@@ -8,7 +8,8 @@ use crate::support::Sandbox;
 #[cfg(target_os = "linux")]
 use crate::support::{Answer, finish};
 
-const USAGE: &str = "Usage: dircmp [diff|check] <left-dir> <right-dir>
+const USAGE: &str = "Usage: dircmp <left-dir> <right-dir> [third-dir]
+       dircmp diff|check <left-dir> <right-dir>
 Run 'dircmp --help' for more information.";
 
 fn differing() -> Sandbox {
@@ -193,7 +194,7 @@ fn a_bad_command_line_is_refused_in_one_line_naming_the_culprit() {
     }
     sandbox.answer(&["diff", "left"]).assert(1, "", USAGE);
     sandbox
-        .answer(&["left", "right", "left"])
+        .answer(&["left", "right", "left", "right"])
         .assert(1, "", USAGE);
 }
 
@@ -205,9 +206,15 @@ fn paths_that_cannot_be_compared_are_named() {
         .answer(&["diff", "nowhere", "right"])
         .assert(1, "", &missing);
     sandbox.answer(&["left", "nowhere"]).assert(1, "", &missing);
+    sandbox
+        .answer(&["left", "right", "nowhere"])
+        .assert(1, "", &missing);
     let mixed = "Cannot compare a file with a directory";
     sandbox
         .answer(&["diff", "left/same.txt", "right"])
+        .assert(1, "", mixed);
+    sandbox
+        .answer(&["left", "right", "left/same.txt"])
         .assert(1, "", mixed);
 }
 

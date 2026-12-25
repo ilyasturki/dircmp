@@ -11,6 +11,7 @@ mod pasted;
 mod programs;
 mod shared;
 mod terminal;
+mod third;
 mod view;
 pub mod widgets;
 

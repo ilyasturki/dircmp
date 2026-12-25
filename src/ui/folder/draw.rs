@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use super::FolderScreen;
 use super::rows::{self, Row};
 use crate::format;
-use crate::model::{Comparison, Direction, Kind, SortMode, Status};
+use crate::model::{Comparison, Direction, Kind, Root, SortMode, Status};
 use crate::settings::{FOLDER_HINTS, home};
 use crate::side::Side;
 use crate::ui::{Canvas, Shared, icons, widgets};
@@ -51,7 +51,9 @@ impl FolderScreen {
             }
         };
 
-        self.columns = usize::from(widgets::halves(panels)[0].width.saturating_sub(2));
+        let third = shared.third();
+        let (halves, margin) = widgets::panels(panels, third.is_some());
+        self.columns = usize::from(halves[0].width.saturating_sub(2));
 
         if let Some(error) = &shared.error {
             let message = format!("Error: {}", text::escape(error));
@@ -83,7 +85,7 @@ impl FolderScreen {
         self.rows
             .resize(usize::from(panels.height.saturating_sub(3)).max(1));
         let query = rows::fold(&self.query);
-        for (side, panel) in Side::ALL.into_iter().zip(widgets::halves(panels)) {
+        for (side, panel) in Side::ALL.into_iter().zip(halves) {
             let focused = canvas.on_top && shared.focus == side && self.search.is_none();
             let inner = widgets::panel(
                 canvas.buffer,
@@ -118,9 +120,82 @@ impl FolderScreen {
             }
         }
 
+        if let Some((root, area)) = third.zip(margin) {
+            self.draw_margin(canvas.buffer, area, root, shared, comparison);
+        }
+
         self.draw_status(canvas.buffer, line(0), shared, comparison);
         if shared.config.show_hints {
-            widgets::hints(canvas.buffer, line(1), &shared.keymap, FOLDER_HINTS);
+            widgets::hints(
+                canvas.buffer,
+                line(1),
+                &shared.keymap,
+                FOLDER_HINTS,
+                third.is_some(),
+            );
+        }
+    }
+
+    fn draw_margin(
+        &self,
+        buffer: &mut Buffer,
+        area: Rect,
+        root: &Root,
+        shared: &Shared,
+        comparison: &Comparison,
+    ) {
+        let title = shared.short_name(root);
+        let inner = widgets::panel(buffer, area, &title, theme::BORDER_UNFOCUSED);
+        if comparison.margin().is_none() {
+            return widgets::margin_note(buffer, inner, "Scanning…", shared.third_error());
+        }
+        for (y, (index, row)) in inner.rows().zip(self.rows.visible()) {
+            if index == self.rows.cursor() {
+                buffer.set_style(y, Style::new().bg(theme::DIM_SELECTED_BACKGROUND));
+            }
+            widgets::standing(buffer, y, comparison.standing(row.id));
+        }
+    }
+
+    // In both panels, as neither has it: its name alone, between parentheses.
+    fn draw_only_third(
+        &self,
+        buffer: &mut Buffer,
+        area: Rect,
+        row: Row,
+        query: &[char],
+        comparison: &Comparison,
+    ) {
+        let kind = comparison.kind(row.id);
+        let mut name = text::name(comparison.name(row.id, Side::Left));
+        match kind {
+            Kind::Folder => name.push('/'),
+            Kind::Symlink => name.push('@'),
+            _ => {}
+        }
+        let mut style = theme::dim();
+        if kind == Kind::Folder {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        let columns = usize::from(area.width);
+        let least = MIN_NAME.min(text::width(&name)) + 2;
+        let start = (row.depth * INDENT + 1).min(columns.saturating_sub(least));
+        let shown = text::ellipsize(&name, columns.saturating_sub(start + 2));
+        let x = |column: usize| area.x + column as u16;
+        buffer.set_stringn(
+            x(start),
+            area.y,
+            format!("({shown})"),
+            columns.saturating_sub(start),
+            style,
+        );
+        let found = style
+            .bg(theme::SEARCH_MATCH_BACKGROUND)
+            .fg(theme::SEARCH_MATCH_TEXT);
+        for range in rows::matches(&shown, query) {
+            let column = start + 1 + text::width(&shown[..range.start]);
+            let room = columns.saturating_sub(column);
+            buffer.set_stringn(x(column.min(columns)), area.y, &shown[range], room, found);
         }
     }
 
@@ -150,6 +225,9 @@ impl FolderScreen {
             Highlight::Shadow => {
                 buffer.set_style(area, Style::new().bg(theme::DIM_SELECTED_BACKGROUND));
             }
+        }
+        if comparison.is_only_third(row.id) {
+            return self.draw_only_third(buffer, area, row, query, comparison);
         }
         let Some(entry) = comparison.entry(row.id, side) else {
             // The bar on the side that misses the entry is red.
@@ -302,7 +380,11 @@ impl FolderScreen {
         };
         if let Some(row) = self.rows.row() {
             let room = columns.saturating_sub(taken);
-            let details = self.details.line(row, comparison, room);
+            let third = shared
+                .third()
+                .map(|root| shared.short_name(root))
+                .unwrap_or_default();
+            let details = self.details.line(row, comparison, &third, room);
             let style = details.style;
             spans.extend(
                 details
@@ -333,7 +415,7 @@ impl FolderScreen {
             Direction::Ascending => "↑",
             Direction::Descending => "↓",
         };
-        let total = comparison.counts(Comparison::ROOT).total();
+        let total = comparison.differences(Comparison::ROOT);
         let plural = if total == 1 { "" } else { "s" };
         let mut pair = self.mark.map(|mark| {
             let name = text::name(comparison.name(mark.id, mark.side));

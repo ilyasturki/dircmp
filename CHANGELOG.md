@@ -4,6 +4,7 @@
 
 ### Added
 
+- `dircmp A B C` compares three folders, or three files: a narrow column says line by line where the third stands (`differs`, `missing`, `= left`, `= right`, `only here`), and `o` swaps it with the right panel
 - `dircmp diff --side-by-side` prints two folders or two files in two columns, as wide as your terminal even into a pager, with long lines and names wrapped. A missing last newline is said in words, there and in the file diff
 - `zD` in the directory view, and "Show dates" in the preferences, show or hide the date column
 - File diff: `y` copies the focused hunk, or line, to the clipboard

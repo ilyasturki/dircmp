@@ -3,7 +3,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::settings::Keymap;
+use crate::model::Standing;
+use crate::settings::{Keymap, THIRD_HINTS};
+use crate::side::Side;
 use crate::text;
 use crate::theme;
 
@@ -20,6 +22,54 @@ pub fn halves(area: Rect) -> [Rect; 2] {
             ..area
         },
     ]
+}
+
+const LEAST_BESIDE_MARGIN: u16 = 45;
+
+/// The two panels, and the narrow column of a third folder when there is one and room for it.
+pub fn panels(area: Rect, third: bool) -> ([Rect; 2], Option<Rect>) {
+    if !third || area.width < LEAST_BESIDE_MARGIN {
+        return (halves(area), None);
+    }
+    let width = (11 + area.width.saturating_sub(80) / 5).min(27);
+    let shown = Rect {
+        width: area.width - width,
+        ..area
+    };
+    let margin = Rect {
+        x: shown.right(),
+        width,
+        ..area
+    };
+    (halves(shown), Some(margin))
+}
+
+/// Where the third stands, `None` while it is read again.
+pub fn standing(buffer: &mut Buffer, row: Rect, standing: Option<Standing>) {
+    let plain = Style::new();
+    let (word, style) = match standing {
+        None => ("…", theme::dim()),
+        Some(Standing::Same) => return,
+        Some(Standing::Equals(Side::Left)) => ("= left", plain),
+        Some(Standing::Equals(Side::Right)) => ("= right", plain),
+        Some(Standing::Differs) => ("differs", plain.fg(theme::ENTRY_MODIFIED)),
+        Some(Standing::Missing) => ("missing", plain),
+        Some(Standing::Only) => ("only here", plain.fg(theme::ENTRY_ONLY)),
+        Some(Standing::Unreadable) => ("error", plain.fg(theme::ERROR_TEXT)),
+    };
+    buffer.set_stringn(row.x, row.y, word, row.width.into(), style);
+}
+
+/// What the margin says in place of its words: that they are to come, or why there are none.
+pub fn margin_note(buffer: &mut Buffer, inner: Rect, to_come: &str, error: Option<&str>) {
+    let (message, color) = match error {
+        Some(error) => (text::escape(error), theme::ERROR_TEXT),
+        None => (to_come.into(), theme::LOADING),
+    };
+    let lines = text::wrap(&message, inner.width.into(), "");
+    for (row, line) in inner.rows().zip(lines) {
+        buffer.set_stringn(row.x, row.y, line, row.width.into(), Style::new().fg(color));
+    }
 }
 
 pub fn panel(buffer: &mut Buffer, area: Rect, title: &str, color: Color) -> Rect {
@@ -132,10 +182,15 @@ pub fn wrap(spans: &[Span], columns: usize, indent: &str) -> Vec<Line<'static>> 
         .collect()
 }
 
-pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str]) {
+pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str], third: bool) {
     let columns = usize::from(area.width);
     let mut line = String::new();
-    for hint in keymap.hints(ids) {
+    let ids: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| third || !THIRD_HINTS.contains(id))
+        .collect();
+    for hint in keymap.hints(&ids) {
         let separator = if line.is_empty() { "" } else { " | " };
         if text::width(&line) + separator.len() + text::width(&hint) > columns {
             break;

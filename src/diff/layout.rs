@@ -70,7 +70,7 @@ impl Layout {
             let mut right = blocks[first].right.start - (blocks[first].left.start - start);
             for (index, block) in blocks.iter().enumerate().take(next + 1).skip(first) {
                 layout.push(Kind::Context { left, right }, block.left.start - left);
-                let height = block.left.len().max(block.right.len());
+                let height = block.left.len().max(block.right.len()).max(1);
                 layout
                     .blocks
                     .push((layout.rows..layout.rows + height, layout.changed));
@@ -129,6 +129,12 @@ impl Layout {
                 }
             }
         }
+    }
+
+    pub fn block_at(&self, row: usize) -> Option<usize> {
+        let block = self.blocks.partition_point(|(rows, _)| rows.end <= row);
+        let (rows, _) = self.blocks.get(block)?;
+        rows.contains(&row).then_some(block)
     }
 
     pub fn block_rows(&self, block: usize) -> Range<usize> {

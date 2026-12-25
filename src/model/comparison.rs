@@ -4,12 +4,13 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::margin::Margin;
 use super::order::compare_names;
 use super::{EntryId, Kind, Tree};
 use crate::side::{Side, Sides};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NodeId(u32);
+pub struct NodeId(pub(super) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
@@ -77,10 +78,23 @@ pub struct Comparison {
     child_ids: Vec<NodeId>,
     nodes_by_entry: Sides<Vec<NodeId>>,
     content_errors: HashMap<NodeId, (Side, String)>,
+    pub(super) margin: Option<Box<Margin>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place(Sides<Option<PathBuf>>);
+pub struct Place {
+    pub(super) sides: Sides<Option<PathBuf>>,
+    pub(super) third: Option<PathBuf>,
+}
+
+impl Place {
+    fn on_both(paths: &Sides<PathBuf>) -> Self {
+        Self {
+            sides: paths.clone().map(Some),
+            third: None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
@@ -101,6 +115,10 @@ impl Comparison {
         self.trees.clone()
     }
 
+    pub(super) fn shared_tree(&self, side: Side) -> &Arc<Tree> {
+        &self.trees[side]
+    }
+
     pub fn new(trees: Sides<Arc<Tree>>, options: CompareOptions) -> Self {
         Self {
             nodes_by_entry: Sides::from_fn(|side| vec![Self::ROOT; trees[side].len() + 1]),
@@ -118,6 +136,7 @@ impl Comparison {
             }],
             child_ids: Vec::new(),
             content_errors: HashMap::new(),
+            margin: None,
         }
     }
 
@@ -241,7 +260,9 @@ impl Comparison {
             .entries
             .iter()
             .filter_map(|(side, entry)| entry.map(|entry| self.trees[side].kind(entry)));
-        let first = kinds.next().unwrap_or(Kind::Unreadable);
+        let Some(first) = kinds.next() else {
+            return self.third_kind(id);
+        };
         if first == Kind::Unreadable {
             kinds.next().unwrap_or(first)
         } else {
@@ -258,7 +279,7 @@ impl Comparison {
         match (node.entries[side], node.entries.first()) {
             (Some(entry), _) => self.trees[side].name(entry),
             (None, Some((present, &entry))) => self.trees[present].name(entry),
-            (None, None) => OsStr::new(""),
+            (None, None) => self.third_name(id),
         }
     }
 
@@ -306,21 +327,29 @@ impl Comparison {
     }
 
     pub fn place(&self, id: NodeId) -> Place {
-        Place(Sides::from_fn(|side| {
-            self.entry(id, side)
-                .map(|entry| self.trees[side].relative_path(entry))
-        }))
+        Place {
+            sides: Sides::from_fn(|side| {
+                self.entry(id, side)
+                    .map(|entry| self.trees[side].relative_path(entry))
+            }),
+            third: self.third_path(id),
+        }
     }
 
     pub fn find(&self, place: &Place) -> Option<NodeId> {
-        place.0.iter().find_map(|(side, path)| {
-            let entry = self.trees[side].find(path.as_ref()?)?;
-            self.node_showing(side, entry)
-        })
+        place
+            .sides
+            .iter()
+            .find_map(|(side, path)| self.node_at(side, path.as_ref()?))
+            .or_else(|| self.find_by_any_path(place))
+    }
+
+    pub(super) fn node_at(&self, side: Side, path: &Path) -> Option<NodeId> {
+        self.node_showing(side, self.trees[side].find(path)?)
     }
 
     // What an unreadable folder holds on its other side has no node.
-    fn node_showing(&self, side: Side, entry: EntryId) -> Option<NodeId> {
+    pub(super) fn node_showing(&self, side: Side, entry: EntryId) -> Option<NodeId> {
         let node = self.node_of(side, entry);
         (self.entry(node, side) == Some(entry)).then_some(node)
     }
@@ -374,7 +403,7 @@ impl Comparison {
 
     /// A refresh replaces whole rows, so `scope` must read both names of each row and `linked` pair.
     pub fn widen(&self, scope: &mut Scope, linked: &[Sides<OsString>]) {
-        let Some(folder) = self.find(&Place(scope.parent.clone().map(Some))) else {
+        let Some(folder) = self.find(&Place::on_both(&scope.parent)) else {
             return;
         };
         let rows: Vec<Vec<&OsStr>> = self
@@ -413,7 +442,7 @@ impl Comparison {
 
     pub fn apply(&mut self, patch: Patch) -> Option<NodeId> {
         let Patch { scope, comparison } = patch;
-        let folder = self.find(&Place(scope.parent.clone().map(Some)))?;
+        let folder = self.find(&Place::on_both(&scope.parent))?;
         let folders = Sides::try_from_fn(|side| self.entry(folder, side).ok_or(())).ok()?;
 
         let kept: Vec<NodeId> = self
@@ -490,6 +519,7 @@ impl Comparison {
             .iter()
             .filter_map(|(side, entry)| entry.map(|entry| measure(&self.trees[side], entry)))
             .max()
+            .or_else(|| self.third(id).map(|(tree, entry)| measure(tree, entry)))
             .unwrap_or(0)
     }
 
@@ -501,7 +531,7 @@ impl Comparison {
         }
     }
 
-    fn name_order(&self, a: NodeId, b: NodeId) -> Ordering {
+    pub(super) fn name_order(&self, a: NodeId, b: NodeId) -> Ordering {
         compare_names(self.name(a, Side::Left), self.name(b, Side::Left)).then(a.cmp(&b))
     }
 
@@ -557,7 +587,21 @@ impl Comparison {
         }
     }
 
-    fn link_children(&mut self, folder: NodeId, ids: &[NodeId]) {
+    pub(super) fn add_empty(&mut self, parent: NodeId) -> NodeId {
+        self.nodes.push(Node {
+            parent,
+            entries: Sides::default(),
+            first_child: 0,
+            child_count: 0,
+            status: Status::Identical,
+            contents: Contents::NotCompared,
+            paired: false,
+            counts: Counts::default(),
+        });
+        NodeId(self.nodes.len() as u32 - 1)
+    }
+
+    pub(super) fn link_children(&mut self, folder: NodeId, ids: &[NodeId]) {
         let first = self.child_ids.len() as u32;
         self.child_ids.extend_from_slice(ids);
         let node = &mut self.nodes[folder.0 as usize];

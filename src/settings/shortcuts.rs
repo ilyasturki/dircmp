@@ -305,6 +305,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         command: Command::CopyFromFocused,
     },
     Default {
+        id: "otherFolder",
+        mode: Mode::Folder,
+        label: "o",
+        description: "other folder",
+        help: "Show the third folder on the right",
+        keys: &["o"],
+        help_key: "o",
+        command: Command::ExchangeThird,
+    },
+    Default {
         id: "search",
         mode: Mode::Folder,
         label: "/",
@@ -473,6 +483,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         keys: &["space"],
         help_key: "Space",
         command: Command::CopyHunkFromFocused,
+    },
+    Default {
+        id: "fileDiffOtherFile",
+        mode: Mode::File,
+        label: "o",
+        description: "other file",
+        help: "Show the third file on the right",
+        keys: &["o"],
+        help_key: "o",
+        command: Command::ExchangeThird,
     },
     Default {
         id: "fileDiffYankHunk",
@@ -646,9 +666,13 @@ pub(super) const DEFAULTS: &[Default] = &[
     },
 ];
 
+// Shown only beside a third folder.
+pub const THIRD_HINTS: &[&str] = &["otherFolder", "fileDiffOtherFile"];
+
 pub const FOLDER_HINTS: &[&str] = &[
     "copyToRight",
     "copyFromFocused",
+    "otherFolder",
     "search",
     "delete",
     "markPair",
@@ -663,6 +687,7 @@ pub const FOLDER_HINTS: &[&str] = &[
 pub const FILE_HINTS: &[&str] = &[
     "fileDiffCopyHunkToRight",
     "fileDiffCopyHunkFromFocused",
+    "fileDiffOtherFile",
     "fileDiffToggleLineMode",
     "fileDiffIncreaseContext",
     "fileDiffToggleWrap",

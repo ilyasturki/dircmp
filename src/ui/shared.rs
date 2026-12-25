@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::third::Third;
 use super::{Job, Jobs, programs};
 use crate::engine::{
     self, Kept, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
 use crate::format::{self, DateFormat};
-use crate::model::{Comparison, Filter, Kind, NodeId, Patch, Root, Scope, Sort};
+use crate::model::{Comparison, Filter, Kind, Margin, NodeId, Patch, Root, Scope, Sort, Stale};
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
 use crate::text;
@@ -23,6 +24,7 @@ pub(super) const SLOW: Duration = Duration::from_millis(300);
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub roots: Sides<Root>,
+    pub third: Option<Root>,
     pub ignore: bool,
     pub extra_ignore: Vec<String>,
     pub follow_links: bool,
@@ -42,8 +44,9 @@ pub struct Shared {
     pub pairs: Vec<Pair>,
     pub comparison: Option<Arc<Comparison>>,
     pub error: Option<String>,
-    roots: Sides<Arc<Root>>,
-    pair_file: PairFile,
+    pub(super) roots: Sides<Arc<Root>>,
+    pub(super) third: Option<Third>,
+    pub(super) pair_file: PairFile,
     extra_ignore: Vec<String>,
     follow_links: bool,
     edited: bool,
@@ -55,9 +58,9 @@ pub struct Shared {
     toast_is_scan: bool,
     // Answers with what to say once the clipboard has it.
     yanking: Option<Job<Result<Option<String>, String>>>,
-    scan: Option<Scan>,
+    pub(super) scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
-    operations: Operations,
+    pub(super) operations: Operations,
     // What each operation not yet answered is doing, oldest first.
     doing: VecDeque<Option<String>>,
     busy_since: Option<Instant>,
@@ -66,7 +69,7 @@ pub struct Shared {
     disk_version: u64,
 }
 
-struct Scan {
+pub(super) struct Scan {
     job: Job<Result<Comparison, Stop>>,
     started: Instant,
     announced: bool,
@@ -92,6 +95,7 @@ impl Shared {
             comparison: None,
             error: None,
             roots: launch.roots.map(Arc::new),
+            third: launch.third.map(Third::new),
             pair_file,
             extra_ignore: launch.extra_ignore,
             follow_links: launch.follow_links,
@@ -186,12 +190,19 @@ impl Shared {
         self.scan_again(true);
     }
 
-    fn scan_again(&mut self, announced: bool) {
+    pub(super) fn scan_again(&mut self, announced: bool) {
         self.ignore = IgnorePatterns::load(&self.paths, &self.pair_file);
         self.refresh.clear();
         self.error = None;
         let request = self.request();
-        let job = self.jobs.start(move |task| engine::run(&request, task));
+        let beside = self.start_third_again();
+        let job = self.jobs.start(move |task| {
+            let comparison = engine::run(&request, task)?;
+            Ok(match beside {
+                Some(beside) => Margin::around(Arc::new(comparison), beside, Stale::All),
+                None => comparison,
+            })
+        });
         self.scan = Some(Scan {
             job,
             started: Instant::now(),
@@ -211,16 +222,15 @@ impl Shared {
     }
 
     fn refresh_scope(&mut self, mut scope: Scope) {
+        if self.third.is_some() {
+            return self.refresh_with_third(scope);
+        }
         if let Some(comparison) = &self.comparison {
             let linked: Vec<Sides<OsString>> = self
-                .pairs
-                .iter()
-                .filter_map(pair_scope)
-                .filter(|pair| pair.parent == scope.parent)
-                .filter_map(|pair| {
-                    let [left, right] = <[OsString; 2]>::try_from(pair.names).ok()?;
-                    Some(Sides::new(left, right))
-                })
+                .linked()
+                .into_iter()
+                .filter(|(parent, _)| *parent == scope.parent)
+                .map(|(_, names)| names)
                 .collect();
             comparison.widen(&mut scope, &linked);
         }
@@ -229,6 +239,17 @@ impl Shared {
             self.jobs
                 .start(move |task| engine::refresh(&request, scope, task)),
         );
+    }
+
+    pub(super) fn linked(&self) -> Vec<(Sides<PathBuf>, Sides<OsString>)> {
+        self.pairs
+            .iter()
+            .filter_map(pair_scope)
+            .filter_map(|pair| {
+                let [left, right] = <[OsString; 2]>::try_from(pair.names).ok()?;
+                Some((pair.parent, Sides::new(left, right)))
+            })
+            .collect()
     }
 
     /// `doing` is what the status bar says if it takes a while. False: the same one is not settled yet.
@@ -281,6 +302,9 @@ impl Shared {
     }
 
     pub fn swap_sides(&mut self) {
+        if self.swap_with_third() {
+            return;
+        }
         let restart = self.is_scanning() || !self.refresh.is_empty();
         self.roots.swap();
         self.pairs.iter_mut().for_each(Pair::swap);
@@ -294,6 +318,11 @@ impl Shared {
         }
     }
 
+    pub(super) fn forget_pairs(&mut self) {
+        self.pairs.clear();
+        self.operations.forget_pairs();
+    }
+
     /// False: it could not be written, which a message says.
     pub fn save_config(&mut self, change: impl FnOnce(&mut Config)) -> bool {
         let before = self.config.clone();
@@ -303,6 +332,7 @@ impl Shared {
             self.rescan();
         } else if let Some(comparison) = &mut self.comparison
             && before.compare_dates != self.config.compare_dates
+            && comparison.margin().is_none()
         {
             Arc::make_mut(comparison).set_compare_dates(self.config.compare_dates);
         }
@@ -390,7 +420,12 @@ impl Shared {
             finished = true;
         }
         let change = self.poll_scan();
-        if !self.is_operating() && !self.is_scanning() && self.refresh.is_empty() {
+        self.start_step();
+        if !self.is_operating()
+            && !self.is_scanning()
+            && self.refresh.is_empty()
+            && !self.is_working_on_third()
+        {
             self.unsettled.clear();
         }
         change.or(finished.then_some(Change::Unchanged))
@@ -405,8 +440,8 @@ impl Shared {
         match (outcome.result, outcome.reversed, &outcome.touched) {
             (Err(stop), ..) => self.show_toast(stop.to_string()),
             (Ok(()), Some(done), Some(path)) => {
-                let path = text::name(path.as_os_str());
-                self.show_toast(format!("{done}: {path}"));
+                let said = self.undone_message(done, path);
+                self.show_toast(said);
             }
             _ => {}
         }
@@ -425,6 +460,7 @@ impl Shared {
             for side in Side::ALL {
                 touch(comparison.scope_at(side, &path));
             }
+            touch(self.third_scope(&path));
         }
         if touched.is_empty() {
             return;
@@ -447,7 +483,9 @@ impl Shared {
             self.scan = None;
             match result {
                 Ok(mut comparison) => {
-                    comparison.set_compare_dates(self.config.compare_dates);
+                    if comparison.margin().is_none() {
+                        comparison.set_compare_dates(self.config.compare_dates);
+                    }
                     self.error = None;
                     if !self.notices.is_empty() {
                         self.show_notice();
@@ -463,6 +501,9 @@ impl Shared {
                 Err(Stop::Failed(error)) => self.error = Some(error),
             }
             return Some(Change::Unchanged);
+        }
+        if self.third.is_some() {
+            return self.poll_third();
         }
         let result = self.refresh.front()?.poll()?;
         self.refresh.pop_front();
@@ -485,7 +526,7 @@ impl Shared {
         Arc::new(patterns.map_or_else(Matcher::none, Matcher::new))
     }
 
-    fn request(&self) -> Request {
+    pub(super) fn request(&self) -> Request {
         Request {
             roots: self.roots.clone(),
             scan: ScanOptions {

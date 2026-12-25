@@ -51,15 +51,17 @@ enum Request {
     Undo(Task),
     Redo(Task),
     SwapSides,
+    ForgetPairs,
 }
 
 pub struct Operations {
     requests: Option<Sender<Request>>,
-    outcomes: Receiver<(Outcome, u32)>,
+    outcomes: Receiver<(Outcome, u32, u32)>,
     pending: VecDeque<Task>,
     kept: Receiver<Kept>,
     is_open: Arc<AtomicBool>,
     swaps: u32,
+    forgotten: u32,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -76,7 +78,7 @@ impl Operations {
             opened.store(true, Ordering::Release);
             stagings.remove_left_behind();
             let mut history = History::new(trash, stagings);
-            let mut swaps = 0;
+            let (mut swaps, mut forgotten) = (0, 0);
             for request in received {
                 let effect = match request {
                     Request::Run(operation, setting, task) => {
@@ -89,8 +91,13 @@ impl Operations {
                         swaps += 1;
                         continue;
                     }
+                    Request::ForgetPairs => {
+                        history.forget_pairs();
+                        forgotten += 1;
+                        continue;
+                    }
                 };
-                let _ = sender.send((effect, swaps));
+                let _ = sender.send((effect, swaps, forgotten));
             }
         });
         Self {
@@ -100,6 +107,7 @@ impl Operations {
             is_open,
             pending: VecDeque::new(),
             swaps: 0,
+            forgotten: 0,
             worker: Some(worker),
         }
     }
@@ -119,6 +127,11 @@ impl Operations {
     pub fn swap_sides(&mut self) {
         self.swaps += 1;
         self.send(Request::SwapSides);
+    }
+
+    pub fn forget_pairs(&mut self) {
+        self.forgotten += 1;
+        self.send(Request::ForgetPairs);
     }
 
     pub fn cancel(&self) {
@@ -152,9 +165,12 @@ impl Operations {
         self.receive(answer)
     }
 
-    fn receive(&mut self, answer: Option<(Outcome, u32)>) -> Option<Outcome> {
-        let (mut outcome, swaps) = answer?;
+    fn receive(&mut self, answer: Option<(Outcome, u32, u32)>) -> Option<Outcome> {
+        let (mut outcome, swaps, forgotten) = answer?;
         self.pending.pop_front();
+        if forgotten < self.forgotten {
+            outcome.pair = None;
+        }
         if let Some(change) = &mut outcome.pair
             && (self.swaps - swaps) % 2 == 1
         {

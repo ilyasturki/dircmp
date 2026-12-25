@@ -32,6 +32,7 @@ pub enum Command {
     FocusSide(Side),
     SwitchPanel,
     SwapPanels,
+    ExchangeThird,
     Enter,
     OpenFile,
     CloseFile,

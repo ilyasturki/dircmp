@@ -49,8 +49,8 @@ _dircmp() {
                     ;;
                 *)
                     _arguments \
-                        '1:left directory:_directories' \
-                        '2:right directory:_directories'
+                        '1:right directory:_directories' \
+                        '2:third directory:_directories'
                     ;;
             esac
             ;;

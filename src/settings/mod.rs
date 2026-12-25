@@ -16,7 +16,7 @@ pub use ignore::{Edit, IgnorePatterns, PairFile};
 pub(crate) use keybindings::held_ctrl;
 pub use keybindings::{Binding, Overrides, validate};
 pub use keymap::{Keymap, Mode, Shortcut, ShortcutReader};
-pub use shortcuts::{FILE_HINTS, FOLDER_HINTS};
+pub use shortcuts::{FILE_HINTS, FOLDER_HINTS, THIRD_HINTS};
 
 pub const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 

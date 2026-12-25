@@ -1,3 +1,4 @@
+mod beside;
 pub(crate) mod load;
 mod scroll;
 
@@ -13,11 +14,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use self::load::{Content, Document, Loaded, UNENDED};
+use self::beside::{Beside, Said, ThirdFile};
+use self::load::{Content, Document, Loaded, Text, UNENDED};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widgets};
 use crate::command::{Command, Motion};
-use crate::diff::{Layout, Row, Splice, Words};
+use crate::diff::{Block, Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
 use crate::line::{self, Cell, header, line_color};
 use crate::model::NodeId;
@@ -32,6 +34,7 @@ const SIDEWAYS: usize = 8;
 #[derive(Clone, Debug)]
 pub struct FilePair {
     pub paths: Sides<PathBuf>,
+    pub third: Option<PathBuf>,
     pub node: Option<NodeId>,
 }
 
@@ -41,6 +44,11 @@ pub struct FileScreen {
     // As first read: a link put there since is not taken for the file opened.
     real: Option<Sides<PathBuf>>,
     job: Option<Job<Result<Loaded, Stop>>>,
+    third: Option<ThirdFile>,
+    beside: Option<Beside>,
+    third_job: Option<Job<Result<(ThirdFile, Beside), Stop>>>,
+    // The files asked for by an exchange, shown once read.
+    next: Option<(Sides<PathBuf>, PathBuf)>,
     // None, or behind the engine's: the files are to be read again.
     read_at: Option<u64>,
     edited: bool,
@@ -80,7 +88,7 @@ impl Breaks {
 
     fn height(
         &mut self,
-        document: &Document,
+        (document, beside): (&Document, Option<&Beside>),
         layout: &Layout,
         (wrap, columns): (bool, usize),
         row: usize,
@@ -89,7 +97,7 @@ impl Breaks {
             left,
             right,
             changed,
-        } = layout.row(&document.blocks, row)
+        } = row_of(document, beside, layout, row)
         else {
             return 1;
         };
@@ -111,6 +119,22 @@ impl Breaks {
     }
 }
 
+// Where the hunks are: between the two files shown, and where only the third differs.
+fn blocks_of<'a>(document: &'a Document, beside: Option<&'a Beside>) -> &'a [Block] {
+    match beside {
+        Some(Beside::Hunks { blocks, .. }) => blocks,
+        _ => &document.blocks,
+    }
+}
+
+fn row_of(document: &Document, beside: Option<&Beside>, layout: &Layout, row: usize) -> Row {
+    let mut shown = layout.row(blocks_of(document, beside), row);
+    if let (Row::Lines { changed, .. }, Some(Beside::Hunks { said, .. })) = (&mut shown, beside) {
+        *changed &= !layout.block_at(row).is_some_and(|block| said[block].agreed);
+    }
+    shown
+}
+
 impl FileScreen {
     pub fn new(pair: FilePair) -> Self {
         Self {
@@ -118,6 +142,10 @@ impl FileScreen {
             content: None,
             real: None,
             job: None,
+            third: None,
+            beside: None,
+            third_job: None,
+            next: None,
             read_at: None,
             edited: false,
             awaiting: None,
@@ -146,18 +174,213 @@ impl FileScreen {
     }
 
     fn identical(&self) -> bool {
+        self.document().is_some() && self.blocks().is_empty()
+    }
+
+    fn blocks(&self) -> &[Block] {
         self.document()
-            .is_some_and(|document| document.blocks.is_empty())
+            .map_or(&[], |document| blocks_of(document, self.beside.as_ref()))
+    }
+
+    fn focused_block(&self) -> Option<usize> {
+        let block = match self.line {
+            Some(line) => self.layout.changed_row(line).0,
+            None => self.hunk,
+        };
+        (block < self.blocks().len()).then_some(block)
+    }
+
+    fn focused_said(&self) -> Option<Said> {
+        match &self.beside {
+            Some(Beside::Hunks { said, .. }) => said.get(self.focused_block()?).copied(),
+            _ => None,
+        }
+    }
+
+    // Lays out other hunks around the same text, with the focus at the same height on screen.
+    fn rearrange(&mut self, change: impl FnOnce(&mut Self)) {
+        let top = self.top;
+        let window = self.height;
+        let old = self.focused_block().map(|block| {
+            let line = self
+                .line
+                .map(|line| line - self.layout.changed_before(block));
+            (self.blocks()[block].left.clone(), line)
+        });
+        let first = self.focused_rows().map(|(row, _)| Position { row, sub: 0 });
+        let down = first.filter(|first| top <= *first).and_then(|first| {
+            self.with_rows(|rows| rows.distance(top, first, window))
+                .filter(|down| *down < window)
+        });
+        change(self);
+        if let Some((left, line)) = &old {
+            let blocks = self.blocks();
+            self.hunk = blocks
+                .iter()
+                .position(|block| block.left == *left)
+                .or_else(|| blocks.iter().position(|block| block.left.end >= left.start))
+                .unwrap_or(blocks.len().saturating_sub(1));
+            self.line = None;
+            self.relayout();
+            if let Some(line) = line.filter(|_| self.layout.changed_rows() > 0) {
+                let rows = self.layout.block_rows(self.hunk);
+                self.line = Some(self.layout.changed_before(self.hunk) + line.min(rows.len() - 1));
+            }
+        } else {
+            self.relayout();
+        }
+        if let (Some(down), Some((row, _))) = (down, self.focused_rows()) {
+            let top = self.with_rows(|rows| rows.back(Position { row, sub: 0 }, down));
+            self.top = top.unwrap_or_default();
+        }
+    }
+
+    fn exchange(&mut self, shared: &mut Shared) {
+        let Some(third) = &self.pair.third else {
+            let message = match shared.third() {
+                Some(_) => "These two files were paired by hand: there is no other one",
+                None => "There is no other file: dircmp takes a third one",
+            };
+            return shared.show_toast(message);
+        };
+        let name = shared.third().map(|root| shared.short_name(root));
+        let name = name.unwrap_or_default();
+        match &self.third {
+            None => return shared.show_toast(format!("Still reading {name}")),
+            Some(ThirdFile::Missing) => {
+                return shared.show_toast(format!("This file is missing in {name}"));
+            }
+            Some(ThirdFile::Failed(why)) => {
+                return shared.show_toast(format!("{} (r to read it again)", text::escape(why)));
+            }
+            Some(ThirdFile::Text(_) | ThirdFile::Unshown) => {}
+        }
+        let left = self.pair.paths[Side::Left].clone();
+        let right = self.pair.paths[Side::Right].clone();
+        let next = (Sides::new(left, third.clone()), right);
+        if shared.comparison.is_none() {
+            shared.exchange_files();
+        } else {
+            shared.exchange();
+            if !shared.is_exchanging() {
+                return;
+            }
+        }
+        self.next = Some(next);
+        if self.awaiting.is_none() {
+            self.read_at = None;
+        }
+    }
+
+    // A copy asked for before the exchange is read first: the margin takes what it wrote.
+    fn coming(&self) -> Option<&Sides<PathBuf>> {
+        let (paths, _) = self.next.as_ref().filter(|_| self.awaiting.is_none())?;
+        Some(paths)
+    }
+
+    fn third_text(&self) -> Option<Text> {
+        match (self.coming(), &self.third) {
+            (Some(_), _) => Some(self.document()?.texts[Side::Right].clone()),
+            (None, Some(ThirdFile::Text(text))) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn start(&mut self, shared: &Shared) {
+        let paths = self.coming().unwrap_or(&self.pair.paths).clone();
+        let third = self.third_text();
+        self.third_job = None;
+        let jobs = &shared.jobs;
+        self.job = Some(jobs.start(move |task| load::load(&paths, third.as_ref(), task)));
+    }
+
+    fn start_third(&mut self, shared: &Shared) {
+        let (Some(third), Some(content)) = (self.pair.third.clone(), &self.content) else {
+            return;
+        };
+        let shown = beside::shown(content);
+        let paths = self.pair.paths.clone();
+        let jobs = &shared.jobs;
+        self.third_job = Some(jobs.start(move |task| beside::load(&paths, &third, shown, task)));
+    }
+
+    fn poll_third(&mut self) -> bool {
+        let Some(result) = self.third_job.as_ref().and_then(Job::poll) else {
+            return false;
+        };
+        self.third_job = None;
+        if let Ok((third, beside)) = result {
+            self.third = Some(third);
+            if self.beside.as_ref() != Some(&beside) {
+                self.rearrange(|screen| screen.beside = Some(beside));
+            }
+        }
+        true
+    }
+
+    fn show(&mut self, loaded: Loaded) {
+        let third = self.third_text().map(ThirdFile::Text);
+        let Loaded {
+            paths,
+            real,
+            content,
+            beside,
+        } = loaded;
+        let exchanged = self.next.take_if(|(next, _)| *next == paths);
+        let is_exchanged = exchanged.is_some();
+        if let Some((paths, right)) = exchanged {
+            self.pair.paths = paths;
+            self.pair.third = Some(right);
+            self.real = None;
+        }
+        self.real.get_or_insert(real);
+        let had_hunks = matches!(self.beside, Some(Beside::Hunks { .. }));
+        let beside = match beside {
+            // What the margin says of the whole file holds until the third is read again.
+            None if !is_exchanged && !had_hunks => self.beside.take(),
+            beside => beside,
+        };
+        if is_exchanged {
+            self.third = third;
+            self.rearrange(|screen| {
+                screen.content = Some(content);
+                screen.beside = beside;
+                screen.breaks = Breaks::default();
+                screen.words.clear();
+            });
+            return;
+        }
+        let from = self.copied_from.take().unwrap_or(Side::Left);
+        // What a copy leaves identical stays where the eye was.
+        let anchor = match &content {
+            Content::Diff(document)
+                if blocks_of(document, beside.as_ref()).is_empty() && !self.identical() =>
+            {
+                self.anchor(from)
+            }
+            _ => None,
+        };
+        self.content = Some(content);
+        self.beside = beside;
+        self.breaks = Breaks::default();
+        self.words.clear();
+        self.relayout();
+        if let Some((place, down)) = anchor {
+            let top = self.with_rows(|rows| {
+                let place = rows.clamp(place);
+                rows.back(place, down)
+            });
+            self.top = top.unwrap_or_default();
+        }
     }
 
     // The first line in view that the side has: where it is in the file, and on screen.
     fn anchor(&mut self, side: Side) -> Option<(Position, usize)> {
         let (top, window) = (self.top, self.height);
         let (row, line) = {
-            let document = self.document()?;
             let rows = top.row..self.layout.len().min(top.row.saturating_add(window));
             rows.into_iter().find_map(|row| {
-                let Row::Lines { left, right, .. } = self.layout.row(&document.blocks, row) else {
+                let Row::Lines { left, right, .. } = self.layout.row(self.blocks(), row) else {
                     return None;
                 };
                 Some((row, Sides::new(left, right)[side]?))
@@ -178,13 +401,13 @@ impl FileScreen {
     fn relayout(&mut self) {
         self.layout = match self.document() {
             Some(document) => Layout::new(
-                &document.blocks,
+                self.blocks(),
                 document.texts[Side::Left].len(),
                 self.context,
             ),
             None => Layout::default(),
         };
-        let hunks = self.document().map_or(0, |document| document.blocks.len());
+        let hunks = self.blocks().len();
         self.hunk = self.hunk.min(hunks.saturating_sub(1));
         let changed = self.layout.changed_rows();
         self.line = self
@@ -230,7 +453,8 @@ impl FileScreen {
         };
         let (layout, breaks) = (&self.layout, &mut self.breaks);
         let shape = (self.wrap, self.columns);
-        let mut height = |row| breaks.height(document, layout, shape, row);
+        let texts = (document, self.beside.as_ref());
+        let mut height = |row| breaks.height(texts, layout, shape, row);
         Some(use_rows(&mut Rows {
             count: layout.len(),
             height: &mut height,
@@ -281,7 +505,7 @@ impl FileScreen {
             return 0;
         };
         let rows = self.top.row..self.layout.len().min(self.top.row + self.height);
-        rows.filter_map(|row| match self.layout.row(&document.blocks, row) {
+        rows.filter_map(|row| match self.layout.row(self.blocks(), row) {
             Row::Lines { left, right, .. } => Some(Sides::new(left, right)),
             Row::Header { .. } => None,
         })
@@ -325,10 +549,7 @@ impl FileScreen {
         }
         let (current, count) = match self.line {
             Some(line) => (line, self.layout.changed_rows()),
-            None => (
-                self.hunk,
-                self.document().map_or(0, |document| document.blocks.len()),
-            ),
+            None => (self.hunk, self.blocks().len()),
         };
         if count == 0 {
             return;
@@ -370,8 +591,8 @@ impl FileScreen {
 
     // The focused hunk's lines on each side, or in line mode the focused line's.
     fn focused_lines(&self) -> Option<Sides<Range<usize>>> {
-        let document = self.document()?;
-        if document.blocks.is_empty() {
+        let blocks = self.blocks();
+        if blocks.is_empty() {
             return None;
         }
         let (block, nth) = match self.line {
@@ -381,7 +602,7 @@ impl FileScreen {
             }
             None => (self.hunk, None),
         };
-        let block = &document.blocks[block];
+        let block = &blocks[block];
         let mut lines = Sides::new(block.left.clone(), block.right.clone());
         if let Some(nth) = nth {
             lines = lines.map(|lines| {
@@ -399,6 +620,10 @@ impl FileScreen {
         let side = shared.focus;
         let (text, lines) = (&document.texts[side], &lines[side]);
         let said = match lines.len() {
+            0 if self.focused_said().is_some_and(|said| said.agreed) => {
+                let third = shared.third().map(|root| shared.short_name(root));
+                return shared.show_toast(format!("Only in {}", third.unwrap_or_default()));
+            }
             0 => {
                 let other = side.other().label();
                 return shared.show_toast(format!("Only exists on {other}"));
@@ -411,8 +636,13 @@ impl FileScreen {
 
     // Copies the focused hunk, or in line mode the focused line, to that side.
     fn copy(&mut self, to: Side, shared: &mut Shared) {
-        if self.awaiting.is_some() {
+        if self.awaiting.is_some() || self.next.is_some() {
             return;
+        }
+        if self.focused_said().is_some_and(|said| said.agreed)
+            && let Some(message) = shared.only_third_differs("fileDiffOtherFile")
+        {
+            return shared.show_toast(message);
         }
         let (Some(Content::Diff(document)), Some(real), Some(lines)) =
             (&self.content, &self.real, self.focused_lines())
@@ -439,7 +669,13 @@ impl FileScreen {
         }
     }
 
-    fn draw_rows(&mut self, buffer: &mut Buffer, panels: Sides<Rect>, gutter: usize, focus: Side) {
+    fn draw_rows(
+        &mut self,
+        buffer: &mut Buffer,
+        (panels, margin): (Sides<Rect>, Option<Rect>),
+        gutter: usize,
+        focus: Side,
+    ) {
         let focused = self.focused_rows();
         let Some(Content::Diff(document)) = &self.content else {
             return;
@@ -448,9 +684,11 @@ impl FileScreen {
         let mut row = self.top.row;
         let mut sub = self.top.sub;
         let mut screen = 0;
+        let mut said_of = None;
         while screen < height && row < self.layout.len() {
             let in_focus = focused.is_some_and(|(first, last)| (first..=last).contains(&row));
-            match self.layout.row(&document.blocks, row) {
+            let block = self.layout.block_at(row);
+            match row_of(document, self.beside.as_ref(), &self.layout, row) {
                 Row::Header { skipped } => {
                     for panel in panels.as_ref().into_array() {
                         header(buffer, *panel, screen as u16, skipped);
@@ -485,9 +723,28 @@ impl FileScreen {
                             let note = note.as_ref().filter(|note| note.0 == side);
                             own[side] + note.map_or(0, |note| note.1.len())
                         })
-                        .max()
-                        .unwrap_or(1);
+                        .fold(1, usize::max);
                     while sub < rows && screen < height {
+                        if let Some(margin) = margin {
+                            let line = Rect {
+                                y: margin.y + screen as u16,
+                                height: 1,
+                                ..margin
+                            };
+                            if in_focus {
+                                buffer.set_style(
+                                    line,
+                                    Style::new().bg(theme::DIM_SELECTED_BACKGROUND),
+                                );
+                            }
+                            // On the first row in view, for a hunk that starts above it.
+                            if let (Some(block), Some(Beside::Hunks { said, .. })) =
+                                (block.filter(|_| said_of != block), &self.beside)
+                            {
+                                widgets::standing(buffer, line, Some(said[block].standing));
+                                said_of = Some(block);
+                            }
+                        }
                         for side in Side::ALL {
                             let shown = lines[side].and_then(|number| {
                                 let text = document.texts[side].shown(number);
@@ -554,7 +811,7 @@ impl FileScreen {
     fn footer(&self, buffer: &mut Buffer, area: Rect, shared: &Shared) {
         let position = match (self.line, self.document()) {
             (Some(line), Some(_)) => Some(("LINE", line + 1, self.layout.changed_rows())),
-            (None, Some(document)) => Some(("hunk", self.hunk + 1, document.blocks.len())),
+            (None, Some(_)) => Some(("hunk", self.hunk + 1, self.blocks().len())),
             _ => None,
         };
         let (mut position, short) = if self.identical() {
@@ -650,8 +907,9 @@ impl View for FileScreen {
             height: area.height.saturating_sub(bars),
             ..area
         };
+        let (halves, margin) = widgets::panels(panels, self.pair.third.is_some());
         let inner = {
-            let [left, right] = widgets::halves(panels);
+            let [left, right] = halves;
             let inner = [(Side::Left, left), (Side::Right, right)].map(|(side, panel)| {
                 let title = text::escape(&self.pair.paths[side].to_string_lossy()).into_owned();
                 let title = text::keep_end(&title, usize::from(panel.width.saturating_sub(5)));
@@ -660,6 +918,23 @@ impl View for FileScreen {
             });
             Sides::new(inner[0], inner[1])
         };
+        let margin = margin.map(|area| {
+            let title = shared.third().map(|root| shared.short_name(root));
+            let title = title.unwrap_or_default();
+            widgets::panel(canvas.buffer, area, &title, theme::BORDER_UNFOCUSED)
+        });
+        if let Some(margin) = margin {
+            match &self.beside {
+                None => widgets::margin_note(canvas.buffer, margin, "Loading...", None),
+                Some(Beside::Failed(why)) => {
+                    widgets::margin_note(canvas.buffer, margin, "", Some(why));
+                }
+                Some(Beside::Whole(standing)) => {
+                    widgets::standing(canvas.buffer, margin, Some(*standing));
+                }
+                Some(Beside::Hunks { .. }) => {}
+            }
+        }
 
         let digits = |number: usize| number.checked_ilog10().map_or(1, |log| log as usize + 1);
         let gutter = digits(self.layout.last_line());
@@ -697,7 +972,7 @@ impl View for FileScreen {
                     let widest = self.widest(self.scrolled + self.columns);
                     self.scrolled = self.scrolled.min(widest.saturating_sub(self.columns));
                 }
-                self.draw_rows(canvas.buffer, inner, gutter, shared.focus);
+                self.draw_rows(canvas.buffer, (inner, margin), gutter, shared.focus);
             }
         }
 
@@ -713,7 +988,13 @@ impl View for FileScreen {
             self.footer(canvas.buffer, line(0), shared);
         }
         if shared.config.show_hints && !line(1).is_empty() {
-            widgets::hints(canvas.buffer, line(1), &shared.keymap, FILE_HINTS);
+            widgets::hints(
+                canvas.buffer,
+                line(1),
+                &shared.keymap,
+                FILE_HINTS,
+                self.pair.third.is_some(),
+            );
         }
     }
 
@@ -744,6 +1025,7 @@ impl View for FileScreen {
             Command::CopyHunkFromFocused => {
                 self.copy(context.shared.focus.other(), context.shared);
             }
+            Command::ExchangeThird => self.exchange(context.shared),
             Command::YankHunk => self.yank(context.shared),
             Command::ScrollColumns(to) => self.pan(to),
             Command::Undo => {
@@ -796,40 +1078,27 @@ impl View for FileScreen {
         let version = context.shared.disk_version();
         if self.read_at != Some(version) {
             self.read_at = Some(version);
-            let paths = self.pair.paths.clone();
-            let jobs = &context.shared.jobs;
-            self.job = Some(jobs.start(move |task| load::load(&paths, task)));
+            self.start(context.shared);
         }
         let Some(result) = self.job.as_ref().and_then(Job::poll) else {
-            return false;
+            return self.poll_third();
         };
         self.job = None;
-        if let Ok(Loaded { real, content }) = result {
-            self.real.get_or_insert(real);
-            let from = self.copied_from.take().unwrap_or(Side::Left);
-            // What a copy leaves identical stays where the eye was.
-            let anchor = match &content {
-                Content::Diff(document) if document.blocks.is_empty() && !self.identical() => {
-                    self.anchor(from)
-                }
-                _ => None,
-            };
-            self.content = Some(content);
+        if let Ok(loaded) = result {
+            self.show(loaded);
             if self.read_at > self.awaiting {
                 self.awaiting = None;
             }
-            self.breaks = Breaks::default();
-            self.words.clear();
-            self.relayout();
-            if let Some((place, down)) = anchor {
-                let top = self.with_rows(|rows| {
-                    let place = rows.clamp(place);
-                    rows.back(place, down)
-                });
-                self.top = top.unwrap_or_default();
+            if self.coming().is_some() {
+                self.read_at = None;
             }
+            self.start_third(context.shared);
         }
         true
+    }
+
+    fn holds_keys(&self) -> bool {
+        self.next.is_some()
     }
 
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {

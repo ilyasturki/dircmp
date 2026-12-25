@@ -70,6 +70,7 @@ impl ContextMenu {
 fn items(comparison: &Comparison, id: NodeId, side: Side) -> Vec<Item> {
     let status = comparison.status(id);
     let kind = comparison.kind(id);
+    let only_third = comparison.is_only_third(id);
     let one_sided = matches!(status, Status::Only(_));
     let mut items = Vec::new();
     let mut add = |label: String, shortcut, command| {
@@ -81,7 +82,7 @@ fn items(comparison: &Comparison, id: NodeId, side: Side) -> Vec<Item> {
     };
     if kind == Kind::Folder {
         add("Expand / Collapse".into(), "expandOrOpen", Command::Enter);
-    } else if !one_sided {
+    } else if !one_sided && !only_third {
         add("Open diff".into(), "openDiff", Command::OpenFile);
     }
     for (to, shortcut) in [(Side::Right, "copyToRight"), (Side::Left, "copyToLeft")] {
@@ -92,6 +93,13 @@ fn items(comparison: &Comparison, id: NodeId, side: Side) -> Vec<Item> {
                 Command::CopyTo(to),
             );
         }
+    }
+    if only_third {
+        add(
+            "Swap with the right folder".into(),
+            "otherFolder",
+            Command::ExchangeThird,
+        );
     }
     if one_sided && matches!(kind, Kind::File | Kind::Folder) {
         let label = if kind == Kind::Folder {

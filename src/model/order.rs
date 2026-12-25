@@ -97,6 +97,15 @@ fn collator() -> &'static CollatorBorrowed<'static> {
 }
 
 impl Comparison {
+    pub fn passes(&self, filter: Filter, id: NodeId) -> bool {
+        match filter {
+            Filter::Different | Filter::Same if self.third_differs(id) => {
+                filter == Filter::Different
+            }
+            _ => filter.matches(self.status(id)),
+        }
+    }
+
     pub fn sorted_children(&self, folder: NodeId, sort: &Sort) -> Vec<NodeId> {
         let mut children = self.children(folder).to_vec();
         let descending = sort.direction == Direction::Descending;
@@ -114,7 +123,8 @@ impl Comparison {
                     Status::Only(Side::Left) => 0,
                     Status::Only(Side::Right) => 1,
                     Status::Modified => 2,
-                    Status::Identical => 3,
+                    Status::Identical if self.differences(id) > 0 => 3,
+                    Status::Identical => 4,
                 });
             }
         }

@@ -6,6 +6,7 @@ mod side_by_side;
 mod target;
 
 use std::io::{self, IsTerminal, Write, stderr, stdout};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -26,7 +27,8 @@ use crate::ui::{Exit, Launch, Shared, View};
 const HELP: &str = include_str!("help/main.txt");
 const DIFF_HELP: &str = include_str!("help/diff.txt");
 const CHECK_HELP: &str = include_str!("help/check.txt");
-const USAGE: &str = "Usage: dircmp [diff|check] <left-dir> <right-dir>
+const USAGE: &str = "Usage: dircmp <left-dir> <right-dir> [third-dir]
+       dircmp diff|check <left-dir> <right-dir>
 Run 'dircmp --help' for more information.";
 
 pub fn main() -> ExitCode {
@@ -92,13 +94,16 @@ fn run() -> Result<ExitCode, Failure> {
             _ => HELP,
         });
     }
-    let [left, right] = args.paths.as_slice() else {
-        return Err(USAGE.to_owned().into());
-    };
+    match (args.mode, args.paths.len()) {
+        (_, 2) | (Mode::Interactive, 3) => {}
+        (Mode::Diff, 3) => return Err(two_only("diff").into()),
+        (Mode::Check, 3) => return Err(two_only("check").into()),
+        _ => return Err(USAGE.to_owned().into()),
+    }
     let (only, format) = (args.only()?, args.format()?);
     args.refuse_side_by_side()?;
     let mounts = Mounts::default();
-    let target = aside(|| target::resolve(Sides::new(left, right), &mounts));
+    let target = aside(|| target::resolve(&args.paths, &mounts));
     mounts.settle();
     let target = target?;
     if args.mode == Mode::Interactive {
@@ -120,6 +125,13 @@ fn run() -> Result<ExitCode, Failure> {
     let code = code?;
     print_bytes(&out)?;
     Ok(code)
+}
+
+fn two_only(command: &str) -> String {
+    format!(
+        "dircmp {command} compares two folders or files, not three.
+To compare three on screen: dircmp <left> <right> <third>"
+    )
 }
 
 fn report_unsent(unsent: &[Unsent]) -> bool {
@@ -161,12 +173,12 @@ fn report_on(
 ) -> Result<ExitCode, Failure> {
     let compare = |roots| compare(roots, args, mounts);
     Ok(match (args.mode, target) {
-        (Mode::Diff, Target::Files(files)) if args.side_by_side => {
+        (Mode::Diff, Target::Files(files, _)) if args.side_by_side => {
             side_by_side::files(out, files, side_by_side::width())?
         }
-        (Mode::Diff, Target::Files(files)) => diff::files(out, files)?,
-        (Mode::Check, Target::Files(files)) => check::files(out, files, args.stat)?,
-        (Mode::Diff, Target::Folders(roots)) => {
+        (Mode::Diff, Target::Files(files, _)) => diff::files(out, files)?,
+        (Mode::Check, Target::Files(files, _)) => check::files(out, files, args.stat)?,
+        (Mode::Diff, Target::Folders(roots, _)) => {
             let comparison = compare(roots)?;
             match args.stat {
                 true => diff::summary(out, &comparison, only)?,
@@ -176,7 +188,9 @@ fn report_on(
                 false => diff::folders(out, &comparison, format, only)?,
             }
         }
-        (Mode::Check, Target::Folders(roots)) => check::folders(out, &compare(roots)?, args.stat)?,
+        (Mode::Check, Target::Folders(roots, _)) => {
+            check::folders(out, &compare(roots)?, args.stat)?
+        }
         (Mode::Interactive | Mode::Completions, _) => ExitCode::SUCCESS,
     })
 }
@@ -227,29 +241,32 @@ fn compare(roots: &Sides<Root>, args: &Args, mounts: &Mounts) -> Result<Comparis
 }
 
 fn open(target: &Target, args: Args) -> Result<Exit, Failure> {
-    let roots = match target {
-        Target::Folders(roots) => roots.clone(),
-        Target::Files(files) => files.clone().map(|path| Root {
-            path,
-            ..Root::default()
-        }),
+    let file = |path: PathBuf| Root {
+        path,
+        ..Root::default()
+    };
+    let (roots, third) = match target {
+        Target::Folders(roots, third) => (roots.clone(), third.clone()),
+        Target::Files(files, third) => (files.clone().map(file), third.clone().map(file)),
     };
     let mut shared = Shared::new(
         Paths::from_env(),
         Launch {
             roots,
+            third,
             ignore: !args.no_ignore,
             extra_ignore: args.ignore,
             follow_links: args.follow_links,
         },
     );
     let first: Box<dyn View> = match target {
-        Target::Folders(_) => {
+        Target::Folders(..) => {
             shared.rescan();
             Box::new(FolderScreen::default())
         }
-        Target::Files(files) => Box::new(FileScreen::new(FilePair {
+        Target::Files(files, third) => Box::new(FileScreen::new(FilePair {
             paths: files.clone(),
+            third: third.clone(),
             node: None,
         })),
     };

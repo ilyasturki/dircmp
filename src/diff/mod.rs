@@ -1,4 +1,5 @@
 mod apply;
+mod beside;
 mod layout;
 mod lines;
 mod myers;
@@ -7,6 +8,7 @@ mod words;
 use std::path::Path;
 
 pub use apply::Splice;
+pub use beside::{Hunk, beside};
 pub use layout::{Layout, Row};
 pub use lines::{Block, LineCounts, count_lines, diff_lines, split_lines};
 pub use words::{Words, words};

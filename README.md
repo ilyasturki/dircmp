@@ -22,6 +22,7 @@ A note on the stack: I first wrote dircmp in TypeScript + Ink to ship quickly, t
 - **Diff without leaving the terminal** — unified viewer with per-hunk add/remove counts, adjustable context, soft-wrap, and line-by-line selection
 - **Resolve differences in place** — copy, delete, and sync whole entries or individual hunks between sides, with full undo/redo
 - **Trust what you see** — files are compared byte by byte, which catches those `mtime` lies about; metadata comparison is opt-in
+- **Compare three at once** — a third folder or file in the margin, with a word per line saying where it stands
 - **Compare across machines** — diff local against SFTP, S3, GCS, or any rclone remote as if it were a local path
 - **Handle real-world refactors** — manually pair renamed directories so their contents diff against each other instead of showing as two unrelated trees
 - **Filter out the noise** — gitignore-syntax patterns, global or per-directory-pair, togglable on the fly
@@ -109,7 +110,7 @@ cargo build --release
 **When another tool fits better:**
 
 - **`diff -qr` / `rsync -nai`** — you only need a one-shot report in a script; no interaction required.
-- **`meld`** — you want 3-way merge or are already in a graphical session. dircmp is 2-way only.
+- **`meld`** — you want to merge three versions into one, or are already in a graphical session. dircmp shows where a third folder stands, two panels at a time.
 - **Beyond Compare** — you need deep binary/format-aware comparison (images, archives, registry files) and a commercial license is acceptable.
 - **`diffoscope`** — you're auditing reproducible builds and need recursive comparison inside archives, ELFs, PDFs, etc.
 - **`vimdiff` / `delta`** — you're comparing two single files and already have the editor open. dircmp can delegate to these via the `diffCommand` preference.
@@ -119,7 +120,31 @@ cargo build --release
 ```sh
 dircmp <left-dir> <right-dir>
 dircmp <left-file> <right-file>    # direct file-to-file diff
+dircmp <left> <right> <third>      # three folders, or three files
 ```
+
+### Three folders
+
+```sh
+dircmp laptop desktop server
+```
+
+The first two fill the panels. The last one is a narrow column on the right that says, on each line, where it stands:
+
+| Word        | The third                                 |
+| ----------- | ----------------------------------------- |
+| (nothing)   | is the same as both others                |
+| `= left`    | is the same as the left one               |
+| `= right`   | is the same as the right one              |
+| `differs`   | differs from what the panels show         |
+| `missing`   | does not have it                          |
+| `only here` | alone has it (its name in parentheses)    |
+
+`o` swaps it with the folder in the right panel; the cursor and the open folders stay. Copying and deleting act on the two panels only, so `Space`, `o`, `Space` sends the left version to both others. Undo and redo reach all three, and say which folder they touched.
+
+In the file view the column says the same for each change, and `j` / `k` also stop where only the third differs.
+
+Directories paired by hand, and the pair's own ignore patterns, belong to the two folders shown: the pairs are forgotten on `o`. `dircmp diff` and `dircmp check` take two.
 
 ### CLI subcommands
 
@@ -235,6 +260,7 @@ Works everywhere.
 | `s`  | Open sort options         |
 | `S`  | Reverse sort direction    |
 | `zs` | Swap left / right panels  |
+| `o`  | Swap right / third folder |
 | `i`  | Quick-add entry to ignore |
 | `I`  | Manage ignore patterns    |
 | `zi` | Toggle ignore filtering   |
@@ -260,6 +286,7 @@ Works everywhere.
 | `>`            | Copy focused hunk to right               |
 | `<`            | Copy focused hunk to left                |
 | `Space`        | Copy focused hunk from focused side      |
+| `o`            | Swap right / third file                  |
 | `y`            | Yank focused hunk to clipboard           |
 | `}` / `{`      | Increase / decrease context lines        |
 | `a`            | Toggle line-by-line selection mode       |

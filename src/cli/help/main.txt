@@ -1,9 +1,10 @@
 
   Usage
-    $ dircmp <left-dir> <right-dir>              Interactive TUI (default)
+    $ dircmp <left-dir> <right-dir> [third-dir]  Interactive TUI (default)
     $ dircmp diff <left-dir> <right-dir>         Print differences
     $ dircmp check <left-dir> <right-dir>        Exit 0 if identical, 1 if different
 
+  A third directory shows beside the two panels where it stands, line by line.
   Directories can be local paths or remote URIs (requires rclone).
 
   Commands
@@ -40,6 +41,7 @@
 
   Examples
     $ dircmp ./project-v1 ./project-v2
+    $ dircmp ./laptop ./desktop ./server
     $ dircmp ./local sftp://server/var/www
     $ dircmp s3://bucket-a/prefix s3://bucket-b/prefix
     $ dircmp diff --format flat --only modified ./a ./b

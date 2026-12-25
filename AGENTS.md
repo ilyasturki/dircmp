@@ -19,9 +19,9 @@ Terminal TUI for comparing two directories side by side.
 ## Modules
 
 - `side` — the left/right pair (`Side`, `Sides<T>`)
-- `model` — a scanned side (`Tree`) and both sides compared (`Comparison`)
+- `model` — a scanned side (`Tree`) and both sides compared (`Comparison`), with where a third folder stands (`Margin`)
 - `engine` — scan, compare, ignore matching: what fills the model, off the screen thread
-- `diff` — line differences between two files
+- `diff` — line differences between two files, and where a third stands
 - `line` — a line of a diff drawn in its column, and where it wraps
 - `settings` — config, keybindings, ignore files, the shortcut table
 - `command` — what a shortcut asks for

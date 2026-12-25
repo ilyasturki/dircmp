@@ -32,6 +32,7 @@ fn app_that_panics() {
         Paths::from_env(),
         Launch {
             roots: Sides::new(root("left"), root("right")),
+            third: None,
             ignore: true,
             extra_ignore: Vec::new(),
             follow_links: false,

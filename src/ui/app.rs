@@ -149,7 +149,7 @@ impl App {
     }
 
     fn holds_keys(&self) -> bool {
-        self.views.iter().any(|view| view.holds_keys())
+        self.shared.is_exchanging() || self.views.iter().any(|view| view.holds_keys())
     }
 
     fn next_event(&mut self, wait: Duration) -> io::Result<Option<Event>> {

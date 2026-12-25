@@ -123,6 +123,9 @@ impl View for FolderScreen {
             .rows
             .focused()
             .filter(|_| !context.shared.is_scanning() && context.shared.error.is_none());
+        if let Some(why) = focused.and_then(|id| needs_exchange(command, id, context.shared)) {
+            return context.shared.show_toast(why);
+        }
         let shared = &mut *context.shared;
         match command {
             Command::Quit => context.push(Action::Quit),
@@ -132,6 +135,10 @@ impl View for FolderScreen {
                 self.mark = None;
                 shared.focus = shared.focus.other();
                 shared.swap_sides();
+            }
+            Command::ExchangeThird => {
+                self.mark = None;
+                shared.exchange();
             }
             Command::Refresh => shared.rescan(),
             Command::CopyTo(side) => self.copy(focused, side, context),
@@ -327,6 +334,7 @@ impl FolderScreen {
             });
             context.push(Action::Open(Box::new(FileScreen::new(FilePair {
                 paths,
+                third: None,
                 node: None,
             }))));
         }
@@ -379,13 +387,45 @@ impl FolderScreen {
             return;
         }
         let paths = Sides::from_fn(|side| comparison.absolute_path(id, side));
+        let third = context.shared.third().map(|root| {
+            let inside = comparison.third_path(id);
+            let inside = inside.unwrap_or_else(|| comparison.relative_path(id, Side::Left));
+            root.path.join(inside)
+        });
         let files = [paths[Side::Left].as_path(), paths[Side::Right].as_path()];
         if !actions::diff(files, Some(id), context) {
             context.push(Action::Open(Box::new(FileScreen::new(FilePair {
                 paths,
+                third,
                 node: Some(id),
             }))));
         }
+    }
+}
+
+// No action reaches the folder in the margin: it takes a side first.
+fn needs_exchange(command: Command, id: NodeId, shared: &Shared) -> Option<String> {
+    let comparison = shared.comparison.as_ref()?;
+    let copies = matches!(command, Command::CopyTo(_) | Command::CopyFromFocused);
+    let is_only_third = comparison.is_only_third(id);
+    let is_same = comparison.status(id) == Status::Identical && comparison.differences(id) > 0;
+    let third = shared.short_name(shared.third()?);
+    let key = shared.keymap.help_key("otherFolder");
+    let opens = matches!(command, Command::Enter | Command::OpenFile) && !comparison.is_folder(id);
+    let acts = copies
+        || opens
+        || matches!(
+            command,
+            Command::Delete | Command::MarkPair | Command::YankPath | Command::OpenInEditor
+        );
+    if is_only_third && acts {
+        Some(format!(
+            "Only in {third}: press {key} to show it on the right"
+        ))
+    } else if copies && is_same {
+        shared.only_third_differs("otherFolder")
+    } else {
+        None
     }
 }
 

@@ -48,7 +48,13 @@ impl Details {
     }
 
     /// Its path gives way to the rest when there are fewer than `columns`.
-    pub fn line(&self, row: Row, comparison: &Comparison, columns: usize) -> Line<'static> {
+    pub fn line(
+        &self,
+        row: Row,
+        comparison: &Comparison,
+        third: &str,
+        columns: usize,
+    ) -> Line<'static> {
         let id = row.id;
         let mut parts: Vec<Vec<Span>> = Vec::new();
         let files = |count: u32| {
@@ -74,6 +80,9 @@ impl Details {
                     )
                     .into(),
                 ]);
+            }
+            _ if comparison.is_only_third(id) => {
+                parts.push(vec![format!("only in {third}").into()]);
             }
             Status::Identical => parts.push(vec!["identical".into()]),
             Status::Only(side) => parts.push(vec![format!("only in {}", side.label()).into()]),
@@ -162,6 +171,9 @@ fn sizes(id: NodeId, comparison: &Comparison) -> Option<String> {
             Some(format!("{} → {}", format::size(left), format::size(right)))
         }
         (Some(size), _) | (None, Some(size)) => Some(format::size(size)),
-        (None, None) => None,
+        (None, None) => {
+            let (tree, entry) = comparison.third(id)?;
+            Some(format::size(tree.size(entry)))
+        }
     }
 }

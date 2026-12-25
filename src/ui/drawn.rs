@@ -43,6 +43,7 @@ impl App {
                 path: folder.path().join(name(side)),
                 ..Root::default()
             }),
+            third: None,
             ignore: true,
             extra_ignore: Vec::new(),
             follow_links: false,
@@ -252,7 +253,11 @@ fn help_and_release_notes_draw_at_any_size() {
 fn the_file_screen_draws_at_any_size() {
     let mut app = App::scanned();
     let paths = Sides::from_fn(|side| app.file(side));
-    let mut screen = FileScreen::new(FilePair { paths, node: None });
+    let mut screen = FileScreen::new(FilePair {
+        paths,
+        third: None,
+        node: None,
+    });
     app.settle(&mut screen);
     app.draw_at_every_size(&mut screen);
 }
