@@ -620,3 +620,31 @@ fn side_by_side_is_refused_where_there_are_no_two_columns_to_print() {
     let help = sandbox.answer(&["diff", "--help"]);
     assert!(help.out.contains("--side-by-side"), "{help:?}");
 }
+
+#[test]
+fn side_by_side_wraps_long_names_in_their_column_instead_of_cutting_them() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "47");
+    sandbox.write("left/a-very-long-folder-name-LEFT/f", "x\n");
+    sandbox.write("right/a-very-long-folder-name-RIGHT/f", "y\n");
+    sandbox.write("left/a-long-file-name-that-goes-on.txt", "same\n");
+    sandbox.write("right/a-long-file-name-that-goes-on.txt", "different\n");
+    let answer = sandbox.answer(&["diff", "--side-by-side", "left", "right"]);
+    assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+    assert_eq!(
+        answer.lines()[2..9],
+        [
+            "  - a-very-long-folder-n │",
+            "    ame-LEFT/            │",
+            "  -   f              2 B │",
+            "  +                      │ a-very-long-folder-n",
+            "                         │ ame-RIGHT/",
+            "  +                      │   f              2 B",
+            "  M a-long-file-name 5 B │ a-long-file-nam 10 B",
+        ]
+    );
+    assert_eq!(
+        answer.lines()[9],
+        "    -that-goes-on.tx     │ e-that-goes-on."
+    );
+}

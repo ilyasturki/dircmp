@@ -276,43 +276,74 @@ pub(super) fn folders(
     for line in &lines {
         let status = comparison.status(line.id);
         let color = diff::color(status);
-        let [left, right] =
-            Side::ALL.map(|side| entry(comparison, line.id, side, line.depth, half));
-        write!(out, "  {color}{}{RESET} ", diff::symbol(status))?;
-        match left {
-            Some(left) => column(out, color, &left, half)?,
-            None => write!(out, "{:half$}", "")?,
+        let entries = Side::ALL.map(|side| entry(comparison, line.id, side, line.depth, half));
+        let height = entries.iter().flatten().map(|entry| entry.rows.len()).max();
+        for row in 0..height.unwrap_or(0) {
+            let [left, right] = entries.each_ref().map(|entry| {
+                let entry = entry.as_ref()?;
+                let size = if row == 0 { entry.size.as_str() } else { "" };
+                Some((entry.rows.get(row)?.as_str(), size))
+            });
+            match row {
+                0 => write!(out, "  {color}{}{RESET} ", diff::symbol(status))?,
+                _ => write!(out, "{:STATUS_WIDTH$}", "")?,
+            }
+            match left {
+                Some((name, size)) => column(out, color, name, size, half)?,
+                None => write!(out, "{:half$}", "")?,
+            }
+            write!(out, "{DIM}{}{RESET}", BETWEEN.trim_end())?;
+            if let Some((name, size)) = right {
+                write!(out, " ")?;
+                // Nothing is padded past a right name that has no size.
+                column(
+                    out,
+                    color,
+                    name,
+                    size,
+                    if size.is_empty() { 0 } else { half },
+                )?;
+            }
+            writeln!(out)?;
         }
-        write!(out, "{DIM}{}{RESET}", BETWEEN.trim_end())?;
-        if let Some(right) = right {
-            write!(out, " ")?;
-            // Nothing is padded past a right name that has no size.
-            column(
-                out,
-                color,
-                &right,
-                if right.size.is_empty() { 0 } else { half },
-            )?;
-        }
-        writeln!(out)?;
     }
     writeln!(out, "\n{DIM}{}{RESET}", check::summary(&counts))?;
     Ok(ExitCode::SUCCESS)
 }
 
 struct Entry {
-    name: String,
+    // The name, indented, on as many rows as its column needs.
+    rows: Vec<String>,
     size: String,
 }
 
-fn column(out: &mut impl Write, color: &str, entry: &Entry, half: usize) -> std::io::Result<()> {
-    let Entry { name, size } = entry;
+fn column(
+    out: &mut impl Write,
+    color: &str,
+    name: &str,
+    size: &str,
+    half: usize,
+) -> std::io::Result<()> {
     let gap = half.saturating_sub(text::width(name) + size.len());
     write!(out, "{color}{name}{RESET}{:gap$}", "")?;
     if !size.is_empty() {
         write!(out, "{DIM}{size}{RESET}")?;
     }
     Ok(())
+}
+
+fn wrapped(name: &str, columns: usize) -> impl Iterator<Item = &str> {
+    let mut rest = name;
+    std::iter::from_fn(move || {
+        // A character wider than the column still gets its row.
+        let end = match text::cut(rest, columns).len() {
+            0 => rest.chars().next()?.len_utf8(),
+            end => end,
+        };
+        let (row, left) = rest.split_at(end);
+        rest = left;
+        Some(row)
+    })
 }
 
 // Indent and name fit in `half` columns with room for the size.
@@ -343,12 +374,11 @@ fn entry(
         text::name(comparison.name(id, side)),
         diff::suffix(comparison.tree(side).kind(entry)),
     );
+    let pad = " ".repeat(indent);
     Some(Entry {
-        name: format!(
-            "{}{}",
-            " ".repeat(indent),
-            text::ellipsize(&name, room.saturating_sub(indent))
-        ),
+        rows: wrapped(&name, room.saturating_sub(indent))
+            .map(|row| format!("{pad}{row}"))
+            .collect(),
         size,
     })
 }

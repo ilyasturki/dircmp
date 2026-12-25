@@ -709,14 +709,11 @@ fn side_by_side_keeps_its_columns_aligned_and_takes_the_filters_of_the_tree() {
         let lines = answer.lines();
         lines[2..lines.len() - 2].to_vec()
     };
-    let cut = "  - 日本語のとても…  1 B │";
+    let wrapped = ["  - 日本語のとても長 1 B │", "    いファイル名.txt     │"];
     let right = "  +                      │ 日本語.txt       2 B";
-    let mut found = entries(&["--ignore", "*.log"]);
-    found.sort();
-    let mut expected = [right, cut];
-    expected.sort();
-    assert_eq!(found, expected);
-    assert_eq!(entries(&["--only", "left-only"]), [cut]);
+    let found = entries(&["--ignore", "*.log"]);
+    assert_eq!(found, [&[right][..], &wrapped].concat());
+    assert_eq!(entries(&["--only", "left-only"]), wrapped);
 }
 
 #[test]
