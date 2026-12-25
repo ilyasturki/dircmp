@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
+use std::time::Duration;
 
 use crate::engine::Task;
 
@@ -54,6 +55,10 @@ impl<T> Job<T> {
             Ok(answer) => Some(answer),
             Err(panic) => panic::resume_unwind(panic),
         }
+    }
+
+    pub fn wait(&self, most: Duration) {
+        let _ = self.answer.recv_timeout(most);
     }
 
     pub fn task(&self) -> &Task {

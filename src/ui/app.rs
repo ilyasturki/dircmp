@@ -9,6 +9,7 @@ use super::shared::Change;
 use super::{Action, Canvas, Context, Shared, Terminal, View, pasted};
 use crate::settings::ShortcutReader;
 
+const COPY_ON_QUIT: Duration = Duration::from_secs(2);
 const JOB_POLL: Duration = Duration::from_millis(8);
 const FRAME: Duration = Duration::from_millis(16);
 const IDLE: Duration = Duration::from_secs(3600);
@@ -93,6 +94,9 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         signals,
     };
     let ended = app.drive(&mut terminal);
+    // Given back first: the screen does not stay up, frozen, while a copy ends.
+    drop(terminal);
+    app.shared.finish_yank(COPY_ON_QUIT);
     app.signals
         .hangup()
         .map_or(ended, |hangup| Ok(Exit::Signal(hangup)))

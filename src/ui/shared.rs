@@ -158,6 +158,13 @@ impl Shared {
         );
     }
 
+    /// The clipboard program gets all of a copy before the app leaves, unless it takes too long.
+    pub(super) fn finish_yank(&mut self, most: Duration) {
+        if let Some(job) = self.yanking.take() {
+            job.wait(most);
+        }
+    }
+
     pub(super) fn poll_yank(&mut self) -> bool {
         let Some(result) = self.yanking.as_ref().and_then(Job::poll) else {
             return false;

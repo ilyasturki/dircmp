@@ -867,6 +867,38 @@ fn with_clipboard(sandbox: &mut Sandbox, body: &str) {
 
 #[cfg(unix)]
 #[test]
+fn quitting_right_after_y_leaves_a_slow_clipboard_the_whole_hunk() {
+    let mut sandbox = Sandbox::new();
+    let clip = sandbox.path("clip");
+    with_clipboard(
+        &mut sandbox,
+        &format!("sleep 0.5; cat > '{}'", clip.display()),
+    );
+    let big = format!("{}\n", "a".repeat(99)).repeat(20_000);
+    let mut screen = open_pair(&sandbox, &big, "b\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("yq");
+
+    assert!(screen.wait_exit().success());
+    assert_eq!(std::fs::read(&clip).unwrap().len(), big.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_does_not_wait_long_for_a_clipboard_that_takes_nothing() {
+    let mut sandbox = Sandbox::new();
+    with_clipboard(&mut sandbox, "exec sleep 60");
+    let mut screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("yq");
+
+    assert!(screen.wait_exit().success());
+}
+
+#[cfg(unix)]
+#[test]
 fn y_copies_the_focused_lines_to_the_clipboard_as_they_are_in_the_file() {
     let mut sandbox = Sandbox::new();
     let clip = sandbox.path("clip");
