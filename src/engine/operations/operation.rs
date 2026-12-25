@@ -123,8 +123,7 @@ impl Operation {
                 },
                 files,
                 other_line,
-                paired: comparison
-                    .is_paired(replaced)
+                paired: (other_line && comparison.is_paired(replaced))
                     .then(|| comparison.name(replaced, to.other()).to_owned()),
             })
         });

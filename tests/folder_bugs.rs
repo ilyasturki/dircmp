@@ -1040,3 +1040,19 @@ fn a_key_typed_right_after_a_long_jump_waits_for_it() {
 
     screen.wait_for("Delete z from left panel?");
 }
+
+#[test]
+fn copying_a_paired_folder_from_its_own_line_names_no_other_line() {
+    let sandbox = Sandbox::new();
+    sandbox.write("right/new/extra.txt", "only in new\n");
+    let screen = paired(&sandbox, 120);
+    screen.press("gg");
+    wait_selected(&screen, "old/");
+
+    screen.press(">");
+
+    screen.wait_for("Confirm (y)");
+    let asked = screen.text();
+    assert!(asked.contains("new"), "{asked}");
+    assert!(!asked.contains("not with this line"), "{asked}");
+}
