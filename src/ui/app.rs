@@ -405,7 +405,7 @@ impl App {
 
 #[cfg(unix)]
 struct Signals {
-    received: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    received: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     terminal: std::sync::Arc<std::os::fd::OwnedFd>,
     _silence: std::io::PipeWriter,
 }
@@ -417,7 +417,7 @@ impl Signals {
         use std::io::IsTerminal;
         use std::os::fd::AsFd;
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicI32, Ordering};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
         use signal_hook::iterator::Signals as Listener;
@@ -431,16 +431,16 @@ impl Signals {
         let (empty, silence) = io::pipe()?;
         rustix::fs::fcntl_setfl(&empty, rustix::fs::OFlags::NONBLOCK)?;
 
-        let received = Arc::<AtomicI32>::default();
+        let received = Arc::<AtomicUsize>::default();
+        // In the handler: a thread could hear a Ctrl+C typed in an editor after it was forgotten.
+        for signal in [SIGHUP, SIGINT, SIGTERM] {
+            signal_hook::flag::register_usize(signal, Arc::clone(&received), signal as usize)?;
+        }
         let mut listener = Listener::new([SIGHUP, SIGINT, SIGTERM])?;
-        std::thread::spawn({
-            let received = Arc::clone(&received);
-            move || {
-                for signal in listener.forever() {
-                    received.store(signal, Ordering::Release);
-                    // A resize is the one signal that ends crossterm's wait for a key.
-                    let _ = signal_hook::low_level::raise(SIGWINCH);
-                }
+        std::thread::spawn(move || {
+            for _ in listener.forever() {
+                // A resize is the one signal that ends crossterm's wait for a key.
+                let _ = signal_hook::low_level::raise(SIGWINCH);
             }
         });
         std::thread::spawn({
@@ -450,7 +450,7 @@ impl Signals {
                 while !lost(&terminal) {
                     std::thread::sleep(HANGUP_POLL);
                 }
-                received.store(SIGHUP, Ordering::Release);
+                received.store(SIGHUP as usize, Ordering::Release);
                 // crossterm reads a hung-up terminal for ever: an empty pipe in its place ends that.
                 let _ = rustix::stdio::dup2_stdin(&empty);
                 let _ = signal_hook::low_level::raise(SIGWINCH);
@@ -464,7 +464,8 @@ impl Signals {
     }
 
     fn received(&self) -> Option<i32> {
-        Some(self.received.load(std::sync::atomic::Ordering::Acquire)).filter(|&signal| signal != 0)
+        let signal = self.received.load(std::sync::atomic::Ordering::Acquire);
+        i32::try_from(signal).ok().filter(|&signal| signal != 0)
     }
 
     fn hangup(&self) -> Option<i32> {
@@ -476,7 +477,7 @@ impl Signals {
         use std::sync::atomic::Ordering;
 
         let _ = self.received.compare_exchange(
-            signal_hook::consts::SIGINT,
+            signal_hook::consts::SIGINT as usize,
             0,
             Ordering::AcqRel,
             Ordering::Acquire,
