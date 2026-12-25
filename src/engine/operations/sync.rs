@@ -9,8 +9,7 @@ use crate::engine::reason::failed;
 // A sync cannot be interrupted: a slow disk is never given more than this to write at once.
 const MOST_UNSYNCED: u64 = 256 * 1024 * 1024;
 
-// What was written, to a disk that may only say when asked that it could not hold it.
-// Each file is synced itself: syncing its disk would wait for what other programs wrote there.
+// File by file: syncing the whole disk would wait for what other programs wrote there.
 #[derive(Default)]
 pub(super) struct Syncs {
     written: Vec<(File, PathBuf)>,
@@ -68,8 +67,7 @@ impl Syncs {
     }
 }
 
-// How many are synced at once: the more there are, the fewer times the disk is waited for.
-// Each is kept open meanwhile, and up to three such lists live at once.
+// Each file waits open for its sync, and up to three such lists live at once.
 fn together() -> usize {
     const MOST: usize = 256;
     #[cfg(unix)]

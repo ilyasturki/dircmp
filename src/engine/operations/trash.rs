@@ -209,8 +209,7 @@ impl Trash {
         self.recovered().filter(|folder| folder.is_dir())
     }
 
-    // What a failed undo set aside, once undoing again succeeded: `held` goes back to being history
-    // like the rest, unless the folder has anything else.
+    // After a successful retry, `held` is plain history again, unless the folder has anything else.
     pub fn release(&mut self, folder: &Path, held: &mut [&mut Location]) {
         let is_held = |path: PathBuf| held.iter().any(|held| held.path() == path);
         let mut slots = names(folder).map(|slot| folder.join(slot));
