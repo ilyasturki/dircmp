@@ -22,6 +22,7 @@ static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
 
 #[derive(Debug)]
 pub(super) struct Listing {
+    pub asked_ms: i64,
     child: Running,
     output: Receiver<io::Result<Vec<u8>>>,
     report: Option<Report>,
@@ -29,6 +30,7 @@ pub(super) struct Listing {
 
 impl Listing {
     pub fn start(spec: &str) -> io::Result<Self> {
+        let asked_ms = jiff::Timestamp::now().as_millisecond();
         let mut running = lock(&RUNNING);
         let mut child = Command::new("rclone")
             .args(["lsjson", "--recursive", "--no-mimetype", "--", spec])
@@ -48,6 +50,7 @@ impl Listing {
         let child = Arc::new(Mutex::new(child));
         running.push(Arc::clone(&child));
         Ok(Self {
+            asked_ms,
             child,
             output,
             report,

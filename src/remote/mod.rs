@@ -1,20 +1,35 @@
 mod address;
+#[cfg(unix)]
+mod connection;
+#[cfg(not(unix))]
+#[path = "no_connection.rs"]
+mod connection;
 mod listing;
 mod mount;
 #[cfg(unix)]
 mod uploads;
 
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
+pub(crate) use connection::{mark_sent, renew, renew_if_old, same_date};
 pub use mount::Mounts;
 
 use listing::Listing;
 
 use crate::engine::{Matcher, Stop, Task};
 use crate::model::{Kind, NewEntry, Tree};
+
+/// What rclone was still to send to a remote when it was given up.
+pub struct Unsent {
+    pub label: String,
+    /// None: rclone does not tell.
+    pub files: Option<Vec<PathBuf>>,
+    pub kept_in: PathBuf,
+}
 
 const MISSING: &str = "rclone is required for remote paths but was not found.\nInstall it from https://rclone.org/install/";
 
@@ -56,6 +71,7 @@ impl Remote {
             Some(listing) => listing,
             None => Listing::start(&self.spec).map_err(|error| Stop::Failed(refusal(&error)))?,
         };
+        let asked = listing.asked_ms;
         let mut folders = listing.wait(ignore, task).map_err(|stop| match stop {
             Stop::Failed(why) if opening => {
                 Stop::Failed(format!("Failed to mount {}: {why}", self.label))
@@ -63,6 +79,8 @@ impl Remote {
             Stop::Failed(why) => Stop::Failed(format!("rclone could not list the files: {why}")),
             stop => stop,
         })?;
+        let newest = folders.values().flatten().map(|entry| entry.modified_ms);
+        connection::judge_dates(&tree.root().path, newest.max().unwrap_or_default(), asked);
         let mut pending = vec![(Tree::ROOT, String::new())];
         while let Some((folder, path)) = pending.pop() {
             let children: Vec<NewEntry> = folders.remove(&path).unwrap_or_default();

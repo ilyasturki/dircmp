@@ -66,6 +66,14 @@ fn fake_rclone(sandbox: &mut Sandbox, script: &str) {
     sandbox.set("PATH", &path);
 }
 
+fn refuse_control_socket(sandbox: &mut Sandbox) {
+    fake_rclone(
+        sandbox,
+        r#"case "$*" in *--rc*) echo "Failed to start remote control: too many colons" >&2; exit 1;; esac
+        PATH=${PATH#*:} exec rclone "$@""#,
+    );
+}
+
 #[test]
 fn a_remote_folder_is_compared_and_its_mount_goes() {
     if !can_mount() {
@@ -135,11 +143,7 @@ fn an_rclone_without_a_control_socket_still_mounts() {
     }
     let _turn = turn();
     let mut sandbox = remote();
-    fake_rclone(
-        &mut sandbox,
-        r#"case "$*" in *--rc*) echo "Failed to start remote control: too many colons" >&2; exit 1;; esac
-        PATH=${PATH#*:} exec rclone "$@""#,
-    );
+    refuse_control_socket(&mut sandbox);
     let answer = sandbox.answer(&["check", "--stat", "x:left", "x:right"]);
     assert_eq!(
         (answer.code, answer.out.as_str()),
@@ -400,4 +404,192 @@ fn a_local_folder_with_a_colon_is_not_a_remote() {
     sandbox
         .answer(&["check", "--stat", "bk:1", "bk:2"])
         .assert(1, "1 modified", "");
+}
+
+fn holds(sandbox: &Sandbox, path: &str, contents: &str) -> bool {
+    fs::read(sandbox.path(path)).is_ok_and(|found| found == contents.as_bytes())
+}
+
+// Each version has the size of the others.
+fn assert_changes_on_the_server_are_seen(sandbox: &Sandbox, server: &str) {
+    let mut screen = sandbox.open_with(&["left", "x:right"], 120, 24);
+    screen.wait_for("1 different file");
+
+    sandbox.write("right/p/changed", "7\n7\n");
+    screen.press(">");
+    screen.wait_for("Not copied. It changed since the comparison, refresh first");
+    assert!(holds(sandbox, "right/p/changed", "7\n7\n"), "{server}");
+    screen.press("<");
+    screen.wait_for("[0 diffs]");
+    assert!(holds(sandbox, "left/p/changed", "7\n7\n"), "{server}");
+
+    sandbox.write("right/p/changed", "8\n8\n");
+    screen.press("r");
+    screen.wait_for("1 different file");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.wait_on("the upload", || holds(sandbox, "right/p/changed", "7\n7\n"));
+
+    sandbox.write("right/p/changed", "9\n9\n");
+    screen.press("u");
+    screen.wait_for("Not undone. It changed since");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(holds(sandbox, "right/p/changed", "9\n9\n"), "{server}");
+}
+
+#[test]
+fn a_file_changed_on_the_server_is_never_overwritten() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    assert_changes_on_the_server_are_seen(&remote(), "with a control socket");
+    let mut sandbox = remote();
+    refuse_control_socket(&mut sandbox);
+    assert_changes_on_the_server_are_seen(&sandbox, "without a control socket");
+}
+
+#[test]
+fn a_server_that_keeps_no_dates_takes_copies_and_their_undoing() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    sandbox.set("RCLONE_LOCAL_NO_SET_MODTIME", "true");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 120, 24);
+    screen.wait_for("1 different file");
+    for (key, contents, shown) in [
+        (">", "1\n2\n", "[0 diffs]"),
+        ("u", "1\n3\n", "1 different file"),
+        ("U", "1\n2\n", "[0 diffs]"),
+        ("u", "1\n3\n", "1 different file"),
+    ] {
+        screen.press(key);
+        screen.wait_for(shown);
+        screen.wait_on("the upload", || {
+            holds(&sandbox, "right/p/changed", contents)
+        });
+    }
+
+    sandbox.write("right/p/changed", "12\n34\n");
+    screen.press("U");
+    screen.wait_for("Not redone. It changed since");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(holds(&sandbox, "right/p/changed", "12\n34\n"));
+}
+
+// Longer than what is granted to the uploads once quitting is interrupted.
+fn long_upload(limit: &str) -> Sandbox {
+    let mut sandbox = remote();
+    fs::remove_dir_all(sandbox.path("left/p")).unwrap();
+    fs::remove_dir_all(sandbox.path("right/p")).unwrap();
+    sandbox.write("left/big", vec![7; 5 << 19]);
+    sandbox.set("RCLONE_BWLIMIT", limit);
+    sandbox
+}
+
+#[test]
+fn a_ctrl_c_typed_in_an_editor_does_not_give_up_the_uploads() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("320k");
+    let editor = sandbox.script("editor", "trap '' INT; kill -INT 0; : > edited");
+    sandbox.set("EDITOR", editor.to_str().unwrap());
+    let mut screen = sandbox.open_with(&["left", "x:right"], 100, 24);
+    screen.wait_for("only in left");
+    screen.press("e");
+    screen.wait_on("the editor", || sandbox.path("edited").exists());
+    screen.wait_for("only in left");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    let ended = screen.wait_exit();
+    assert_eq!(
+        fs::read(sandbox.path("right/big"))
+            .unwrap_or_default()
+            .len(),
+        5 << 19
+    );
+    assert!(ended.success(), "{}", screen.text());
+}
+
+#[test]
+fn files_not_sent_are_named_when_the_uploads_are_given_up() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("8k");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("only in left");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    screen.wait_for("Waiting for rclone to finish uploading");
+    screen.send("\x03");
+    let ended = screen.wait_exit();
+    let said = screen.text();
+    let (_, kept) = said.split_once("Not sent to x:right, kept in ").unwrap();
+    let (folder, names) = kept.split_once(":\n").unwrap();
+    assert_eq!(names.trim_end(), "  big");
+    assert_eq!(ended.exit_code(), 1);
+    assert!(!sandbox.path("right/big").exists());
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+
+    sandbox.write("right/big", "newer");
+    sandbox.set("RCLONE_BWLIMIT", "off");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(holds(&sandbox, "right/big", "newer"));
+    let kept = fs::read(Path::new(folder).join("big")).unwrap();
+    assert!(kept == vec![7; 5 << 19]);
+    let caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
+    assert_eq!(caches.count(), 1, "only the files not sent are kept");
+}
+
+#[test]
+fn a_remote_no_longer_mounted_refuses_every_operation() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for key in [">", "<", "u", "\td", "r"] {
+        let sandbox = remote();
+        let mut screen = sandbox.open_with(&["left", "x:right"], 100, 24);
+        screen.wait_for("1 different file");
+        if key == "u" {
+            screen.press(">");
+            screen.wait_for("[0 diffs]");
+            screen.wait_on("the upload", || {
+                holds(&sandbox, "right/p/changed", "1\n2\n")
+            });
+        }
+        let point = sandbox
+            .path("tmp")
+            .join(&leftovers(&sandbox)[0])
+            .join("mount");
+        let unmounted = ["fusermount3", "fusermount"].iter().any(|tool| {
+            let done = Command::new(tool).arg("-uz").arg(&point).status();
+            done.is_ok_and(|status| status.success())
+        });
+        assert!(unmounted);
+        screen.press(key);
+        if key.ends_with('d') {
+            screen.wait_for("Cancel (n)");
+            screen.press("y");
+        }
+        screen.wait_for("x:right is no longer mounted");
+        assert_eq!(fs::read_dir(&point).unwrap().count(), 0, "{key}");
+        assert!(holds(&sandbox, "left/p/changed", "1\n2\n"), "{key}");
+        screen.press("q");
+        screen.wait_exit();
+        assert_eq!(leftovers(&sandbox), [""; 0]);
+    }
 }

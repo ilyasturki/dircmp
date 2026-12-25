@@ -8,9 +8,10 @@ use super::directory::{Details, Directory};
 use super::location::{At, Links, Location, enter};
 use super::staging::is_staging;
 use super::sync::{Syncs, sync};
-use crate::engine::folder::FileType;
+use crate::engine::folder::{FileType, milliseconds};
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task};
+use crate::remote;
 
 const CHUNK: u64 = 16 * 1024 * 1024;
 
@@ -67,16 +68,36 @@ impl Stamp {
     // The first entry at `path` or below that is not the same in both. Names are sorted.
     pub fn find_change(&self, now: &Self, path: &Path) -> Option<PathBuf> {
         let (Self::Folder(before), Self::Folder(after)) = (self, now) else {
-            return (self != now).then(|| path.to_owned());
+            return (!self.is_same(now, path)).then(|| path.to_owned());
         };
-        let same = before.iter().zip(after).take_while(|(a, b)| a == b).count();
-        match (before.get(same), after.get(same)) {
-            (Some((name, before)), Some((other, now))) if name == other => {
-                before.find_change(now, &path.join(name))
+        for ((name, before), (other, now)) in before.iter().zip(after) {
+            if name != other {
+                return Some(path.join(name.min(other)));
             }
-            (Some((name, _)), Some((other, _))) => Some(path.join(name.min(other))),
-            (one, other) => one.or(other).map(|(name, _)| path.join(name)),
+            if let Some(changed) = before.find_change(now, &path.join(name)) {
+                return Some(changed);
+            }
         }
+        let same = before.len().min(after.len());
+        let more = before.get(same).or(after.get(same));
+        more.map(|(name, _)| path.join(name))
+    }
+
+    fn is_same(&self, now: &Self, path: &Path) -> bool {
+        let dates = match (self, now) {
+            (
+                Self::File { size, modified },
+                Self::File {
+                    size: now_size,
+                    modified: now_modified,
+                },
+            ) if size == now_size => modified.zip(*now_modified),
+            _ => None,
+        };
+        self == now
+            || dates.is_some_and(|(shown, now)| {
+                remote::same_date(path, milliseconds(shown), milliseconds(now))
+            })
     }
 
     // The first entry at `path` or below that is not a file, a folder or a link.
@@ -401,7 +422,9 @@ pub(super) fn remove_known(at: At, known: &Stamp) -> Result<(), Stop> {
     let Stamp::Folder(children) = known else {
         return match Stamp::read(at) {
             Stamp::Absent => Ok(()),
-            now if now == *known => at.folder.remove_file(at.name).map_err(unremoved),
+            now if known.is_same(&now, at.path) => {
+                at.folder.remove_file(at.name).map_err(unremoved)
+            }
             _ => Err(refused(at.path, CHANGED_SINCE)),
         };
     };

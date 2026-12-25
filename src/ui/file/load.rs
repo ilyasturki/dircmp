@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::diff::{self, Block, Words};
 use crate::engine::{Stop, Task};
 use crate::line;
+use crate::remote;
 use crate::side::{Side, Sides};
 
 const MAX_SIZE: u64 = 200_000_000;
@@ -114,6 +115,9 @@ pub fn load(paths: &Sides<PathBuf>, task: &Task) -> Result<Loaded, Stop> {
 }
 
 fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
+    if let Err(Stop::Failed(why)) = remote::renew(Side::ALL.map(|side| paths[side].as_path())) {
+        return Ok(Content::Message(why));
+    }
     let mut contents = Sides::new(Vec::new(), Vec::new());
     for side in Side::ALL {
         match read(&paths[side], side) {

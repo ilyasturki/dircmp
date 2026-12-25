@@ -16,6 +16,7 @@ use super::{Operation, Outcome, PairChange, Setting};
 use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Pair, Stop, Task};
+use crate::remote;
 use crate::side::{Side, Sides};
 
 const LIMIT: usize = 50;
@@ -105,23 +106,28 @@ impl History {
             Work::Pair(pair) => return self.record(Entry::Pair { pair, added: true }),
             Work::Unpair(pair) => return self.record(Entry::Pair { pair, added: false }),
             Work::Copy { spots, to } => {
-                let result = planned(&shown, to, setting, task)
+                let result = renew(&Side::ALL.map(|side| spots[side].path()))
+                    .and_then(|()| planned(&shown, to, setting, task))
                     .and_then(|plan| self.copy(&spots, to, announced, plan, task));
                 (spots[to].path(), result, "Not copied")
             }
             Work::Clear(spot, side) => {
-                let result = planned(&shown, side, setting, task).and_then(|mut plan| {
-                    plan.clear(&spot.relative)?;
-                    self.exchange(plan.steps, task)
-                });
+                let result = renew(&[spot.path()])
+                    .and_then(|()| planned(&shown, side, setting, task))
+                    .and_then(|mut plan| {
+                        plan.clear(&spot.relative)?;
+                        self.exchange(plan.steps, task)
+                    });
                 (spot.path(), result, "Not deleted")
             }
             Work::Delete(spot, side) => {
-                let result = planned(&shown, side, setting, task).and_then(|mut plan| {
-                    plan.delete(&spot.relative)?;
-                    plan.refuse_more_than(announced, &spot.path())?;
-                    self.exchange(plan.steps, task)
-                });
+                let result = renew(&[spot.path()])
+                    .and_then(|()| planned(&shown, side, setting, task))
+                    .and_then(|mut plan| {
+                        plan.delete(&spot.relative)?;
+                        plan.refuse_more_than(announced, &spot.path())?;
+                        self.exchange(plan.steps, task)
+                    });
                 (spot.path(), result, "Not deleted")
             }
             Work::Write {
@@ -132,7 +138,8 @@ impl History {
                 splice,
             } => {
                 let path = &paths[to];
-                let result = refuse_links_above(shown.as_ref(), &paths)
+                let result = renew(&Side::ALL.map(|side| paths[side].clone()))
+                    .and_then(|()| refuse_links_above(shown.as_ref(), &paths))
                     .and_then(|()| unchanged(&paths[to.other()], &splice.source))
                     .and_then(|()| {
                         self.write(path, &real, &expected, &splice.apply(&expected), task)
@@ -208,6 +215,8 @@ impl History {
         task.check()?;
         match entry {
             Entry::Files { exchanges, .. } => {
+                let paths = exchanges.iter().map(|exchange| exchange.location.path());
+                renew(&paths.collect::<Vec<_>>())?;
                 exchange_all(exchanges, &mut self.trash, &self.stagings, task)
             }
             Entry::Pair { .. } => Ok(()),
@@ -312,6 +321,10 @@ impl History {
         exchange_all(&mut exchanges, &mut self.trash, &self.stagings, task)?;
         Ok(exchanges)
     }
+}
+
+fn renew(paths: &[PathBuf]) -> Result<(), Stop> {
+    remote::renew(paths.iter().map(PathBuf::as_path))
 }
 
 fn planned<'a>(
@@ -469,6 +482,7 @@ impl Exchange {
         }
         self.held = taken.or_else(|| self.displaced.take());
         self.shown = Stamp::read(opened.at());
+        remote::mark_sent(&self.location.path());
         Ok(())
     }
 
@@ -558,6 +572,7 @@ fn exchange_all(
         .filter(|exchange| !exchange.is_ahead)
         .collect();
     for exchange in &left {
+        remote::renew_if_old(&exchange.location.path())?;
         if let Some(changed) = exchange
             .shown
             .find_change(&exchange.location.stamp()?, &exchange.location.path())
@@ -592,7 +607,9 @@ fn run_all(
         if ready.fresh.is_some() {
             spent.extend(exchanges[index].held.clone());
         }
-        if let Err(stop) = exchanges[index].run(ready, trash) {
+        let result = remote::renew_if_old(&exchanges[index].location.path())
+            .and_then(|_| exchanges[index].run(ready, trash));
+        if let Err(stop) = result {
             for done in exchanges[..index].iter_mut().rev() {
                 let taken_back = prepare(&[done], trash, stagings, &Task::default()).and_then(
                     |(mut ready, _staging)| done.run(ready.pop().unwrap_or_default(), trash),

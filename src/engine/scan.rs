@@ -13,6 +13,7 @@ use super::reason::{RENAMED_BACK, is_gone, reason, refused};
 use super::workers::{self, Visited};
 use super::{Matcher, Stop, Task};
 use crate::model::{EntryId, Kind, Link, NewEntry, Root, Tree};
+use crate::remote;
 
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
@@ -21,6 +22,7 @@ pub struct ScanOptions {
 }
 
 pub fn scan(root: &Arc<Root>, options: &ScanOptions, task: &Task) -> Result<Tree, Stop> {
+    remote::renew([root.path.as_path()])?;
     let scanner = Scanner::new(root, options, task);
     let Some(remote) = &root.remote else {
         return scanner.scan(Path::new(""), None);
@@ -38,6 +40,7 @@ pub fn scan_names(
     options: &ScanOptions,
     task: &Task,
 ) -> Result<Tree, Stop> {
+    remote::renew([root.path.join(parent).as_path()])?;
     let scanner = Scanner::new(root, options, task);
     scanner.scan(parent, Some(names))
 }

@@ -15,7 +15,7 @@ use target::Target;
 
 use crate::engine::{self, Matcher, Request, ScanOptions, Stop, Task};
 use crate::model::{CompareOptions, Comparison, Root, Status};
-use crate::remote::Mounts;
+use crate::remote::{Mounts, Unsent};
 use crate::settings::{IgnorePatterns, PairFile, Paths};
 use crate::side::Sides;
 use crate::text;
@@ -103,7 +103,15 @@ fn run() -> Result<ExitCode, Failure> {
     let target = target?;
     if args.mode == Mode::Interactive {
         mounts.leave_signals();
-        return open(&target, args);
+        let ended = open(&target, args);
+        // Closed or killed, the app does not wait for long.
+        let hurried = matches!(ended, Ok(Exit::Signal(_)));
+        let all_sent = report_unsent(&mounts.finish(hurried));
+        return Ok(match ended? {
+            Exit::Signal(signal) => ExitCode::from(128 + u8::try_from(signal).unwrap_or_default()),
+            Exit::Done if all_sent => ExitCode::SUCCESS,
+            Exit::Done => ExitCode::FAILURE,
+        });
     }
     // Held back: an interrupted command prints no result.
     let mut out = Vec::new();
@@ -112,6 +120,29 @@ fn run() -> Result<ExitCode, Failure> {
     let code = code?;
     print_bytes(&out)?;
     Ok(code)
+}
+
+fn report_unsent(unsent: &[Unsent]) -> bool {
+    for Unsent {
+        label,
+        files,
+        kept_in,
+    } in unsent
+    {
+        let label = text::escape(label);
+        let kept_in = text::name(kept_in.as_os_str());
+        let Some(files) = files else {
+            report(&format!(
+                "Some files may not have been sent to {label}, what is left of them is in {kept_in}"
+            ));
+            continue;
+        };
+        report(&format!("Not sent to {label}, kept in {kept_in}:"));
+        for file in files {
+            report(&format!("  {}", text::name(file.as_os_str())));
+        }
+    }
+    unsent.is_empty()
 }
 
 // A signal goes to the main thread, and would wait there for a read of a mount to be answered.
@@ -195,7 +226,7 @@ fn compare(roots: &Sides<Root>, args: &Args, mounts: &Mounts) -> Result<Comparis
     Ok(comparison)
 }
 
-fn open(target: &Target, args: Args) -> Result<ExitCode, Failure> {
+fn open(target: &Target, args: Args) -> Result<Exit, Failure> {
     let roots = match target {
         Target::Folders(roots) => roots.clone(),
         Target::Files(files) => files.clone().map(|path| Root {
@@ -222,8 +253,5 @@ fn open(target: &Target, args: Args) -> Result<ExitCode, Failure> {
             node: None,
         })),
     };
-    Ok(match crate::ui::run(shared, first)? {
-        Exit::Done => ExitCode::SUCCESS,
-        Exit::Signal(signal) => ExitCode::from(128 + u8::try_from(signal).unwrap_or_default()),
-    })
+    Ok(crate::ui::run(shared, first)?)
 }

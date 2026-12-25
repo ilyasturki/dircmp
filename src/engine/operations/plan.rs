@@ -11,6 +11,7 @@ use crate::engine::folder::{FileType, milliseconds};
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task, contents};
 use crate::model::{EntryId, Kind, Tree};
+use crate::remote;
 use crate::side::{Side, Sides};
 
 #[derive(Debug)]
@@ -400,7 +401,8 @@ impl<'a> Plan<'a> {
         let shown = location.stamp()?;
         let unchanged = scanned.tree.find(target).is_some_and(|entry| {
             let leads_there = identity_of(&location.path()).ok();
-            leads_there.as_ref() == scanned.links.get(target) && self.is_shown(entry, &shown)
+            leads_there.as_ref() == scanned.links.get(target)
+                && self.is_shown(entry, &shown, &location.path())
         });
         if !unchanged {
             return Err(refused(at.path, CHANGED));
@@ -447,7 +449,7 @@ impl<'a> Plan<'a> {
                 let leads_to = identity_of(&scanned.location(target).path()).ok();
                 leads_to.as_ref() == scanned.links.get(target)
             }
-            stamp => !was_followed && self.is_shown(entry, stamp),
+            stamp => !was_followed && self.is_shown(entry, stamp, &scanned.location(target).path()),
         };
         if !is_shown {
             return Some(target.to_owned());
@@ -461,14 +463,14 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn is_shown(&self, entry: EntryId, stamp: &Stamp) -> bool {
+    fn is_shown(&self, entry: EntryId, stamp: &Stamp, path: &Path) -> bool {
         let tree = &self.sides[self.to].tree;
         match stamp {
             Stamp::Absent => true,
             Stamp::File { size, modified } => {
-                // rclone lists dates its mount may show otherwise.
-                let same_date = tree.root().remote.is_some()
-                    || modified.map(milliseconds) == Some(tree.modified_ms(entry));
+                let same_date = modified.is_some_and(|modified| {
+                    remote::same_date(path, tree.modified_ms(entry), milliseconds(modified))
+                });
                 tree.kind(entry) == Kind::File && tree.size(entry) == *size && same_date
             }
             Stamp::Link(target) => tree.link(entry).is_some_and(|link| link.target == *target),

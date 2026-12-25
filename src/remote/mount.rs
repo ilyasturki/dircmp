@@ -6,6 +6,8 @@ use crate::model::Root;
 
 #[cfg(unix)]
 pub use unix::Mounts;
+#[cfg(unix)]
+pub(super) use unix::is_mounted;
 
 #[cfg(not(unix))]
 #[derive(Default)]
@@ -34,13 +36,18 @@ impl Mounts {
 
     #[cfg(not(unix))]
     pub fn settle(&self) {}
+
+    #[cfg(not(unix))]
+    pub fn finish(&self, _: bool) -> Vec<super::Unsent> {
+        Vec::new()
+    }
 }
 
 #[cfg(unix)]
 mod unix {
     use std::fs;
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -53,9 +60,11 @@ mod unix {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::{Handle, Signals};
 
+    use super::super::connection::{Connection, Server};
     use super::super::listing;
     use super::super::uploads::Uploads;
-    use super::super::{Remote, Report, cause, refusal, report};
+    use super::super::{Remote, Report, Unsent, cause, refusal, report};
+    use crate::settings::Paths;
 
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
@@ -73,12 +82,24 @@ mod unix {
     struct Mount {
         folder: PathBuf,
         point: PathBuf,
+        // The local folder the remote is mounted over.
+        covered: fs::File,
+        cache: PathBuf,
         uploads: Option<Uploads>,
+        connection: Option<Arc<Connection>>,
         rclone: Child,
         report: Option<Report>,
         interrupted: Arc<AtomicBool>,
         // Nothing is left for rclone to send.
         is_settled: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Way {
+        // Through the control socket, which tells what is still to send.
+        queued: bool,
+        // What was read of a file is kept, for the next time it is read.
+        keeps_reads: bool,
     }
 
     enum Progress {
@@ -91,28 +112,44 @@ mod unix {
         pub(super) fn mount(&self, spec: &str, label: &str) -> Result<(PathBuf, Remote), String> {
             self.unmount_on_signals();
             let failed = |why: String| format!("Failed to mount {label}: {why}");
-            let mut point = self.start(spec, label, true)?;
+            let mut way = Way {
+                queued: true,
+                keeps_reads: true,
+            };
+            let mut point = self.start(spec, label, way)?;
             eprintln!("Mounting {label}...");
             // Locked, so that a signal finds the listing this starts, or stops it from starting.
             let remote = {
-                let _mounts = active(&self.active);
+                let _mounts = lock(&self.active);
                 Remote::new(spec.to_owned(), label.to_owned())
             };
 
-            let started = Instant::now();
-            let mut retried = false;
+            let mut started = Instant::now();
             loop {
-                let progress = active(&self.active)
+                let progress = lock(&self.active)
                     .iter_mut()
                     .find(|mount| mount.point == point)
                     .map_or(Progress::Waiting, Mount::progress);
                 match progress {
-                    Progress::Ready => return Ok((point, remote)),
+                    Progress::Ready => {
+                        let uploads = way.queued.then(|| Uploads::beside(&point));
+                        let server = Server::ask(spec, uploads.as_ref());
+                        if way.keeps_reads && !server.shows_changes() {
+                            way.keeps_reads = false;
+                            started = Instant::now();
+                            point = self.start_again(spec, label, way, &point)?;
+                            continue;
+                        }
+                        let mut mounts = lock(&self.active);
+                        if let Some(mount) = mounts.iter_mut().find(|mount| mount.point == point) {
+                            mount.connect(label, server);
+                        }
+                        return Ok((point, remote));
+                    }
                     // An rclone from before 1.61 has no such socket.
-                    Progress::Ended(why) if why.contains("start remote control") && !retried => {
-                        retried = true;
-                        active(&self.active).retain(|mount| mount.point != point);
-                        point = self.start(spec, label, false)?;
+                    Progress::Ended(why) if why.contains("start remote control") && way.queued => {
+                        way.queued = false;
+                        point = self.start_again(spec, label, way, &point)?;
                     }
                     Progress::Ended(why) => return Err(failed(why)),
                     Progress::Waiting if started.elapsed() > MOUNT_LIMIT => {
@@ -123,13 +160,28 @@ mod unix {
             }
         }
 
+        fn start_again(
+            &self,
+            spec: &str,
+            label: &str,
+            way: Way,
+            previous: &Path,
+        ) -> Result<PathBuf, String> {
+            lock(&self.active).retain(|mount| mount.point != previous);
+            self.start(spec, label, way)
+        }
+
         // Locked from the folder's creation on, so that a signal finds all there is to remove.
-        fn start(&self, spec: &str, label: &str, queued: bool) -> Result<PathBuf, String> {
-            let mut mounts = active(&self.active);
+        fn start(&self, spec: &str, label: &str, way: Way) -> Result<PathBuf, String> {
+            let mut mounts = lock(&self.active);
             let failed = |error: io::Error| format!("Failed to mount {label}: {error}");
-            let folder = create_folder().map_err(failed)?;
+            // A file to save is known by its real path.
+            let folder = std::env::temp_dir()
+                .canonicalize()
+                .and_then(|temporary| create_folder(&temporary))
+                .map_err(failed)?;
             let mount =
-                Mount::start(spec, folder.clone(), queued, &self.interrupted).map_err(|error| {
+                Mount::start(spec, folder.clone(), way, &self.interrupted).map_err(|error| {
                     let _ = fs::remove_dir_all(&folder);
                     refusal(&error)
                 })?;
@@ -142,6 +194,24 @@ mod unix {
             if let Some(signals) = self.signals.get() {
                 signals.close();
             }
+        }
+
+        // Waits for the uploads, not for long when `hurried`, or once a signal comes.
+        pub fn finish(&self, hurried: bool) -> Vec<Unsent> {
+            // Forgets a Ctrl+C meant for a program the app opened.
+            self.interrupted.store(hurried, Ordering::SeqCst);
+            let mounts = std::mem::take(&mut *lock(&self.active));
+            listing::end_all();
+            thread::scope(|threads| {
+                let ending: Vec<_> = mounts
+                    .into_iter()
+                    .map(|mount| threads.spawn(|| mount.end()))
+                    .collect();
+                ending
+                    .into_iter()
+                    .filter_map(|mount| mount.join().ok().flatten())
+                    .collect()
+            })
         }
 
         // What was read since a signal may come from a mount being removed: never returns then.
@@ -165,7 +235,7 @@ mod unix {
                 thread::spawn(move || {
                     if let Some(signal) = signals.forever().next() {
                         // Nothing is ever written before the app opens, and it handles its own.
-                        let mut mounts = active(&mounts);
+                        let mut mounts = lock(&mounts);
                         end(&mut mounts, Mount::abandon);
                         std::process::exit(128 + signal);
                     }
@@ -177,7 +247,7 @@ mod unix {
 
     impl Drop for Mounts {
         fn drop(&mut self) {
-            end(&mut active(&self.active), drop);
+            end(&mut lock(&self.active), drop);
         }
     }
 
@@ -190,22 +260,32 @@ mod unix {
         });
     }
 
-    fn active(mounts: &Mutex<Vec<Mount>>) -> MutexGuard<'_, Vec<Mount>> {
-        mounts.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+        shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     impl Mount {
         fn start(
             spec: &str,
             folder: PathBuf,
-            queued: bool,
+            way: Way,
             interrupted: &Arc<AtomicBool>,
         ) -> io::Result<Self> {
             let point = folder.join("mount");
             fs::create_dir(&point)?;
-            let uploads = queued.then(|| Uploads::new(folder.join("rc")));
+            let covered = fs::File::open(&point)?;
+            // In a cache shared between runs, rclone would send what a past one gave up, even over
+            // a newer version.
+            let cache = Paths::from_env().cache;
+            fs::create_dir_all(&cache)?;
+            let cache = create_folder(&cache)?;
+            let uploads = way.queued.then(|| Uploads::beside(&point));
             let mut command = Command::new("rclone");
-            command.args(["mount", "--vfs-cache-mode", "full"]);
+            command.args(["mount", "--vfs-cache-mode"]);
+            command.arg(if way.keeps_reads { "full" } else { "writes" });
+            // Otherwise the system goes on showing a file as it was for a second.
+            command.args(["--attr-timeout", "0s", "--cache-dir"]);
+            command.arg(&cache);
             match &uploads {
                 Some(uploads) => command.args(uploads.options()),
                 None => command.args(["--vfs-write-back", "0s"]),
@@ -218,16 +298,32 @@ mod unix {
                 .stderr(Stdio::piped())
                 // Ctrl+C in an editor opened from the app would unmount under it.
                 .process_group(0)
-                .spawn()?;
+                .spawn()
+                .inspect_err(|_| drop(fs::remove_dir(&cache)))?;
             Ok(Self {
                 folder,
                 point,
+                covered,
+                cache,
                 uploads,
+                connection: None,
                 report: report(&mut rclone),
                 rclone,
                 interrupted: Arc::clone(interrupted),
                 is_settled: false,
             })
+        }
+
+        fn connect(&mut self, label: &str, server: Server) {
+            // Once the remote is gone, nothing can be written here in its place.
+            let _ = (self.covered).set_permissions(fs::Permissions::from_mode(0o500));
+            self.connection = Some(Connection::open(
+                label.to_owned(),
+                self.point.clone(),
+                self.uploads.clone(),
+                Pid::from_child(&self.rclone),
+                server,
+            ));
         }
 
         fn progress(&mut self) -> Progress {
@@ -252,6 +348,48 @@ mod unix {
                     })
                 }
                 Err(error) => Progress::Ended(error.to_string()),
+            }
+        }
+
+        fn end(mut self) -> Option<Unsent> {
+            self.end_rclone();
+            if self.is_settled {
+                return None;
+            }
+            let connection = self.connection.as_ref()?;
+            let files = connection.server().unsent(&self.cache);
+            if files.as_ref().is_some_and(Vec::is_empty) {
+                self.is_settled = true;
+                return None;
+            }
+            let kept_in = files
+                .as_ref()
+                .and_then(|files| self.set_aside(files, connection.server()).ok());
+            Some(Unsent {
+                label: connection.label().to_owned(),
+                files,
+                kept_in: kept_in.unwrap_or_else(|| self.cache.clone()),
+            })
+        }
+
+        // Out of what rclone only read.
+        fn set_aside(&self, files: &[PathBuf], server: &Server) -> io::Result<PathBuf> {
+            let held = server.held(&self.cache, "vfs");
+            let aside = self.cache.join("unsent");
+            for file in files {
+                let kept = aside.join(file);
+                fs::create_dir_all(kept.parent().unwrap_or(&aside))?;
+                fs::rename(held.join(file), kept)?;
+            }
+            for read in ["vfs", "vfsMeta"] {
+                let _ = fs::remove_dir_all(self.cache.join(read));
+            }
+            Ok(aside)
+        }
+
+        fn end_rclone(&mut self) {
+            if matches!(self.rclone.try_wait(), Ok(None)) && !self.finish() {
+                self.stop();
             }
         }
 
@@ -334,11 +472,16 @@ mod unix {
 
     impl Drop for Mount {
         fn drop(&mut self) {
-            if matches!(self.rclone.try_wait(), Ok(None)) && !self.finish() {
-                self.stop();
+            if let Some(connection) = &self.connection {
+                connection.close();
             }
+            self.end_rclone();
             if is_mounted(&self.point) {
                 unmount(&self.point, true);
+            }
+            // Otherwise it may hold the only copy of a file.
+            if self.is_settled || self.connection.is_none() {
+                let _ = fs::remove_dir_all(&self.cache);
             }
             // Never recursive: a folder still mounted is the remote itself.
             if fs::remove_dir(&self.point).is_ok() {
@@ -379,12 +522,12 @@ mod unix {
         }
     }
 
-    fn create_folder() -> io::Result<PathBuf> {
+    fn create_folder(parent: &Path) -> io::Result<PathBuf> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             let name = format!("dircmp-rclone-{}-{count}", std::process::id());
-            let point = std::env::temp_dir().join(name);
+            let point = parent.join(name);
             match fs::DirBuilder::new().mode(0o700).create(&point) {
                 Ok(()) => return Ok(point),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -393,7 +536,7 @@ mod unix {
         }
     }
 
-    fn is_mounted(point: &Path) -> bool {
+    pub fn is_mounted(point: &Path) -> bool {
         let device = |path: &Path| fs::metadata(path).map(|found| found.dev());
         match (device(point), point.parent().map(device)) {
             (Ok(own), Some(Ok(around))) => own != around,
