@@ -351,7 +351,7 @@ fn a_session_at_work_is_left_alone_by_another_start() {
     second.wait_for("Scanned in");
     second.press("q");
     second.wait_exit();
-    assert_eq!(recovered(&trash), [PathBuf::new(); 0]);
+    assert!(recovered(&trash).is_empty());
     sandbox.write("pause.go", "");
 
     first.wait_for("0 diffs");
