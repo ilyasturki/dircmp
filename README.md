@@ -192,7 +192,7 @@ dircmp ./local-dir myremote:path
 
 ## Keybindings
 
-All keybindings are customizable via `~/.config/dircmp/keybindings.json` or in the app: `?` and `K` list every action by mode. Enter runs the chosen one in the list opened with `?`, and changes its keys in the list opened with `K`; `e` changes them in both, and `d` puts the default back. An action left without a key, `""` or `null` in the file, is not run. A key you give to an action is no longer any other action's default.
+All keybindings are customizable via `~/.config/dircmp/keybindings.json` or in the app: `?` and `K` list every action by mode. Enter runs the chosen one in the list opened with `?`, and changes its keys in the list opened with `K`; `e` changes them in both, and `d` puts the default back. An action left without a key, `""`, `[]` or `null` in the file, is not run. A key you give to an action is no longer any other action's default.
 
 ### Universal
 

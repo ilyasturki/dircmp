@@ -37,9 +37,8 @@ impl Binding {
                         _ => None,
                     })
                     .collect::<Option<_>>()?;
-                let listed = keys.len();
                 keys.retain(|key| !key.is_empty());
-                Some(match keys.is_empty() && listed > 0 {
+                Some(match keys.is_empty() {
                     true => Binding::Removed,
                     false => Binding::Many(keys),
                 })

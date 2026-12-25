@@ -576,3 +576,15 @@ fn escape_typed_fast_before_enter_in_a_field_saves_nothing() {
     assert!(!sandbox.path("config/dircmp/keybindings.json").exists());
     assert!(!sandbox.path("data/dircmp/ignore").exists());
 }
+
+#[test]
+fn an_action_given_an_empty_list_of_keys_is_not_run_from_the_dialog() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/keybindings.json", r#"{ "preferences": [] }"#);
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/preferences\r\r");
+    screen.wait_for("Disabled: e gives it a key");
+    assert!(!screen.text().contains("Show help hints"));
+}
