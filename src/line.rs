@@ -81,11 +81,11 @@ fn glyphs(line: &[u8], from: usize) -> impl Iterator<Item = Glyph<'_>> {
     ascii.into_iter().flatten().chain(clusters)
 }
 
-// Where each row of a wrapped line starts.
 fn is_plain(line: &[u8]) -> bool {
     line.iter().all(|byte| (b' '..=b'~').contains(byte))
 }
 
+// Where each row of a wrapped line starts.
 pub fn breaks(line: &[u8], columns: usize) -> Vec<usize> {
     let mut breaks = vec![0];
     if columns == 0 {
