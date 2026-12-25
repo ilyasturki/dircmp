@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command as Program, Stdio};
@@ -17,6 +18,13 @@ pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
         ("xclip", &["-selection", "clipboard"])
     };
     let failed = |error: &dyn std::fmt::Display| format!("Failed to run: {program} ({error})");
+    // clip reads plain bytes in the console's code page, but takes UTF-16LE without a BOM.
+    let content: Cow<[u8]> = match std::str::from_utf8(content) {
+        Ok(text) if cfg!(windows) && !text.is_ascii() => {
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        }
+        _ => content.into(),
+    };
     let mut child = Program::new(program)
         .args(arguments)
         .stdin(Stdio::piped())
@@ -27,7 +35,7 @@ pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
     let written = child
         .stdin
         .take()
-        .map_or(Ok(()), |mut input| input.write_all(content));
+        .map_or(Ok(()), |mut input| input.write_all(&content));
     let status = child.wait().map_err(|error| failed(&error))?;
     if !status.success() {
         return Err(failed(&status));

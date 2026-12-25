@@ -19,6 +19,7 @@
 
 - An action whose keys were removed is still listed, so it can be given one again
 - A clipboard program that fails is said, instead of nothing
+- Windows: copied text keeps its accents and other non-ASCII characters
 
 ## [1.6.0] - 2026-12-24
 
