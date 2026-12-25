@@ -299,8 +299,14 @@ impl FileScreen {
         };
         self.third_job = None;
         if let Ok((third, beside)) = result {
+            // Still on the hunk it opened on, which may no longer be the first.
+            let is_opening = self.third.is_none() && self.hunk == 0 && self.line.is_none();
             self.third = Some(third);
-            if self.beside.as_ref() != Some(&beside) {
+            if is_opening {
+                self.beside = Some(beside);
+                self.top = Position::default();
+                self.relayout();
+            } else if self.beside.as_ref() != Some(&beside) {
                 self.rearrange(|screen| screen.beside = Some(beside));
             }
         }

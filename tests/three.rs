@@ -417,3 +417,19 @@ fn check_and_diff_say_that_they_take_two() {
         );
     }
 }
+
+#[test]
+fn a_file_opens_at_its_first_difference_even_one_only_the_third_has() {
+    let sandbox = Sandbox::new();
+    let left: String = (1..=30).map(|line| format!("line {line}\n")).collect();
+    let right = left.replace("line 28\n", "right's own\n");
+    let third = left.replace("line 2\n", "third's own\n");
+    write(&sandbox, "conf", [Some(&left), Some(&right), Some(&third)]);
+    let screen = sandbox.open_with(&NAMES, 80, 14);
+    wait_said(&screen, "conf", "differs");
+
+    screen.press("\r");
+
+    screen.wait_for("hunk 1 of 2");
+    screen.wait_for("line 2");
+}
