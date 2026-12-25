@@ -403,3 +403,103 @@ fn diff_prints_paths_with_the_separator_of_the_system() {
     let json: serde_json::Value = serde_json::from_str(&printed("json")).unwrap();
     assert_eq!(json[0]["path"], path);
 }
+
+#[test]
+fn side_by_side_faces_the_two_folders_entry_by_entry() {
+    let mut sandbox = differing();
+    sandbox.set("COLUMNS", "47");
+    let answer = sandbox.answer(&["diff", "--side-by-side", "left", "right"]);
+    assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+    let lines = answer.lines();
+    let (left, right) = lines[0].split_once(" │ ").unwrap();
+    assert!(left.trim_end().ends_with("left"), "{lines:?}");
+    assert!(right.ends_with("right"), "{lines:?}");
+    assert_eq!(
+        lines[1..],
+        [
+            "",
+            "  M p/                   │ p/",
+            "  M   changed.txt    4 B │   changed.txt    6 B",
+            "  -   left.txt       4 B │",
+            "  +                      │ right.txt        5 B",
+            "",
+            "1 modified, 1 only in left, 1 only in right",
+        ]
+    );
+}
+
+#[test]
+fn side_by_side_shows_the_hunks_of_two_files_in_two_columns() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "43");
+    let common = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    sandbox.write("left/file", format!("old\n{common}end\n"));
+    let long = "a line far too long for its column";
+    sandbox.write("right/file", format!("new\n{common}end\n{long}\n"));
+    let answer = sandbox.answer(&["diff", "--side-by-side", "left/file", "right/file"]);
+    assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+    assert_eq!(
+        answer.lines()[1..],
+        [
+            "──────────────────── │ ────────────────────",
+            " 1│ old              │  1│ new",
+            " 2│ a                │  2│ a",
+            " 3│ b                │  3│ b",
+            " 4│ c                │  4│ c",
+            " 3 unchanged lines ─ │  3 unchanged lines ─",
+            " 8│ g                │  8│ g",
+            " 9│ h                │  9│ h",
+            "10│ end              │ 10│ end",
+            "  │                  │ 11│ a line far too ›",
+        ]
+    );
+}
+
+#[test]
+fn side_by_side_of_files_with_nothing_to_show_says_so_in_one_line() {
+    let sandbox = differing();
+    sandbox.write("left/binary", b"a\0b");
+    sandbox.write("right/binary", b"a\0c");
+    let files = |name: &str| {
+        let [left, right] = ["left", "right"].map(|side| format!("{side}/{name}"));
+        sandbox.answer(&["diff", "--side-by-side", &left, &right])
+    };
+    files("same.txt").assert(0, "Files are identical", "");
+    files("binary").assert(0, "Binary files differ", "");
+}
+
+#[test]
+fn side_by_side_is_as_wide_as_columns_says_and_160_into_a_pipe() {
+    let mut sandbox = differing();
+    let widest = |sandbox: &Sandbox| {
+        let files = ["left/p/changed.txt", "right/p/changed.txt"];
+        let answer = sandbox.answer(&["diff", "--side-by-side", files[0], files[1]]);
+        answer.lines()[1].chars().count()
+    };
+    assert_eq!(widest(&sandbox), 159);
+    sandbox.set("COLUMNS", "81");
+    assert_eq!(widest(&sandbox), 81);
+}
+
+#[test]
+fn side_by_side_is_refused_where_there_are_no_two_columns_to_print() {
+    let sandbox = differing();
+    for (options, other) in [
+        (&["--format", "flat"][..], "--format flat"),
+        (&["--format=json"], "--format json"),
+        (&["--stat"], "--stat"),
+    ] {
+        let start = ["diff", "--side-by-side", "left", "right"];
+        let refused = format!("--side-by-side cannot be used with {other}");
+        sandbox
+            .answer(&[&start, options].concat())
+            .assert(1, "", &refused);
+    }
+    let tree = sandbox.answer(&["diff", "--side-by-side", "--format=tree", "left", "right"]);
+    assert_eq!(tree.code, Some(0), "{tree:?}");
+    sandbox
+        .answer(&["check", "--side-by-side", "--stat", "left", "left"])
+        .assert(0, "Identical", "");
+    let help = sandbox.answer(&["diff", "--help"]);
+    assert!(help.out.contains("--side-by-side"), "{help:?}");
+}

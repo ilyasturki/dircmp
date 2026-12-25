@@ -1,5 +1,5 @@
-mod line;
-mod load;
+pub(crate) mod line;
+pub(crate) mod load;
 mod scroll;
 
 use std::collections::HashMap;
@@ -12,21 +12,21 @@ use std::sync::Arc;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use self::load::{Content, Document, Loaded};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
 use crate::command::Command;
-use crate::diff::{self, Layout, Row, Splice, Words};
+use crate::diff::{Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
 use crate::model::NodeId;
 use crate::settings::{FILE_HINTS, Mode};
 use crate::side::{Side, Sides};
 use crate::{text, theme};
 
-const CONTEXT: usize = 3;
+pub(crate) const CONTEXT: usize = 3;
 const CACHED_LINES: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -357,10 +357,7 @@ impl FileScreen {
                     });
                     let words = match (changed, left, right) {
                         (true, Some(left), Some(right)) => {
-                            Some(document.words.get(&(left, right)).map_or_else(
-                                || cached_words(&mut self.words, document, left, right),
-                                |words| Rc::new(words.clone()),
-                            ))
+                            Some(cached_words(&mut self.words, document, left, right))
                         }
                         _ => None,
                     };
@@ -384,14 +381,8 @@ impl FileScreen {
                                 };
                                 Some((number, text, from, to))
                             });
-                            let color = match (changed, shown.is_some(), lines[side.other()]) {
-                                (false, _, _) => None,
-                                (true, false, _) => Some(theme::ERROR_TEXT),
-                                (true, true, None) if side == Side::Right => {
-                                    Some(theme::DIFF_ADDED_LINE)
-                                }
-                                (true, true, _) => Some(theme::DIFF_REMOVED_LINE),
-                            };
+                            let color =
+                                line_color(side, changed, shown.is_some(), lines[side.other()]);
                             let changed = words.as_ref().map_or(&[][..], |words| match side {
                                 Side::Left => &words.left,
                                 Side::Right => &words.right,
@@ -495,22 +486,25 @@ fn cached_words(
     }
     cache
         .entry((left, right))
-        .or_insert_with(|| {
-            let lines = [
-                document.texts[Side::Left].shown(left),
-                document.texts[Side::Right].shown(right),
-            ];
-            let short = lines.iter().all(|line| line.len() < load::LONG_LINE);
-            Rc::new(if short {
-                diff::words(lines[0], lines[1])
-            } else {
-                Words::default()
-            })
-        })
+        .or_insert_with(|| Rc::new(document.words(left, right)))
         .clone()
 }
 
-fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
+pub(crate) fn line_color(
+    side: Side,
+    changed: bool,
+    shown: bool,
+    other: Option<usize>,
+) -> Option<Color> {
+    match (changed, shown, other) {
+        (false, _, _) => None,
+        (true, false, _) => Some(theme::ERROR_TEXT),
+        (true, true, None) if side == Side::Right => Some(theme::DIFF_ADDED_LINE),
+        (true, true, _) => Some(theme::DIFF_REMOVED_LINE),
+    }
+}
+
+pub(crate) fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
     let width = usize::from(panel.width);
     let label = match skipped {
         0 => String::new(),
@@ -527,16 +521,16 @@ fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
     buffer.set_stringn(panel.x, panel.y + row, line, width, style);
 }
 
-struct Cell<'a> {
-    number: Option<usize>,
-    piece: Option<line::Piece<'a>>,
-    color: Option<ratatui::style::Color>,
-    focused_side: bool,
-    in_focus: bool,
+pub(crate) struct Cell<'a> {
+    pub number: Option<usize>,
+    pub piece: Option<line::Piece<'a>>,
+    pub color: Option<Color>,
+    pub focused_side: bool,
+    pub in_focus: bool,
 }
 
 impl Cell<'_> {
-    fn draw(&self, buffer: &mut Buffer, panel: Rect, row: u16, gutter: usize, columns: usize) {
+    pub fn draw(&self, buffer: &mut Buffer, panel: Rect, row: u16, gutter: usize, columns: usize) {
         let mut style = Style::new();
         if let Some(color) = self.color {
             style = style.fg(color);

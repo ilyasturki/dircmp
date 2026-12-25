@@ -9,6 +9,7 @@
     --format <fmt>          Output format: tree (default), flat, json
     --only <filter>         Filter: modified, left-only, right-only
     --stat                  Show only a summary line
+    --side-by-side          Two columns, left and right (tree output or files)
     --no-ignore             Don't apply ignore patterns
     --ignore <pattern>      Add an ignore pattern (repeatable)
     --follow-symlinks       Follow symbolic links as their targets
@@ -19,4 +20,5 @@
     $ dircmp diff --format flat --only modified ./a ./b
     $ dircmp diff --format json ./a ./b
     $ dircmp diff --stat ./a ./b
+    $ dircmp diff --side-by-side ./a.txt ./b.txt
 

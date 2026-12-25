@@ -1,0 +1,268 @@
+use std::io::{IsTerminal, Write, stdout};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use ratatui::buffer::{Buffer, Cell as Drawn};
+use ratatui::crossterm::terminal;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+
+use super::{Failure, check, diff};
+use crate::diff::{Layout, Row, is_binary, read};
+use crate::engine::Task;
+use crate::model::{Comparison, NodeId, Status};
+use crate::side::{Side, Sides};
+use crate::theme::{self, BOLD, DIM, RESET};
+use crate::ui::file::{CONTEXT, Cell, header, line, line_color, load};
+use crate::{format, text};
+
+const PIPE_WIDTH: usize = 160;
+const WIDTHS: std::ops::RangeInclusive<usize> = 20..=4096;
+const BETWEEN: &str = " │ ";
+// "  M " before the two columns of a folder line.
+const STATUS_WIDTH: usize = 4;
+const LEAST_SIZED_NAME: usize = 8;
+
+pub(super) fn width() -> usize {
+    let set = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|columns| columns.parse().ok())
+        .filter(|&columns| columns > 0);
+    let terminal = || {
+        let (columns, _) = stdout().is_terminal().then(terminal::size)?.ok()?;
+        (columns > 0).then_some(usize::from(columns))
+    };
+    set.or_else(terminal)
+        .unwrap_or(PIPE_WIDTH)
+        .clamp(*WIDTHS.start(), *WIDTHS.end())
+}
+
+pub(super) fn files(
+    out: &mut impl Write,
+    files: &Sides<PathBuf>,
+    width: usize,
+) -> Result<ExitCode, Failure> {
+    let contents = Sides::try_from_fn(|side| read(&files[side]))?;
+    let [left, right] = contents.as_ref().into_array();
+    if left != right && (is_binary(left) || is_binary(right)) {
+        writeln!(out, "Binary files differ")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(document) = load::document(contents, &Task::default())? else {
+        writeln!(out, "Files are identical")?;
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    let half = (width - BETWEEN.chars().count()) / 2;
+    let names = Sides::from_fn(|side| text::name(files[side].as_os_str()));
+    titles(out, &names, half)?;
+
+    let layout = Layout::new(&document.blocks, document.texts[Side::Left].len(), CONTEXT);
+    let gutter = layout
+        .last_line()
+        .checked_ilog10()
+        .map_or(1, |log| log as usize + 1);
+    let columns = half.saturating_sub(gutter + 2);
+    let panel = |x| Rect::new(x as u16, 0, half as u16, 1);
+    let between = BETWEEN.chars().count();
+    let panels = Sides::new(panel(0), panel(half + between));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, (2 * half + between) as u16, 1));
+    for row in 0..layout.len() {
+        buffer.reset();
+        buffer.set_string(half as u16, 0, BETWEEN, theme::dim());
+        match layout.row(&document.blocks, row) {
+            Row::Header { skipped } => {
+                for panel in panels.as_ref().into_array() {
+                    header(&mut buffer, *panel, 0, skipped);
+                }
+            }
+            Row::Lines {
+                left,
+                right,
+                changed,
+            } => {
+                let lines = Sides::new(left, right);
+                let words = match (changed, left, right) {
+                    (true, Some(left), Some(right)) => Some(document.words(left, right)),
+                    _ => None,
+                };
+                for side in Side::ALL {
+                    let piece = lines[side].map(|number| {
+                        let shown = document.texts[side].shown(number);
+                        line::Piece {
+                            line: shown,
+                            from: 0,
+                            to: shown.len(),
+                            changed: words.as_ref().map_or(&[][..], |words| match side {
+                                Side::Left => &words.left,
+                                Side::Right => &words.right,
+                            }),
+                            cut_mark: true,
+                        }
+                    });
+                    let cell = Cell {
+                        number: lines[side].map(|number| number + 1),
+                        color: line_color(side, changed, piece.is_some(), lines[side.other()]),
+                        piece,
+                        focused_side: false,
+                        in_focus: false,
+                    };
+                    cell.draw(&mut buffer, panels[side], 0, gutter, columns);
+                }
+            }
+        }
+        writeln!(out, "{}", ansi(&buffer))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn titles(out: &mut impl Write, names: &Sides<String>, half: usize) -> std::io::Result<()> {
+    let [left, right] = names
+        .as_ref()
+        .into_array()
+        .map(|name| text::keep_end(name, half));
+    let gap = " ".repeat(half.saturating_sub(text::width(&left)));
+    writeln!(
+        out,
+        "{BOLD}{left}{RESET}{gap}{DIM}{BETWEEN}{RESET}{BOLD}{right}{RESET}"
+    )
+}
+
+fn ansi(buffer: &Buffer) -> String {
+    let cells = &buffer.content;
+    let end = cells
+        .iter()
+        .rposition(|cell| cell.symbol() != " ")
+        .map_or(0, |last| last + 1);
+    let mut line = String::new();
+    let mut style = Style::new();
+    // The cells a wide character covers hold nothing to print.
+    let mut covered = 0;
+    for cell in &cells[..end] {
+        if covered > 0 {
+            covered -= 1;
+            continue;
+        }
+        covered = text::width(cell.symbol()).saturating_sub(1);
+        let next = shown_style(cell);
+        if next != style {
+            if style != Style::new() {
+                line.push_str(RESET);
+            }
+            if next.add_modifier.contains(Modifier::BOLD) {
+                line.push_str(BOLD);
+            }
+            if next.add_modifier.contains(Modifier::DIM) {
+                line.push_str(DIM);
+            }
+            line.push_str(next.fg.map_or("", theme::ansi));
+            style = next;
+        }
+        line.push_str(cell.symbol());
+    }
+    if style != Style::new() {
+        line.push_str(RESET);
+    }
+    line
+}
+
+fn shown_style(cell: &Drawn) -> Style {
+    let mut style = Style::new().add_modifier(cell.modifier & (Modifier::BOLD | Modifier::DIM));
+    if !theme::ansi(cell.fg).is_empty() {
+        style = style.fg(cell.fg);
+    }
+    style
+}
+
+pub(super) fn folders(
+    out: &mut impl Write,
+    comparison: &Comparison,
+    only: Option<Status>,
+    width: usize,
+) -> Result<ExitCode, Failure> {
+    let counts = diff::counts(comparison, only);
+    let lines = diff::different(comparison, super::Format::Tree, only);
+    let between = BETWEEN.chars().count();
+    let half = (width - STATUS_WIDTH - between) / 2;
+    let names = Sides::from_fn(|side| diff::root_name(comparison, side));
+    write!(out, "{:STATUS_WIDTH$}", "")?;
+    titles(out, &names, half)?;
+    writeln!(out)?;
+    for line in &lines {
+        let status = comparison.status(line.id);
+        let color = diff::color(status);
+        let [left, right] =
+            Side::ALL.map(|side| entry(comparison, line.id, side, line.depth, half));
+        write!(out, "  {color}{}{RESET} ", diff::symbol(status))?;
+        match left {
+            Some(left) => column(out, color, &left, half)?,
+            None => write!(out, "{:half$}", "")?,
+        }
+        write!(out, "{DIM}{}{RESET}", BETWEEN.trim_end())?;
+        if let Some(right) = right {
+            write!(out, " ")?;
+            // Nothing is padded past a right name that has no size.
+            column(
+                out,
+                color,
+                &right,
+                if right.size.is_empty() { 0 } else { half },
+            )?;
+        }
+        writeln!(out)?;
+    }
+    writeln!(out, "\n{DIM}{}{RESET}", check::summary(&counts))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+struct Entry {
+    name: String,
+    size: String,
+}
+
+fn column(out: &mut impl Write, color: &str, entry: &Entry, half: usize) -> std::io::Result<()> {
+    let Entry { name, size } = entry;
+    let gap = half.saturating_sub(text::width(name) + size.len());
+    write!(out, "{color}{name}{RESET}{:gap$}", "")?;
+    if !size.is_empty() {
+        write!(out, "{DIM}{size}{RESET}")?;
+    }
+    Ok(())
+}
+
+// Indent and name fit in `half` columns with room for the size.
+fn entry(
+    comparison: &Comparison,
+    id: NodeId,
+    side: Side,
+    depth: usize,
+    half: usize,
+) -> Option<Entry> {
+    let entry = comparison.entry(id, side)?;
+    let is_folder = comparison.is_folder(id);
+    let mut size = match is_folder {
+        true => String::new(),
+        false => format::size(comparison.tree(side).size(entry)),
+    };
+    if half < size.len() + 1 + LEAST_SIZED_NAME {
+        size.clear();
+    }
+    let room = match size.is_empty() {
+        true => half,
+        false => half - size.len() - 1,
+    };
+    let indent = (2 * depth).min(room / 2);
+    let name = format!(
+        "{}{}",
+        text::name(comparison.name(id, side)),
+        diff::suffix(comparison.tree(side).kind(entry)),
+    );
+    Some(Entry {
+        name: format!(
+            "{}{}",
+            " ".repeat(indent),
+            text::ellipsize(&name, room - indent)
+        ),
+        size,
+    })
+}

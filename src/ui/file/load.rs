@@ -57,6 +57,22 @@ pub struct Document {
     pub words: HashMap<(usize, usize), Words>,
 }
 
+impl Document {
+    pub fn words(&self, left: usize, right: usize) -> Words {
+        if let Some(words) = self.words.get(&(left, right)) {
+            return words.clone();
+        }
+        let lines = [
+            self.texts[Side::Left].shown(left),
+            self.texts[Side::Right].shown(right),
+        ];
+        match lines.iter().all(|line| line.len() < LONG_LINE) {
+            true => diff::words(lines[0], lines[1]),
+            false => Words::default(),
+        }
+    }
+}
+
 pub enum Content {
     Diff(Document),
     Message(String),
@@ -92,6 +108,14 @@ fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
     {
         return Ok(Content::Message("Binary file — cannot display diff".into()));
     }
+    Ok(match document(contents, task)? {
+        Some(document) => Content::Diff(document),
+        None => Content::Message("Files are identical".into()),
+    })
+}
+
+// None when the two are the same.
+pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Option<Document>, Stop> {
     let texts = contents.map(Text::new);
     let mut lines = texts.as_ref().map(|text| {
         (0..text.len())
@@ -107,7 +131,7 @@ fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
     let [left, right] = lines.into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;
     if blocks.is_empty() {
-        return Ok(Content::Message("Files are identical".into()));
+        return Ok(None);
     }
     let mut words = HashMap::new();
     for block in &blocks {
@@ -123,7 +147,7 @@ fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
             }
         }
     }
-    Ok(Content::Diff(Document {
+    Ok(Some(Document {
         texts,
         blocks,
         words,

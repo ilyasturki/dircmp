@@ -18,9 +18,9 @@ use crate::{format, text};
 const MOST_COUNTED: u64 = 100 << 20;
 const SMALL: u64 = 1 << 20;
 
-struct Line {
-    id: NodeId,
-    depth: usize,
+pub(super) struct Line {
+    pub id: NodeId,
+    pub depth: usize,
     lines: Option<LineCounts>,
 }
 
@@ -58,7 +58,7 @@ pub(super) fn folders(
     Ok(ExitCode::SUCCESS)
 }
 
-fn counts(comparison: &Comparison, only: Option<Status>) -> Counts {
+pub(super) fn counts(comparison: &Comparison, only: Option<Status>) -> Counts {
     let all = comparison.counts(Comparison::ROOT);
     let mut counts = Counts::default();
     if only.is_none_or(|only| only == Status::Modified) {
@@ -101,7 +101,11 @@ pub(super) fn files(out: &mut impl Write, files: &Sides<PathBuf>) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-fn different(comparison: &Comparison, format: Format, only: Option<Status>) -> Vec<Line> {
+pub(super) fn different(
+    comparison: &Comparison,
+    format: Format,
+    only: Option<Status>,
+) -> Vec<Line> {
     let sort = Sort::default();
     let is_listed = |id| {
         let status = comparison.status(id);
@@ -188,18 +192,11 @@ fn count_lines(comparison: &Comparison, lines: &mut [Line]) -> Result<(), Stop> 
 }
 
 fn tree(out: &mut impl Write, comparison: &Comparison, lines: &[Line]) -> std::io::Result<()> {
-    let root = |side| {
-        let root = comparison.tree(side).root();
-        match &root.label {
-            Some(label) => text::escape(label).into_owned(),
-            None => text::name(root.path.as_os_str()),
-        }
-    };
     writeln!(
         out,
         "{BOLD}{}{RESET}  {DIM}↔{RESET}  {BOLD}{}{RESET}\n",
-        root(Side::Left),
-        root(Side::Right)
+        root_name(comparison, Side::Left),
+        root_name(comparison, Side::Right)
     )?;
     for line in lines {
         let status = comparison.status(line.id);
@@ -227,6 +224,14 @@ fn tree(out: &mut impl Write, comparison: &Comparison, lines: &[Line]) -> std::i
         writeln!(out)?;
     }
     Ok(())
+}
+
+pub(super) fn root_name(comparison: &Comparison, side: Side) -> String {
+    let root = comparison.tree(side).root();
+    match &root.label {
+        Some(label) => text::escape(label).into_owned(),
+        None => text::name(root.path.as_os_str()),
+    }
 }
 
 fn flat(out: &mut impl Write, comparison: &Comparison, lines: &[Line]) -> std::io::Result<()> {
@@ -301,7 +306,7 @@ fn side(comparison: &Comparison, id: NodeId) -> Side {
         .map_or(Side::Left, |(side, _)| side)
 }
 
-fn size(comparison: &Comparison, id: NodeId, side: Side) -> Option<u64> {
+pub(super) fn size(comparison: &Comparison, id: NodeId, side: Side) -> Option<u64> {
     comparison
         .entry(id, side)
         .map(|entry| comparison.tree(side).size(entry))
@@ -320,11 +325,11 @@ fn changes(counts: Option<LineCounts>) -> String {
     .join(" ")
 }
 
-fn color(status: Status) -> &'static str {
+pub(super) fn color(status: Status) -> &'static str {
     theme::status(status).map_or("", theme::ansi)
 }
 
-fn symbol(status: Status) -> char {
+pub(super) fn symbol(status: Status) -> char {
     match status {
         Status::Identical => ' ',
         Status::Modified => 'M',
@@ -333,7 +338,7 @@ fn symbol(status: Status) -> char {
     }
 }
 
-fn suffix(kind: Kind) -> &'static str {
+pub(super) fn suffix(kind: Kind) -> &'static str {
     match kind {
         Kind::Folder => "/",
         Kind::Symlink => "@",

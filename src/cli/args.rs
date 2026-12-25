@@ -24,6 +24,7 @@ pub(super) struct Args {
     pub ignore: Vec<String>,
     format: Option<String>,
     pub stat: bool,
+    pub side_by_side: bool,
     pub follow_links: bool,
     only: Option<String>,
 }
@@ -64,6 +65,9 @@ impl Args {
                 Arg::Long("only") => once(&mut args.only, &mut parser, "--only")?,
                 Arg::Long("stat") => args.stat = switch(&mut parser, "--stat")?,
                 Arg::Long("no-stat") => args.stat = !switch(&mut parser, "--no-stat")?,
+                Arg::Long("side-by-side") => {
+                    args.side_by_side = switch(&mut parser, "--side-by-side")?;
+                }
                 Arg::Long("follow-symlinks" | "followSymlinks") => {
                     args.follow_links = switch(&mut parser, "--follow-symlinks")?;
                 }
@@ -94,6 +98,19 @@ impl Args {
                 "Invalid --format value: \"{format}\". Must be one of: tree, flat, json"
             )),
         }
+    }
+
+    pub fn refuse_side_by_side(&self) -> Result<(), String> {
+        if self.mode != Mode::Diff || !self.side_by_side {
+            return Ok(());
+        }
+        let other = match self.format()? {
+            _ if self.stat => "--stat",
+            Format::Flat => "--format flat",
+            Format::Json => "--format json",
+            Format::Tree => return Ok(()),
+        };
+        Err(format!("--side-by-side cannot be used with {other}"))
     }
 
     pub fn only(&self) -> Result<Option<Status>, String> {

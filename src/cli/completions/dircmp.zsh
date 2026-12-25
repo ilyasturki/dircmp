@@ -33,6 +33,7 @@ _dircmp() {
                         '--format[Output format]:format:(tree flat json)' \
                         '--only[Filter results]:filter:(modified left-only right-only)' \
                         '--stat[Show only a summary line]' \
+                        '--side-by-side[Print left and right in two columns]' \
                         '1:left directory:_directories' \
                         '2:right directory:_directories'
                     ;;

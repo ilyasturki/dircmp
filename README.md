@@ -130,9 +130,12 @@ dircmp diff <left-dir> <right-dir>
 dircmp diff <left-dir> <right-dir> --format json
 dircmp diff <left-dir> <right-dir> --only modified
 dircmp diff <left-dir> <right-dir> --stat
+dircmp diff <left> <right> --side-by-side   # two folders or two files
 ```
 
 Formats: `tree` (default), `flat`, `json`. Filters: `modified`, `left-only`, `right-only`.
+
+`--side-by-side` prints left and right in two columns, as wide as the terminal (`COLUMNS` when set, 160 into a pipe). It goes with the tree format and with files, not with `flat`, `json` or `--stat`.
 
 **`check`** — silent comparison for scripts and CI:
 

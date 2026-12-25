@@ -43,6 +43,7 @@ complete -c dircmp -l follow-symlinks -d 'Follow symbolic links as their targets
 complete -c dircmp -n '__dircmp_subcmd = diff' -l format -x -a 'tree flat json' -d 'Output format'
 complete -c dircmp -n '__dircmp_subcmd = diff' -l only -x -a 'modified left-only right-only' -d 'Filter results'
 complete -c dircmp -n '__dircmp_subcmd = diff' -l stat -d 'Show only a summary line'
+complete -c dircmp -n '__dircmp_subcmd = diff' -l side-by-side -d 'Print left and right in two columns'
 
 # check options
 complete -c dircmp -n '__dircmp_subcmd = check' -l stat -d 'Print summary line before exiting'

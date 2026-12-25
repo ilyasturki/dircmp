@@ -213,6 +213,29 @@ mod unix {
         symlink(target, sandbox.path(path)).unwrap();
     }
 
+    #[test]
+    fn side_by_side_follows_links_when_asked() {
+        let mut sandbox = Sandbox::new();
+        sandbox.set("COLUMNS", "47");
+        for (side, contents) in [("left", "1"), ("right", "22")] {
+            sandbox.write(&format!("{side}-target"), contents);
+            link(
+                &sandbox,
+                &format!("../{side}-target"),
+                &format!("{side}/to"),
+            );
+        }
+        let entry = |options: &[&str]| {
+            let start = ["diff", "--side-by-side", "left", "right"];
+            sandbox.answer(&[&start, options].concat()).lines()[2].clone()
+        };
+        assert!(entry(&[]).starts_with("  M to@"), "{}", entry(&[]));
+        assert_eq!(
+            entry(&["--follow-symlinks"]),
+            "  M to               1 B │ to               2 B"
+        );
+    }
+
     fn sparse(sandbox: &Sandbox, path: &str, length: u64) {
         let file = fs::File::create(sandbox.write(path, "")).unwrap();
         file.set_len(length).unwrap();
@@ -670,4 +693,28 @@ mod unix {
             Answer::from(answer).assert(1, "1 modified", "");
         }
     }
+}
+
+#[test]
+fn side_by_side_keeps_its_columns_aligned_and_takes_the_filters_of_the_tree() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "47");
+    sandbox.write("left/日本語のとても長いファイル名.txt", "x");
+    sandbox.write("right/日本語.txt", "xy");
+    sandbox.write("right/skipped.log", "x");
+    let entries = |options: &[&str]| {
+        let start = ["diff", "--side-by-side", "left", "right"];
+        let answer = sandbox.answer(&[&start, options].concat());
+        assert_eq!((answer.code, answer.errors.as_str()), (Some(0), ""));
+        let lines = answer.lines();
+        lines[2..lines.len() - 2].to_vec()
+    };
+    let cut = "  - 日本語のとても…  1 B │";
+    let right = "  +                      │ 日本語.txt       2 B";
+    let mut found = entries(&["--ignore", "*.log"]);
+    found.sort();
+    let mut expected = [right, cut];
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(entries(&["--only", "left-only"]), [cut]);
 }

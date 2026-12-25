@@ -25,7 +25,7 @@ _dircmp() {
     if [[ "$cur" == -* ]]; then
         local opts="--help --version --no-ignore --ignore --follow-symlinks"
         case "$subcmd" in
-            diff)  opts="$opts --format --only --stat" ;;
+            diff)  opts="$opts --format --only --stat --side-by-side" ;;
             check) opts="$opts --stat" ;;
         esac
         COMPREPLY=($(compgen -W "$opts" -- "$cur"))

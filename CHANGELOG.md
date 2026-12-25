@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `dircmp diff --side-by-side` prints two folders or two files in two columns
+
 ### Changed
 
 - `?` and `K` open the same keybindings dialog: it runs the chosen action with Enter, changes its keys with `e` and puts its default back with `d`

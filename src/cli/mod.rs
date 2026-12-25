@@ -2,6 +2,7 @@ mod args;
 mod check;
 mod completions;
 mod diff;
+mod side_by_side;
 mod target;
 
 use std::io::{self, IsTerminal, Write, stderr, stdout};
@@ -95,6 +96,7 @@ fn run() -> Result<ExitCode, Failure> {
         return Err(USAGE.to_owned().into());
     };
     let (only, format) = (args.only()?, args.format()?);
+    args.refuse_side_by_side()?;
     let mounts = Mounts::default();
     let target = aside(|| target::resolve(Sides::new(left, right), &mounts));
     mounts.settle();
@@ -128,12 +130,18 @@ fn report_on(
 ) -> Result<ExitCode, Failure> {
     let compare = |roots| compare(roots, args, mounts);
     Ok(match (args.mode, target) {
+        (Mode::Diff, Target::Files(files)) if args.side_by_side => {
+            side_by_side::files(out, files, side_by_side::width())?
+        }
         (Mode::Diff, Target::Files(files)) => diff::files(out, files)?,
         (Mode::Check, Target::Files(files)) => check::files(out, files, args.stat)?,
         (Mode::Diff, Target::Folders(roots)) => {
             let comparison = compare(roots)?;
             match args.stat {
                 true => diff::summary(out, &comparison, only)?,
+                false if args.side_by_side => {
+                    side_by_side::folders(out, &comparison, only, side_by_side::width())?
+                }
                 false => diff::folders(out, &comparison, format, only)?,
             }
         }
