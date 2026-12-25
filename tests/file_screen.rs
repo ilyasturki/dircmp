@@ -937,6 +937,25 @@ fn a_missing_last_newline_is_said_under_the_side_that_lacks_it() {
     screen.wait_until("the note without wrapping", said);
 }
 
+// Left to guess, wl-copy offers a script or `<?php` under a type no text field pastes.
+#[cfg(target_os = "linux")]
+#[test]
+fn y_on_wayland_offers_the_lines_as_text() {
+    let mut sandbox = Sandbox::new();
+    let asked = sandbox.path("asked");
+    with_clipboard(
+        &mut sandbox,
+        &format!("echo \"$*\" > '{}'; cat >/dev/null", asked.display()),
+    );
+    let screen = open_pair(&sandbox, "<?php\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("y");
+    screen.wait_for("Copied 1 line");
+
+    wait_bytes(&screen, &asked, b"--type text/plain\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_terminal_closed_while_quitting_waits_for_a_copy_ends_the_app() {

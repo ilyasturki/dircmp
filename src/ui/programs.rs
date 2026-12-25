@@ -13,7 +13,7 @@ pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
     } else if cfg!(windows) {
         ("clip", &[])
     } else if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
-        ("wl-copy", &[])
+        ("wl-copy", &["--type", "text/plain"])
     } else {
         ("xclip", &["-selection", "clipboard"])
     };

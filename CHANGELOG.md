@@ -38,6 +38,7 @@
 - When a remote folder is no longer mounted, copies, deletes and undo are refused with a message, instead of writing in the empty folder left on your disk
 - A difference in the last newline is no longer hidden when the last line also stands higher up: the files are not called identical, and it shows and can be copied when they differ elsewhere too
 - Two identical last lines are no longer shown as different, or set against the wrong line when one file has Windows line endings
+- On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do
 
 ## [1.6.0] - 2026-12-24
 
