@@ -446,8 +446,12 @@ fn stage_with_parents(
     }
     let source = source.path();
     for (made, source) in folders.iter().rev().zip(source.ancestors().skip(1)) {
+        let handle = made.handle();
         if let Ok(found) = std::fs::metadata(source) {
             made.finish(None, found.permissions());
+        }
+        if let Some(handle) = handle {
+            syncs.add(handle, staged.path)?;
         }
     }
     exchange.location = Location {
