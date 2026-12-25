@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use dircmp::settings::{PairFile, Paths};
 use dircmp::side::Sides;
@@ -150,6 +151,8 @@ fn an_rclone_without_a_control_socket_still_mounts() {
         (Some(1), "1 modified\n")
     );
     assert_eq!(leftovers(&sandbox), [""; 0]);
+    let caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
+    assert_eq!(caches.count(), 0, "nothing was left to send");
 }
 
 #[test]
@@ -481,6 +484,32 @@ fn a_server_that_keeps_no_dates_takes_copies_and_their_undoing() {
     assert!(holds(&sandbox, "right/p/changed", "12\n34\n"));
 }
 
+#[test]
+fn a_date_in_the_future_does_not_stop_the_others_from_being_checked() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    sandbox.set("RCLONE_LOCAL_NO_SET_MODTIME", "true");
+    let hour = Duration::from_secs(3600);
+    let date = |path: &str, date: SystemTime| {
+        let file = fs::File::options().write(true).open(sandbox.path(path));
+        file.unwrap().set_modified(date).unwrap();
+    };
+    date("right/p/changed", SystemTime::now() - hour);
+    date("right/same", SystemTime::now() + hour);
+    let mut screen = sandbox.open_with(&["left", "x:right"], 120, 24);
+    screen.wait_for("1 different file");
+
+    sandbox.write("right/p/changed", "7\n7\n");
+    screen.press(">");
+    screen.wait_for("Not copied. It changed since the comparison, refresh first");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(holds(&sandbox, "right/p/changed", "7\n7\n"));
+}
+
 // Longer than what is granted to the uploads once quitting is interrupted.
 fn long_upload(limit: &str) -> Sandbox {
     let mut sandbox = remote();
@@ -552,6 +581,42 @@ fn files_not_sent_are_named_when_the_uploads_are_given_up() {
     assert!(kept == vec![7; 5 << 19]);
     let caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
     assert_eq!(caches.count(), 1, "only the files not sent are kept");
+}
+
+#[test]
+fn a_file_not_sent_is_kept_where_rclone_renames_the_remote_folder() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("8k");
+    sandbox.write("server/up/same", "x");
+    let server = sandbox.path("server");
+    let ssh = sandbox.script(
+        "ssh",
+        &format!("exec rclone serve sftp --stdio '{}'", server.display()),
+    );
+    sandbox.set("RCLONE_CONFIG_S_TYPE", "sftp");
+    sandbox.set("RCLONE_CONFIG_S_SSH", ssh.to_str().unwrap());
+    sandbox.set("RCLONE_CONFIG_S_SHELL_TYPE", "none");
+    // Left to its default, rclone takes `..` for a folder of that name.
+    sandbox.set("RCLONE_CONFIG_S_ENCODING", "Slash");
+    // rclone resolves `..` through the remote's own name in its cache.
+    let mut screen = sandbox.open_with(&["left", "s:../up"], 200, 24);
+    screen.wait_for("only in left");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    screen.wait_for("Waiting for rclone to finish uploading");
+    screen.send("\x03");
+    let ended = screen.wait_exit();
+    let said = screen.text();
+    let (_, kept) = said
+        .split_once("Some files may not have been sent to s:../up, what is left of them is in ")
+        .unwrap();
+    assert_eq!(ended.exit_code(), 1);
+    let note = Path::new(kept.trim_end()).join("vfsMeta/up/big");
+    assert!(note.is_file(), "{said}");
 }
 
 #[test]

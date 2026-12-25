@@ -274,8 +274,7 @@ mod unix {
             let point = folder.join("mount");
             fs::create_dir(&point)?;
             let covered = fs::File::open(&point)?;
-            // In a cache shared between runs, rclone would send what a past one gave up, even over
-            // a newer version.
+            // A shared cache would resend what a past run gave up, even over a newer version.
             let cache = Paths::from_env().cache;
             fs::create_dir_all(&cache)?;
             let cache = create_folder(&cache)?;
@@ -430,6 +429,13 @@ mod unix {
                 if !wait.goes_on() {
                     return false;
                 }
+            }
+            // Without a control socket, only rclone's notes tell whether all was sent.
+            if self.uploads.is_none()
+                && let Some(connection) = &self.connection
+            {
+                let unsent = connection.server().unsent(&self.cache);
+                self.is_settled = unsent.is_some_and(|files| files.is_empty());
             }
             true
         }

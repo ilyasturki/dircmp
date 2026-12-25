@@ -16,4 +16,4 @@ pub(crate) fn same_date(_: &Path, shown: i64, now: i64) -> bool {
     shown == now
 }
 
-pub(super) fn judge_dates(_: &Path, _: i64, _: i64) {}
+pub(super) fn judge_dates(_: &Path, _: bool) {}

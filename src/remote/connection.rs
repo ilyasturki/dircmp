@@ -75,7 +75,8 @@ impl Server {
         }
         let notes = self.held(cache, "vfsMeta");
         let mut unsent = Vec::new();
-        let mut folders = vec![notes.clone()];
+        // All of them: rclone does not always name the remote's folder as expected.
+        let mut folders = vec![cache.join("vfsMeta")];
         while let Some(folder) = folders.pop() {
             let items = match fs::read_dir(&folder) {
                 Ok(items) => items,
@@ -86,10 +87,8 @@ impl Server {
                 let path = item.ok()?.path();
                 if fs::symlink_metadata(&path).ok()?.is_dir() {
                     folders.push(path);
-                } else if is_dirty(&path)?
-                    && let Ok(below) = path.strip_prefix(&notes)
-                {
-                    unsent.push(below.to_owned());
+                } else if is_dirty(&path)? {
+                    unsent.push(path.strip_prefix(&notes).ok()?.to_owned());
                 }
             }
         }
@@ -173,8 +172,7 @@ impl Connection {
             return Ok(());
         };
         let queued = uploads.queued();
-        // rclone keeps a folder that holds a file it has not sent, and all those above, unless told
-        // to forget one of its files.
+        // rclone forgets a folder holding an unsent file, and those above, only if given one of its files.
         let mut files = serde_json::Map::new();
         {
             let mut sent = lock(&self.sent);
@@ -235,8 +233,7 @@ pub(crate) fn mark_sent(path: &Path) {
     }
 }
 
-// In milliseconds. A server that does not keep the dates it is given sets another one to a file
-// sent from here.
+// Milliseconds. A server that keeps no given date sets its own on a file sent from here.
 pub(crate) fn same_date(path: &Path, shown: i64, now: i64) -> bool {
     if shown == now {
         return true;
@@ -259,9 +256,9 @@ pub(crate) fn same_date(path: &Path, shown: i64, now: i64) -> bool {
 }
 
 // rclone gives the present time to a file whose date the server does not say.
-pub(super) fn judge_dates(root: &Path, newest: i64, asked: i64) {
+pub(super) fn judge_dates(root: &Path, has_present_date: bool) {
     if let Some(connection) = find(root)
-        && newest >= asked
+        && has_present_date
     {
         connection.has_floating_dates.store(true, Ordering::Relaxed);
     }

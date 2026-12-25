@@ -79,8 +79,11 @@ impl Remote {
             Stop::Failed(why) => Stop::Failed(format!("rclone could not list the files: {why}")),
             stop => stop,
         })?;
-        let newest = folders.values().flatten().map(|entry| entry.modified_ms);
-        connection::judge_dates(&tree.root().path, newest.max().unwrap_or_default(), asked);
+        // A date after the listing is a real one, in the future.
+        let listed = asked..=jiff::Timestamp::now().as_millisecond();
+        let mut files = (folders.values().flatten()).filter(|entry| entry.kind == Kind::File);
+        let has_present_date = files.any(|entry| listed.contains(&entry.modified_ms));
+        connection::judge_dates(&tree.root().path, has_present_date);
         let mut pending = vec![(Tree::ROOT, String::new())];
         while let Some((folder, path)) = pending.pop() {
             let children: Vec<NewEntry> = folders.remove(&path).unwrap_or_default();
