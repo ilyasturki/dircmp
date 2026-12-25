@@ -251,6 +251,8 @@ Works everywhere.
 | `k` / `↑`      | Previous change (or line)                |
 | `G` / `gg`     | Jump to last / first change              |
 | `Ctrl+e` / `y` | Scroll view down / up                    |
+| `h` / `←`      | Scroll left, when lines are not wrapped  |
+| `l` / `→`      | Scroll right, when lines are not wrapped |
 | `zz`           | Center focused change in view            |
 | `zt` / `zb`    | Focused change to top / bottom           |
 | `>`            | Copy focused hunk to right               |

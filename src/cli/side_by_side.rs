@@ -99,6 +99,7 @@ pub(super) fn files(
                                 Side::Right => &words.right,
                             }),
                             cut_mark: true,
+                            skip: 0,
                         }
                     });
                     let cell = Cell {

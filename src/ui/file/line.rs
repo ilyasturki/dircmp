@@ -82,12 +82,26 @@ pub fn breaks(line: &[u8], columns: usize) -> Vec<usize> {
     breaks
 }
 
+// The columns a line fills, counted no further than `most`.
+pub fn width(line: &[u8], most: usize) -> usize {
+    let mut column = 0;
+    for glyph in glyphs(line, 0) {
+        if column >= most {
+            break;
+        }
+        column += glyph.width(column, usize::MAX);
+    }
+    column.min(most)
+}
+
 pub struct Piece<'a> {
     pub line: &'a [u8],
     pub from: usize,
     pub to: usize,
     pub changed: &'a [std::ops::Range<usize>],
     pub cut_mark: bool,
+    // Columns scrolled out at the left.
+    pub skip: usize,
 }
 
 fn faint(style: Style) -> Style {
@@ -99,15 +113,23 @@ fn faint(style: Style) -> Style {
 
 pub fn draw(buffer: &mut Buffer, x: u16, y: u16, columns: usize, piece: &Piece, style: Style) {
     let line = &piece.line[..piece.to];
+    let skip = piece.skip;
+    let end = skip.saturating_add(columns);
     let mut column = 0;
     let mut last = 0;
     let mut cut = false;
     for glyph in glyphs(line, piece.from) {
-        let width = glyph.width(column, columns);
-        if column + width > columns {
+        let width = glyph.width(column, end);
+        if column + width > end {
             cut = true;
             break;
         }
+        // The first column is the mark's: what reaches into it stays blank.
+        if skip > 0 && column <= skip {
+            column += width;
+            continue;
+        }
+        let at = column - skip;
         let mut shown = style;
         let next = piece.changed.partition_point(|range| range.end <= glyph.at);
         if piece
@@ -124,20 +146,23 @@ pub fn draw(buffer: &mut Buffer, x: u16, y: u16, columns: usize, piece: &Piece, 
         }
         if glyph.tab {
             for offset in 0..width {
-                buffer.set_stringn(x + (column + offset) as u16, y, " ", 1, shown);
+                buffer.set_stringn(x + (at + offset) as u16, y, " ", 1, shown);
             }
         } else if width > 0 {
-            buffer.set_stringn(x + column as u16, y, &glyph.text, width, shown);
+            buffer.set_stringn(x + at as u16, y, &glyph.text, width, shown);
         }
-        last = column;
+        last = at;
         column += width;
     }
     if cut && piece.cut_mark && columns > 0 {
-        let start = if column == columns { last } else { columns - 1 };
+        let start = if column == end { last } else { columns - 1 };
         for column in start..columns {
             buffer.set_stringn(x + column as u16, y, " ", 1, style);
         }
         buffer.set_stringn(x + (columns - 1) as u16, y, "›", 1, faint(style));
+    }
+    if skip > 0 && columns > 0 && piece.from < piece.to {
+        buffer.set_stringn(x, y, "‹", 1, faint(style));
     }
 }
 

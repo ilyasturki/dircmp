@@ -942,6 +942,81 @@ fn a_clipboard_program_that_fails_is_said() {
     assert!(!screen.text().contains("Copied"));
 }
 
+// The two panels of a 40 column screen, each with 15 columns for the text.
+fn wait_panels(screen: &Screen, at: usize, line: usize, left: &str, right: &str) {
+    let expected = format!("┃{line}│ {left:<15}┃┃{line}│ {right:<15}┃");
+    screen.wait_until(&format!("row {at} to be {expected:?}"), |screen| {
+        row(screen, at) == expected
+    });
+}
+
+#[test]
+fn h_and_l_scroll_both_sides_as_far_as_the_longest_line_needs() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(
+        &sandbox,
+        "abcdefghijklmnopqrstuvwxyz0123456789\nhi\n\n",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nhi\n\n",
+        40,
+        10,
+    );
+    let first = |left, right| wait_panels(&screen, 2, 1, left, right);
+
+    first("abcdefghijklmn›", "ABCDEFGHIJKLMN›");
+    screen.press("h");
+    screen.press("l");
+    first("‹jklmnopqrstuv›", "‹JKLMNOPQRSTUV›");
+    wait_panels(&screen, 3, 2, "‹", "‹");
+    wait_panels(&screen, 4, 3, "", "");
+    screen.press("\x1b[C");
+    first("‹rstuvwxyz0123›", "‹RSTUVWXYZ");
+    screen.press("llll");
+    first("‹wxyz0123456789", "‹WXYZ");
+    screen.press("h");
+    first("‹opqrstuvwxyz0›", "‹OPQRSTUVWXYZ");
+    screen.press("\x1b[D");
+    first("‹ghijklmnopqrs›", "‹GHIJKLMNOPQRS›");
+    screen.press("hh");
+    first("abcdefghijklmn›", "ABCDEFGHIJKLMN›");
+}
+
+#[test]
+fn wrapping_brings_back_the_first_column_and_stops_h_and_l() {
+    let sandbox = Sandbox::new();
+    let line = "abcdefghijklmnopqrstuvwxyz\n";
+    let screen = open_pair(&sandbox, line, "short\n", 40, 10);
+    let first = |left, right| wait_panels(&screen, 2, 1, left, right);
+
+    first("abcdefghijklmn›", "short");
+    screen.press("l");
+    first("‹jklmnopqrstuv›", "‹");
+    screen.press("w");
+    first("abcdefghijklmno", "short");
+    screen.press("ll");
+    screen.press("w");
+    first("abcdefghijklmn›", "short");
+}
+
+#[test]
+fn what_is_cut_at_the_left_edge_stays_aligned() {
+    let sandbox = Sandbox::new();
+    let text = "\tabcdefghijklmnopqrstuvwxyz\n\
+                日本語日本語日本語日本語日本語\n\
+                abcdef\x1bghijklmnopqrstuvwxyz\n";
+    let screen = open_pair(&sandbox, text, text, 40, 10);
+    screen.wait_for(" identical");
+
+    screen.press("l");
+    for (number, shown) in [
+        (1, "‹bcdefghijklmn›"),
+        (2, "‹ 語日本語日本›"),
+        (3, "‹   ghijklmnop›"),
+    ] {
+        let panel = format!("┃{number}│ {shown}┃");
+        wait_row(&screen, number, &panel.repeat(2));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn e_takes_visual_with_its_arguments_when_editor_is_blank() {

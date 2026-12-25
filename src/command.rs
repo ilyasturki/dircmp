@@ -46,6 +46,7 @@ pub enum Command {
     CopyHunkTo(Side),
     CopyHunkFromFocused,
     YankHunk,
+    ScrollColumns(Side),
     IncreaseDiffContext,
     DecreaseDiffContext,
     ToggleLineMode,

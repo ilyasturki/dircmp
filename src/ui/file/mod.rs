@@ -27,6 +27,7 @@ use crate::{text, theme};
 
 pub(crate) const CONTEXT: usize = 3;
 const CACHED_LINES: usize = 4096;
+const SIDEWAYS: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct FilePair {
@@ -48,6 +49,8 @@ pub struct FileScreen {
     layout: Layout,
     context: usize,
     wrap: bool,
+    // Columns scrolled out at the left, of lines not wrapped.
+    scrolled: usize,
     // The side the last copy read from, whose line numbers it kept.
     copied_from: Option<Side>,
     hunk: usize,
@@ -106,6 +109,7 @@ impl FileScreen {
             layout: Layout::default(),
             context: CONTEXT,
             wrap: false,
+            scrolled: 0,
             copied_from: None,
             hunk: 0,
             line: None,
@@ -260,6 +264,45 @@ impl FileScreen {
             _ => top,
         });
         self.top = top.unwrap_or(self.top);
+    }
+
+    // The widest line in view, counted no further than `most` columns.
+    fn widest(&self, most: usize) -> usize {
+        let Some(document) = self.document() else {
+            return 0;
+        };
+        let rows = self.top.row..self.layout.len().min(self.top.row + self.height);
+        rows.filter_map(|row| match self.layout.row(&document.blocks, row) {
+            Row::Lines { left, right, .. } => Some(Sides::new(left, right)),
+            Row::Header { .. } => None,
+        })
+        .flat_map(|lines| {
+            Side::ALL.map(|side| {
+                lines[side].map_or(0, |line| {
+                    line::width(document.texts[side].shown(line), most)
+                })
+            })
+        })
+        .max()
+        .unwrap_or(0)
+    }
+
+    fn pan(&mut self, to: Side) {
+        if self.wrap {
+            return;
+        }
+        self.settle_scroll();
+        let from = self.scrolled;
+        let target = match to {
+            Side::Left => from.saturating_sub(SIDEWAYS),
+            Side::Right => from + SIDEWAYS,
+        };
+        let reach = from.max(target) + self.columns;
+        let furthest = self.widest(reach).saturating_sub(self.columns);
+        self.scrolled = match to {
+            Side::Left => target.min(furthest),
+            Side::Right => target.min(furthest).max(from),
+        };
     }
 
     fn go(&mut self, motion: Motion) {
@@ -457,6 +500,7 @@ impl FileScreen {
                                     to,
                                     changed,
                                     cut_mark: !self.wrap,
+                                    skip: self.scrolled,
                                 }),
                                 color,
                                 focused_side: side == focus,
@@ -662,7 +706,8 @@ impl View for FileScreen {
         let gutter = digits(self.layout.last_line());
         let columns = usize::from(inner[Side::Right].width).saturating_sub(gutter + 2);
         let height = usize::from(inner[Side::Left].height);
-        if (columns, height) != (self.columns, self.height) {
+        let resized = (columns, height) != (self.columns, self.height);
+        if resized {
             if columns != self.columns {
                 self.breaks = Breaks::default();
             }
@@ -689,6 +734,10 @@ impl View for FileScreen {
             ),
             None => {
                 self.settle_scroll();
+                if resized && self.scrolled > 0 {
+                    let widest = self.widest(self.scrolled + self.columns);
+                    self.scrolled = self.scrolled.min(widest.saturating_sub(self.columns));
+                }
                 self.draw_rows(canvas.buffer, inner, gutter, shared.focus);
             }
         }
@@ -725,6 +774,7 @@ impl View for FileScreen {
             Command::SwitchPanel => context.shared.focus = context.shared.focus.other(),
             Command::ToggleDiffWrap => {
                 self.wrap = !self.wrap;
+                self.scrolled = 0;
                 self.top.sub = 0;
                 self.reveal = true;
             }
@@ -736,6 +786,7 @@ impl View for FileScreen {
                 self.copy(context.shared.focus.other(), context.shared);
             }
             Command::YankHunk => self.yank(context.shared),
+            Command::ScrollColumns(to) => self.pan(to),
             Command::Undo => {
                 self.awaiting = Some(context.shared.disk_version());
                 context.shared.undo();
