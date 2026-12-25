@@ -564,6 +564,39 @@ fn an_editor_opens_what_is_on_the_server_now() {
     }
 }
 
+#[test]
+fn a_read_given_up_leaves_no_copy_of_the_file() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    fake_rclone(
+        &mut sandbox,
+        r#"[ "$1" = mount ] && echo $$ > mounting; PATH=${PATH#*:} exec rclone "$@""#,
+    );
+    let editor = sandbox.script("editor", ": > edited");
+    sandbox.set("EDITOR", editor.to_str().unwrap());
+    let mut screen = sandbox.open_with(&["left/p", "x:right/p"], 200, 24);
+    screen.wait_for("[1 diff]");
+    let rclone = fs::read_to_string(sandbox.path("mounting")).unwrap();
+    let signal = |name| {
+        let sent = Command::new("kill").args([name, rclone.trim()]).status();
+        assert!(sent.unwrap().success());
+    };
+    signal("-STOP");
+    screen.press("\te");
+    screen.wait_for("Reading x:right/p/changed");
+    screen.send("\x03");
+    screen.wait_for("Not opened");
+    signal("-CONT");
+    screen.press("e");
+    screen.wait_on("the editor", || sandbox.path("edited").exists());
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert_eq!(edited_copies(&sandbox), 0);
+}
+
 fn edited_copies(sandbox: &Sandbox) -> usize {
     fs::read_dir(sandbox.path("cache/dircmp/edited"))
         .unwrap()
@@ -836,6 +869,30 @@ fn files_not_sent_are_named_when_the_uploads_are_given_up() {
     assert!(kept == vec![7; 5 << 19]);
     let caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
     assert_eq!(caches.count(), 1, "only the files not sent are kept");
+}
+
+#[test]
+fn a_file_dircmp_did_not_send_is_still_where_the_message_says() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = long_upload("8k");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("only in left");
+    let mount = fs::read_dir(sandbox.path("tmp")).unwrap().next().unwrap();
+    let mount = mount.unwrap().path().join("mount");
+    fs::write(mount.join("other"), vec![7; 1 << 19]).unwrap();
+    screen.press("q");
+    screen.wait_for("Waiting for rclone to finish uploading");
+    screen.send("\x03");
+    screen.wait_exit();
+    let said = screen.text();
+    let (_, kept) = said.split_once("Not sent to x:right, kept in ").unwrap();
+    let (folder, names) = kept.split_once(":\n").unwrap();
+    assert_eq!(names.trim_end(), "  other");
+    let kept = fs::read(Path::new(folder).join("other")).unwrap();
+    assert!(kept == vec![7; 1 << 19]);
 }
 
 fn start_upload(sandbox: &mut Sandbox, server: &str) -> (Option<Served>, Screen) {

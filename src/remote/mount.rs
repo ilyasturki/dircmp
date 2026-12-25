@@ -94,6 +94,7 @@ mod unix {
         interrupted: Arc<AtomicBool>,
         // Nothing is left for rclone to send.
         is_settled: bool,
+        is_named_as_kept: bool,
     }
 
     #[derive(Clone, Copy)]
@@ -314,6 +315,7 @@ mod unix {
                 rclone,
                 interrupted: Arc::clone(interrupted),
                 is_settled: false,
+                is_named_as_kept: false,
             })
         }
 
@@ -362,6 +364,7 @@ mod unix {
                 return None;
             }
             let connection = self.connection.as_ref()?;
+            self.is_named_as_kept = true;
             let label = connection.label().to_owned();
             let aside = files.and_then(|files| {
                 let aside = self.set_aside(&files, connection.server()).ok()?;
@@ -492,7 +495,7 @@ mod unix {
             // Otherwise it may hold the only copy of a file.
             let has_sent =
                 (self.connection.as_ref()).is_some_and(|connection| connection.has_sent());
-            if self.is_settled || !has_sent {
+            if self.is_settled || !(has_sent || self.is_named_as_kept) {
                 let _ = fs::remove_dir_all(&self.cache);
             }
             // Never recursive: a folder still mounted is the remote itself.

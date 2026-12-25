@@ -418,7 +418,17 @@ impl App {
     fn fetch(&self, file: Opened) -> Result<Copy, String> {
         let name = remote::name(&file.path);
         let cache = self.shared.paths.cache.clone();
-        let job = self.shared.jobs.start(move |_| file.fetch(&cache));
+        let job = self.shared.jobs.start(move |task| {
+            let copy = file.fetch(&cache)?;
+            match task.check() {
+                Ok(()) => Ok(copy),
+                // Given up while it was read: no program will open this copy.
+                Err(stop) => {
+                    copy.finish();
+                    Err(stop)
+                }
+            }
+        });
         let slow = Instant::now() + SLOW;
         let mut told = false;
         loop {
