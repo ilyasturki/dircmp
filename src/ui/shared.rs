@@ -349,6 +349,12 @@ impl Shared {
                     let message = format!("Kept from an operation that failed: {name}");
                     self.kept.push((message, Some(path)));
                 }
+                Kept::Released(folder) => {
+                    let is_there = |path: &Option<PathBuf>| {
+                        path.as_ref().is_none_or(|path| !path.starts_with(&folder))
+                    };
+                    self.kept.retain(|(_, rescued)| is_there(rescued));
+                }
             }
         }
         let found = self.kept.len() > before;

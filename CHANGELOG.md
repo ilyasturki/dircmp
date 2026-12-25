@@ -29,7 +29,7 @@
 - A preference that cannot be saved is said, instead of the new setting
 - A file saved or added in a folder while it goes to a trash on another disk is no longer deleted with it: the operation stops and names the file
 - A delete cut halfway, by a disk that drops or fills up, no longer loses the files already removed: each is in place or in the trash, and the message says where
-- What a message says to find in the trash stays there after you quit and after later starts, and its path is printed when you quit
+- What a message says to find in the trash stays there after you quit and after later starts, unless the undo or redo that failed then succeeds, and its path is printed when you quit
 - A write error that a network disk only reports at the end stops a copy before it replaces the old file
 - Files being moved when dircmp or the machine stops are kept: the next start says where, instead of emptying the trash
 - An undo or a redo that failed halfway, tried again, handles only what is left instead of removing what it had put back

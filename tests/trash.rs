@@ -305,6 +305,55 @@ fn a_session_killed_while_it_moves_files_is_recovered_by_the_next_start() {
 }
 
 #[test]
+fn a_failed_undo_is_forgotten_once_undoing_again_succeeds() {
+    if can_mount() {
+        passes_as_its_own_root("trash::a_failed_undo_then_done_again");
+    }
+}
+
+#[test]
+#[ignore = "run by a_failed_undo_is_forgotten_once_undoing_again_succeeds"]
+fn a_failed_undo_then_done_again() {
+    // In doubt, what was set aside stays: the file already put back was saved over since.
+    for is_saved_over in [false, true] {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/d/a", "n".repeat(2_000_000));
+        sandbox.write("left/d/b", "new b");
+        fs::create_dir_all(sandbox.path("right")).unwrap();
+        mount_small_disk(&sandbox.path("right"));
+        let first = sandbox.write("right/d/a", "old a");
+        let second = sandbox.write("right/d/b", "old b");
+        let trash = sandbox.path("cache/dircmp/trash");
+        let mut screen = sandbox.open(200, 24);
+        screen.wait_for("d/");
+        screen.press(">");
+        screen.wait_for("0 diffs");
+        // Undone, the first file leaves no room to be copied again.
+        fs::hard_link(&first, sandbox.path("right/link")).unwrap();
+        sandbox.write("right/filling", vec![0; 1_000_000]);
+        pin(&second);
+        screen.press("u");
+        screen.wait_for("What was there is in ");
+        assert_eq!(recovered(&trash).len(), 1);
+        succeeds(Command::new("umount").arg(&second));
+        if is_saved_over {
+            fs::write(&first, "saved over").unwrap();
+        }
+        screen.press("\r");
+
+        screen.press("u");
+        screen.wait_for("Undone");
+        assert_eq!(read(&second), "old b");
+        screen.press("q");
+        screen.wait_exit();
+
+        let said = screen.text().contains("Kept from an operation that failed");
+        assert_eq!(said, is_saved_over, "{}", screen.text());
+        assert_eq!(recovered(&trash).len(), usize::from(is_saved_over));
+    }
+}
+
+#[test]
 fn a_session_killed_between_two_operations_is_cleaned() {
     let mut sandbox = Sandbox::new();
     let (_elsewhere, trash) = trash_on_another_disk(&mut sandbox);

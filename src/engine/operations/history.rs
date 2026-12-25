@@ -32,6 +32,8 @@ enum Entry {
     Files {
         target: PathBuf,
         exchanges: Vec<Exchange>,
+        // Where undos and redos that failed set things aside.
+        set_aside: Vec<PathBuf>,
     },
     Pair {
         pair: Pair,
@@ -148,9 +150,11 @@ impl History {
             }
         };
         match exchanges {
-            Ok(exchanges) if !exchanges.is_empty() => {
-                self.record(Entry::Files { target, exchanges })
-            }
+            Ok(exchanges) if !exchanges.is_empty() => self.record(Entry::Files {
+                target,
+                exchanges,
+                set_aside: Vec::new(),
+            }),
             result => Outcome {
                 touched: Some(target),
                 pair: None,
@@ -214,10 +218,14 @@ impl History {
     fn reverse(&mut self, entry: &mut Entry, task: &Task) -> Result<(), Stop> {
         task.check()?;
         match entry {
-            Entry::Files { exchanges, .. } => {
+            Entry::Files {
+                exchanges,
+                set_aside,
+                ..
+            } => {
                 let paths = exchanges.iter().map(|exchange| exchange.location.path());
                 renew(&paths.collect::<Vec<_>>())?;
-                exchange_all(exchanges, &mut self.trash, &self.stagings, task)
+                exchange_all(exchanges, &mut self.trash, &self.stagings, task, set_aside)
             }
             Entry::Pair { .. } => Ok(()),
         }
@@ -285,7 +293,14 @@ impl History {
 
     fn exchange(&mut self, steps: Vec<Step>, task: &Task) -> Result<Vec<Exchange>, Stop> {
         let mut exchanges: Vec<Exchange> = steps.into_iter().map(Exchange::new).collect();
-        exchange_all(&mut exchanges, &mut self.trash, &self.stagings, task)?;
+        let stagings = &self.stagings;
+        exchange_all(
+            &mut exchanges,
+            &mut self.trash,
+            stagings,
+            task,
+            &mut Vec::new(),
+        )?;
         Ok(exchanges)
     }
 
@@ -318,7 +333,14 @@ impl History {
             exchanges.push(exchange);
         }
         syncs.finish()?;
-        exchange_all(&mut exchanges, &mut self.trash, &self.stagings, task)?;
+        let stagings = &self.stagings;
+        exchange_all(
+            &mut exchanges,
+            &mut self.trash,
+            stagings,
+            task,
+            &mut Vec::new(),
+        )?;
         Ok(exchanges)
     }
 }
@@ -536,6 +558,17 @@ impl Exchange {
         Ok(slot)
     }
 
+    // Whether what it last put at its location is there.
+    fn is_settled(&self) -> bool {
+        let found = self.location.stamp();
+        self.displaced.is_none()
+            && self.shown != Stamp::Unknown
+            && found.is_ok_and(|now| {
+                let changed = self.shown.find_change(&now, &self.location.path());
+                changed.is_none()
+            })
+    }
+
     // After it ran, and running it again to take it back failed.
     fn stay_ahead(&mut self, trash: &mut Trash) {
         self.held = self.held.take().map(|held| trash.rescue(held));
@@ -566,6 +599,7 @@ fn exchange_all(
     trash: &mut Trash,
     stagings: &Stagings,
     task: &Task,
+    set_aside: &mut Vec<PathBuf>,
 ) -> Result<(), Stop> {
     let mut left: Vec<&mut Exchange> = exchanges
         .iter_mut()
@@ -585,9 +619,20 @@ fn exchange_all(
     trash.begin(left.iter().any(|exchange| exchange.shown != Stamp::Absent))?;
     let result = run_all(&mut left, trash, stagings, task);
     trash.end();
-    result.map_err(|stop| trash.explain(stop))?;
-    for exchange in exchanges {
+    let is_on_disk = result.map_err(|stop| {
+        set_aside.extend(trash.set_aside());
+        trash.explain(stop)
+    })?;
+    for exchange in exchanges.iter_mut() {
         exchange.is_ahead = false;
+    }
+    let folders = std::mem::take(set_aside);
+    if is_on_disk && !folders.is_empty() && exchanges.iter().all(Exchange::is_settled) {
+        let held = exchanges.iter_mut().filter_map(|done| done.held.as_mut());
+        let mut held: Vec<&mut Location> = held.collect();
+        for folder in folders {
+            trash.release(&folder, &mut held);
+        }
     }
     Ok(())
 }
@@ -597,7 +642,7 @@ fn run_all(
     trash: &mut Trash,
     stagings: &Stagings,
     task: &Task,
-) -> Result<(), Stop> {
+) -> Result<bool, Stop> {
     let (ready, _staging) = prepare(exchanges, trash, stagings, task)?;
     let mut spent = Vec::new();
     let mut folders = Syncs::default();
@@ -628,10 +673,11 @@ fn run_all(
         }
     }
     // Until the disk holds what came, what it came from stays.
-    if folders.finish().is_ok() {
+    let is_on_disk = folders.finish().is_ok();
+    if is_on_disk {
         spent.iter().for_each(|held| trash.discard(held));
     }
-    Ok(())
+    Ok(is_on_disk)
 }
 
 fn sync_folder(location: &Location, syncs: &mut Syncs) {

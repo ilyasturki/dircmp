@@ -24,6 +24,8 @@ pub enum Kept {
     Interrupted(PathBuf),
     // What an operation of this one could not put back.
     Rescued(PathBuf),
+    // Rescued there, and no longer to be taken back.
+    Released(PathBuf),
 }
 
 pub(super) struct Trash {
@@ -173,15 +175,58 @@ impl Trash {
 
     fn keep(&mut self, held: &Path) -> Option<PathBuf> {
         let slot = self.slot_of(held)?;
+        let folder = self.recovered()?;
         let session = self.session.as_mut()?;
-        let folder = self
-            .root
-            .join(format!("recovered-{}-{}", session.name, self.operations));
         let safe = folder.join(slot.file_name()?);
         let moved = create_private(&folder).and_then(|()| fs::rename(slot, &safe));
         session.is_kept |= moved.is_err();
         moved.ok()?;
         Some(safe.join(held.file_name()?))
+    }
+
+    // Where what this operation rescues goes.
+    fn recovered(&self) -> Option<PathBuf> {
+        let session = self.session.as_ref()?;
+        let name = format!("recovered-{}-{}", session.name, self.operations);
+        Some(self.root.join(name))
+    }
+
+    // None if this operation rescued nothing.
+    pub fn set_aside(&self) -> Option<PathBuf> {
+        self.recovered().filter(|folder| folder.is_dir())
+    }
+
+    // What a failed undo set aside, once undoing again succeeded: `held` goes back to being history
+    // like the rest, unless the folder has anything else.
+    pub fn release(&mut self, folder: &Path, held: &mut [&mut Location]) {
+        let is_held = |path: PathBuf| held.iter().any(|held| held.path() == path);
+        let mut slots = names(folder).map(|slot| folder.join(slot));
+        if !slots.all(|slot| names(&slot).all(|name| is_held(slot.join(name)))) {
+            return;
+        }
+        for held in held {
+            let path = held.path();
+            if !path.starts_with(folder) {
+                continue;
+            }
+            let Ok(slot) = self.slot(&path) else {
+                return;
+            };
+            let slot = Location::own(&slot);
+            let (Ok(Some(from)), Ok(Some(to))) = (held.open(), slot.open()) else {
+                return;
+            };
+            if files::rename(from.at(), to.at()).is_err() {
+                return;
+            }
+            **held = slot;
+        }
+        for slot in names(folder) {
+            let _ = fs::remove_dir(folder.join(slot));
+        }
+        if fs::remove_dir(folder).is_ok() {
+            let _ = self.kept.send(Kept::Released(folder.to_owned()));
+        }
     }
 
     pub fn explain(&mut self, stop: Stop) -> Stop {
