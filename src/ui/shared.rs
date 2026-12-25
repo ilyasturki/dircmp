@@ -11,14 +11,14 @@ use crate::engine::{
     self, Kept, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
 use crate::format::{self, DateFormat};
-use crate::model::{Comparison, Filter, NodeId, Patch, Root, Scope, Sort};
+use crate::model::{Comparison, Filter, Kind, NodeId, Patch, Root, Scope, Sort};
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
 use crate::text;
 
 const TOAST: Duration = Duration::from_secs(4);
 // A copy or a delete that runs longer than this says so.
-const SLOW: Duration = Duration::from_millis(300);
+pub(super) const SLOW: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -231,6 +231,20 @@ impl Shared {
         self.start_doing(doing);
         self.operations.run(operation, setting);
         true
+    }
+
+    /// Looks, off this thread, for the ignored files that deleting would take with them.
+    pub fn find_ignored(&self, operation: &Operation) -> Option<Job<Vec<PathBuf>>> {
+        let folder = operation.removes()?.kind == Kind::Folder;
+        (folder && self.ignore_on).then(|| {
+            let setting = Setting {
+                ignore: self.matcher(),
+                pairs: Vec::new(),
+            };
+            let operation = operation.clone();
+            self.jobs
+                .start(move |task| operation.find_ignored(&setting, task))
+        })
     }
 
     pub fn undo(&mut self) {

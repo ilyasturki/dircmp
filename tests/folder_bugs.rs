@@ -870,3 +870,39 @@ fn escape_typed_fast_before_a_key_and_control_chords_confirm_nothing() {
     assert_eq!(read(&sandbox, "left/kept"), "kept\n");
     assert!(!sandbox.path("right/kept").exists());
 }
+
+#[test]
+fn deleting_a_folder_names_the_ignored_files_it_takes() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/proj/.git/HEAD", "ref\n");
+    sandbox.write("left/proj/web/node_modules/pkg/index.js", "x\n");
+    sandbox.write("left/proj/web/index.js", "x\n");
+    let screen = sandbox.open(120, 24);
+    screen.wait_for("proj/");
+
+    screen.press("d");
+    screen.wait_for("Ignored files go too: .git, web/node_modules");
+    screen.press("y");
+    screen.wait_for("0 diffs");
+
+    assert!(!sandbox.path("left/proj").exists());
+}
+
+#[test]
+fn an_ignored_file_the_question_did_not_name_stops_the_deletion() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/proj/.git/HEAD", "ref\n");
+    sandbox.write("left/proj/main.rs", "x\n");
+    let screen = sandbox.open(120, 24);
+    screen.wait_for("proj/");
+
+    screen.press("d");
+    screen.wait_for("Ignored files go too: .git");
+    sandbox.write("left/proj/node_modules/index.js", "new\n");
+    screen.press("y");
+
+    screen.wait_for("Not deleted. It holds ignored files the question did not name");
+    screen.wait_for("node_modules");
+    assert_eq!(read(&sandbox, "left/proj/node_modules/index.js"), "new\n");
+    assert_eq!(read(&sandbox, "left/proj/main.rs"), "x\n");
+}

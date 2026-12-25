@@ -41,6 +41,7 @@
 - Under a filter, a copied file that leaves the list no longer sends the cursor to its parent folder, where the next `>` copied the whole folder
 - The actions menu acts on the entry in its title, even if the list changed while it was open, and says so if that entry has left the list
 - Escape then `y` or Enter typed fast, and Ctrl+Y, no longer confirm a deletion, a replacement or a menu action
+- Deleting a folder says which ignored files go with it (`.git`, `node_modules`), and stops if the folder holds ignored files the question did not name
 
 ## [1.6.0] - 2026-12-24
 

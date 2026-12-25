@@ -124,7 +124,7 @@ impl History {
                 let result = renew(&[spot.path()])
                     .and_then(|()| planned(&shown, side, setting, task))
                     .and_then(|mut plan| {
-                        plan.delete(&spot.relative)?;
+                        plan.delete(&spot.relative, &operation.ignored)?;
                         plan.refuse_more_than(announced, &spot.path())?;
                         self.exchange(plan.steps, task)
                     });

@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::Setting;
+use super::plan::{Plan, Scanned};
 use crate::diff::Splice;
-use crate::engine::Pair;
+use crate::engine::{Pair, Task};
 use crate::model::{Comparison, EntryId, Kind, NodeId, Status, Tree};
 use crate::side::{Side, Sides};
 
@@ -13,6 +15,8 @@ pub struct Operation {
     // Both sides as they are on screen, for what a refresh had not shown yet to be left alone.
     pub(super) shown: Option<Sides<Arc<Tree>>>,
     removes: Option<Removal>,
+    // The ignored entries the question named, below the folder deleted.
+    pub(super) ignored: Vec<PathBuf>,
 }
 
 impl PartialEq for Operation {
@@ -107,6 +111,7 @@ impl Operation {
             shown: Some(comparison.shared_trees()),
             work: Work::Copy { spots, to },
             removes,
+            ignored: Vec::new(),
         })
     }
 
@@ -125,6 +130,7 @@ impl Operation {
             }),
             work: Work::Delete(spot, side),
             shown: Some(comparison.shared_trees()),
+            ignored: Vec::new(),
         })
     }
 
@@ -161,6 +167,20 @@ impl Operation {
         self.removes.as_ref()
     }
 
+    /// What is ignored in the folder this deletes, as the disk has it now: reads the disk.
+    pub fn find_ignored(&self, setting: &Setting, task: &Task) -> Vec<PathBuf> {
+        let (Work::Delete(spot, side), Some(shown)) = (&self.work, &self.shown) else {
+            return Vec::new();
+        };
+        let sides = shown.clone().map(Scanned::new);
+        Plan::new(&sides, *side, setting, task).ignored_under(&spot.relative)
+    }
+
+    /// The deletion is refused if it finds ignored entries other than these.
+    pub fn announce_ignored(&mut self, ignored: Vec<PathBuf>) {
+        self.ignored = ignored;
+    }
+
     // Enough to recognise it by, without holding on to the trees.
     pub fn outline(&self) -> Self {
         Self {
@@ -168,6 +188,7 @@ impl Operation {
             files: self.files,
             shown: None,
             removes: self.removes.clone(),
+            ignored: Vec::new(),
         }
     }
 
@@ -177,6 +198,7 @@ impl Operation {
             files: 0,
             shown: None,
             removes: None,
+            ignored: Vec::new(),
         }
     }
 }

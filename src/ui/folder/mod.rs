@@ -403,7 +403,8 @@ fn ask_or_run(
 ) {
     match operation {
         Some(operation) if operation.removes().is_some() => {
-            let dialog = ConfirmDelete::new(operation, asking, side, doing);
+            let search = context.shared.find_ignored(&operation);
+            let dialog = ConfirmDelete::new(operation, asking, side, doing, search);
             context.push(Action::Open(Box::new(dialog)));
         }
         Some(operation) => {

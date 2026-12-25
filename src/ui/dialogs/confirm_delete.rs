@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -7,8 +10,12 @@ use crate::engine::Operation;
 use crate::model::Kind;
 use crate::settings::held_ctrl;
 use crate::side::Side;
-use crate::ui::{Action, Canvas, Context, View, widgets};
+use crate::ui::shared::SLOW;
+use crate::ui::{Action, Canvas, Context, Job, View, widgets};
 use crate::{text, theme};
+
+const IGNORED_NAMED: usize = 3;
+const IGNORED_WIDTH: usize = 40;
 
 /// What is being asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +31,11 @@ pub struct ConfirmDelete {
     asking: Asking,
     side: Side,
     doing: Option<String>,
+    search: Option<Job<Vec<PathBuf>>>,
+    ignored: Vec<PathBuf>,
+    // When to say the search is not over, and whether that was said.
+    slow_from: Instant,
+    slow: bool,
     cancel: bool,
     offset: usize,
     // As last drawn: nothing is confirmed unless the whole question is on screen.
@@ -33,13 +45,24 @@ pub struct ConfirmDelete {
 }
 
 impl ConfirmDelete {
-    /// `side` is the one that loses what `operation` removes.
-    pub fn new(operation: Operation, asking: Asking, side: Side, doing: Option<String>) -> Self {
+    /// `side` is the one that loses what `operation` removes, `search` what finds the ignored
+    /// files it takes too.
+    pub fn new(
+        operation: Operation,
+        asking: Asking,
+        side: Side,
+        doing: Option<String>,
+        search: Option<Job<Vec<PathBuf>>>,
+    ) -> Self {
         Self {
             operation,
             asking,
             side,
             doing,
+            search,
+            ignored: Vec::new(),
+            slow_from: Instant::now() + SLOW,
+            slow: false,
             cancel: true,
             offset: 0,
             asked: false,
@@ -53,6 +76,27 @@ impl ConfirmDelete {
             .shared
             .operate(self.operation.clone(), self.doing.clone());
         context.push(Action::Close);
+    }
+
+    fn ignored_note(&self) -> Option<String> {
+        if self.ignored.is_empty() {
+            return self.slow.then(|| "Looking for ignored files…".to_owned());
+        }
+        let named: Vec<String> = self
+            .ignored
+            .iter()
+            .take(IGNORED_NAMED)
+            .map(|path| {
+                let path = text::escape(&path.to_string_lossy()).into_owned();
+                text::ellipsize(&path, IGNORED_WIDTH).into_owned()
+            })
+            .collect();
+        let mut note = format!("Ignored files go too: {}", named.join(", "));
+        let others = self.ignored.len() - named.len();
+        if others > 0 {
+            note.push_str(&format!(" and {others} more"));
+        }
+        Some(note)
     }
 
     /// The question, the path and, when a folder takes files with it, how many.
@@ -101,6 +145,26 @@ impl ConfirmDelete {
 }
 
 impl View for ConfirmDelete {
+    fn poll(&mut self, _context: &mut Context) -> bool {
+        let Some(search) = &self.search else {
+            return false;
+        };
+        if let Some(ignored) = search.poll() {
+            self.operation.announce_ignored(ignored.clone());
+            self.ignored = ignored;
+            self.search = None;
+            self.slow = false;
+            return true;
+        }
+        let late = !self.slow && Instant::now() >= self.slow_from;
+        self.slow |= late;
+        late
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        (self.search.is_some() && !self.slow).then_some(self.slow_from)
+    }
+
     fn draw(&mut self, canvas: &mut Canvas) {
         let Some((question, path, note)) = self.question() else {
             return;
@@ -109,8 +173,9 @@ impl View for ConfirmDelete {
         let columns = usize::from(room.width.saturating_sub(2)).max(1);
         let mut header = widgets::wrap(&question, columns, "");
         header.extend(
-            note.iter()
-                .flat_map(|note| widgets::wrap(&[note.as_str().into()], columns, "")),
+            note.into_iter()
+                .chain(self.ignored_note())
+                .flat_map(|note| widgets::wrap(&[note.into()], columns, "")),
         );
 
         let mut body: Vec<Line> = text::wrap(&path, columns, "")

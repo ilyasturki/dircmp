@@ -121,13 +121,87 @@ impl<'a> Plan<'a> {
         }
     }
 
-    pub fn delete(&mut self, target: &Path) -> Result<(), Stop> {
+    pub fn delete(&mut self, target: &Path, announced: &[PathBuf]) -> Result<(), Stop> {
         let to = self.sides[self.to].location(target);
         let gone = || refused(&to.path(), "No longer there");
         let opened = to.open()?.ok_or_else(gone)?;
         let found = files::find(opened.at())?.ok_or_else(gone)?;
         self.lost += self.contents(opened.at(), target, &found)?.files;
-        self.replace(opened.at(), target, None)
+        self.replace(opened.at(), target, None)?;
+        // Read from what is about to be removed: nothing turns up in between.
+        let mut ignored = Vec::new();
+        if let Some(step) = self.steps.last() {
+            self.ignored_in(&step.shown, target, &mut ignored);
+        }
+        let unnamed = ignored.iter().find(|path| {
+            let below = path.strip_prefix(target).unwrap_or(path);
+            !announced.iter().any(|named| below.starts_with(named))
+        });
+        match unnamed {
+            Some(path) => Err(refused(
+                &self.sides[self.to].location(path).path(),
+                "It holds ignored files the question did not name",
+            )),
+            None => Ok(()),
+        }
+    }
+
+    pub fn ignored_under(&self, target: &Path) -> Vec<PathBuf> {
+        let mut ignored = Vec::new();
+        if let Ok(Some(opened)) = self.sides[self.to].location(target).open()
+            && let Ok(Some(found)) = files::find(opened.at())
+            && found.file_type == FileType::Folder
+        {
+            self.search_ignored(opened.at(), target, &mut ignored);
+        }
+        let mut below: Vec<PathBuf> = ignored
+            .iter()
+            .filter_map(|path| Some(path.strip_prefix(target).ok()?.to_owned()))
+            .collect();
+        below.sort_by_key(|path| (path.components().count(), path.clone()));
+        below
+    }
+
+    // What cannot be read is left out: the deletion looks again before it removes anything.
+    fn search_ignored(&self, at: At, target: &Path, ignored: &mut Vec<PathBuf>) {
+        if self.task.check().is_err() {
+            return;
+        }
+        let Ok(folder) = open(at) else {
+            return;
+        };
+        for name in folder.names().unwrap_or_default() {
+            let entry = At {
+                folder: &folder,
+                name: &name,
+                path: &at.path.join(&name),
+            };
+            let Ok(Some(found)) = files::find(entry) else {
+                continue;
+            };
+            let target = target.join(&name);
+            let is_folder = found.file_type == FileType::Folder;
+            if self.setting.ignore.is_ignored(&target, is_folder) {
+                ignored.push(target);
+            } else if is_folder {
+                self.search_ignored(entry, &target, ignored);
+            }
+        }
+    }
+
+    fn ignored_in(&self, stamp: &Stamp, target: &Path, ignored: &mut Vec<PathBuf>) {
+        let Stamp::Folder(children) = stamp else {
+            return;
+        };
+        for (name, stamp) in children {
+            let target = target.join(name);
+            let is_folder = matches!(stamp, Stamp::Folder(_));
+            if self.setting.ignore.is_ignored(&target, is_folder) {
+                ignored.push(target);
+            } else {
+                self.ignored_in(stamp, &target, ignored);
+            }
+        }
     }
 
     pub fn clear(&mut self, target: &Path) -> Result<(), Stop> {

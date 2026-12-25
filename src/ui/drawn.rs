@@ -196,6 +196,7 @@ fn the_dialogs_of_an_entry_draw_at_any_size() {
             Asking::Delete,
             Side::Left,
             None,
+            None,
         )),
     ];
     for view in &mut views {
@@ -335,7 +336,7 @@ fn a_deletion_is_only_confirmed_with_its_whole_question_on_screen() {
             Asking::Delete => (Operation::delete(comparison, id, Side::Left), Side::Left),
             _ => (Operation::copy(comparison, id, Side::Right), Side::Right),
         };
-        let mut dialog = ConfirmDelete::new(operation.unwrap(), asking, side, None);
+        let mut dialog = ConfirmDelete::new(operation.unwrap(), asking, side, None, None);
         for (width, height) in (20..=120).flat_map(|width| (1..=14).map(move |h| (width, h))) {
             let shown = app.shown_at(&mut dialog, width, height);
             let mut actions = Vec::new();
