@@ -916,6 +916,22 @@ fn a_missing_last_newline_is_said_under_the_side_that_lacks_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_terminal_closed_while_quitting_waits_for_a_copy_ends_the_app() {
+    let mut sandbox = Sandbox::new();
+    with_clipboard(&mut sandbox, "exec sleep 60");
+    let mut screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("yq");
+    screen.wait_until("the screen given back", |shown| !shown.alternate_screen());
+    screen.hang_up();
+
+    // 129: it ended itself as after SIGHUP, neither killed nor by a panic.
+    assert_eq!(screen.wait_gone(std::time::Duration::from_secs(5)), 129);
+}
+
+#[cfg(unix)]
+#[test]
 fn y_copies_the_focused_lines_to_the_clipboard_as_they_are_in_the_file() {
     let mut sandbox = Sandbox::new();
     let clip = sandbox.path("clip");
