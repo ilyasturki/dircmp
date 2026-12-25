@@ -349,6 +349,22 @@ mod saved_from_the_app {
         let mode = std::fs::metadata(&real).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o640);
     }
+
+    #[test]
+    fn a_writable_settings_file_in_a_read_only_folder_is_saved() {
+        let sandbox = Sandbox::new();
+        two_files(&sandbox);
+        let config = sandbox.write("config/dircmp/config.json", "{}");
+        let folder = config.parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let screen = sandbox.open(100, 30);
+        screen.wait_for("a.txt");
+
+        toggle_hints(&screen);
+
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read(&config).contains("\"showHints\": false"));
+    }
 }
 
 #[test]

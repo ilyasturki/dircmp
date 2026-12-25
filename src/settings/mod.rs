@@ -85,7 +85,13 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = folder.join(temporary);
     let written = (|| {
-        let mut file = fs::File::create_new(&temporary)?;
+        let mut file = match fs::File::create_new(&temporary) {
+            // A folder that takes no new file may still hold one that can be written.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && old.is_some() => {
+                return fs::write(&target, contents);
+            }
+            created => created?,
+        };
         if let Some(old) = &old {
             // Only root may give a file away: the group alone is the next best.
             #[cfg(unix)]
