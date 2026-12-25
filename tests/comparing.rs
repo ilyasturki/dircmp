@@ -689,7 +689,10 @@ mod unix {
             std::os::unix::fs::FileExt::write_at(&start.unwrap(), b"x", 0).unwrap();
 
             let limited = "ulimit -v 1000000; exec \"$0\" check --stat left right";
-            let answer = finish(sandbox.command("sh").args(["-c", limited, BINARY]));
+            let mut command = sandbox.command("sh");
+            // glibc reserves 64 MB of addresses per thread, up to any limit.
+            command.env("MALLOC_ARENA_MAX", "1");
+            let answer = finish(command.args(["-c", limited, BINARY]));
             Answer::from(answer).assert(1, "1 modified", "");
         }
     }
