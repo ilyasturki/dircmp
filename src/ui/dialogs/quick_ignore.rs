@@ -129,7 +129,7 @@ fn escape(name: &OsStr) -> String {
     let mut escaped = String::new();
     let name = name.to_string_lossy();
     for (index, char) in name.char_indices() {
-        let leading = index == 0 && matches!(char, '#' | '!');
+        let leading = index == 0 && (matches!(char, '#' | '!') || char.is_whitespace());
         let trailing = char == ' ' && name[index..].trim_start_matches(' ').is_empty();
         if leading || trailing || matches!(char, '*' | '?' | '[' | ']' | '\\') {
             escaped.push('\\');

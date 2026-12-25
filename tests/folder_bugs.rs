@@ -289,6 +289,26 @@ fn a_pairing_survives_a_swap_and_a_refresh() {
 }
 
 #[test]
+fn quick_ignore_keeps_the_space_a_name_starts_with() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/sub/ a.txt", "left\n");
+    sandbox.write("right/sub/ a.txt", "right\n");
+    sandbox.write("left/sub/a.txt", "same\n");
+    sandbox.write("right/sub/a.txt", "same\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("sub/");
+    screen.press("l");
+    screen.wait_for("a.txt");
+    screen.press("j");
+    wait_selected(&screen, "a.txt");
+
+    screen.press("i");
+    screen.wait_for("(name)  \\ a.txt");
+    screen.press("2");
+    screen.wait_for("0 diffs");
+}
+
+#[test]
 fn quick_ignore_hides_exactly_the_entry_chosen() {
     let sandbox = Sandbox::new();
     for name in ["[a].txt", "a.txt", "sub/[a].txt"] {

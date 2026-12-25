@@ -23,6 +23,7 @@
 - Ignoring an entry no longer glues it to the last line of a file that does not end with one
 - Saving a preference, a pattern or a key keeps what another window or an editor wrote since you opened dircmp
 - Saving no longer removes the comments of your ignore files, nor the unknown or invalid keys of your settings
+- Ignoring a nested file whose name starts with a space ignores that file, not the one named without it
 - A settings file is replaced whole or not at all, through its link and with its rights: a full disk no longer leaves it empty
 - A clipboard program that fails is said, instead of nothing
 - Windows: copied text keeps its accents and other non-ASCII characters
