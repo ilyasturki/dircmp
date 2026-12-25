@@ -135,7 +135,9 @@ impl Keybindings {
         };
         let (id, mode) = (entry.id, entry.mode);
         let typed = input.text().trim();
-        if typed.is_empty() {
+        // Saved as shown, a key that gave way in one view only would be dropped from the other.
+        let shown = self.bound(id, &context.shared.keymap).map(Binding::text);
+        if typed.is_empty() || shown.as_deref() == Some(typed) {
             self.edit = None;
             return;
         }

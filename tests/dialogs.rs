@@ -588,3 +588,25 @@ fn an_action_given_an_empty_list_of_keys_is_not_run_from_the_dialog() {
     screen.wait_for("Disabled: e gives it a key");
     assert!(!screen.text().contains("Show help hints"));
 }
+
+#[test]
+fn keys_saved_as_they_were_shown_keep_the_one_that_works_in_one_view() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/keybindings.json", r#"{ "swapPanels": "%" }"#);
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/switch panel\r");
+    screen.wait_until("the action, its taken key unlisted", |shown| {
+        chosen(shown, "Tab  Switch panel focus")
+    });
+    screen.press("e");
+    screen.wait_for("Switch panel focus:");
+    screen.press("\r");
+
+    screen.wait_until("the field closed, the action unmarked", |shown| {
+        find(shown, "Switch panel focus:").is_none() && chosen(shown, "Tab  Switch panel focus")
+    });
+    let saved = std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json")).unwrap();
+    assert!(!saved.contains("switchPanel"), "{saved}");
+}
