@@ -370,17 +370,14 @@ mod unix {
                 let aside = self.set_aside(&files, connection.server()).ok()?;
                 Some((files, aside))
             });
-            Some(match aside {
-                Some((files, kept_in)) => Unsent {
-                    label,
-                    files: Some(files),
-                    kept_in,
-                },
-                None => Unsent {
-                    label,
-                    files: None,
-                    kept_in: self.cache.clone(),
-                },
+            let (files, kept_in) = match aside {
+                Some((files, aside)) => (Some(files), aside),
+                None => (None, self.cache.clone()),
+            };
+            Some(Unsent {
+                label,
+                files,
+                kept_in,
             })
         }
 
