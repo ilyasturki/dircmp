@@ -61,7 +61,7 @@ pub struct Document {
 }
 
 impl Document {
-    /// Which of two lines differs only by its missing newline, and where the note saying so wraps.
+    /// Which of two lines with the same text lacks its newline, and where the note saying so wraps.
     pub fn unended(
         &self,
         left: Option<usize>,
@@ -70,12 +70,16 @@ impl Document {
         columns: usize,
     ) -> Option<(Side, Vec<usize>)> {
         let (left, right) = (left.filter(|_| changed)?, right?);
-        let side = Side::ALL.into_iter().find(|&side| {
-            let line = Sides::new(left, right)[side];
-            !self.texts[side].line(line).ends_with(b"\n")
-        })?;
-        (self.texts[Side::Left].shown(left) == self.texts[Side::Right].shown(right))
-            .then(|| (side, line::breaks(UNENDED, columns)))
+        let lines = Sides::new(left, right);
+        let lines = Sides::from_fn(|side| self.texts[side].line(lines[side]));
+        let unended = |side: Side| !lines[side].ends_with(b"\n");
+        if unended(Side::Left) == unended(Side::Right)
+            || text(lines[Side::Left]) != text(lines[Side::Right])
+        {
+            return None;
+        }
+        let side = Side::ALL.into_iter().find(|&side| unended(side))?;
+        Some((side, line::breaks(UNENDED, columns)))
     }
 
     pub fn words(&self, left: usize, right: usize) -> Words {
@@ -147,16 +151,11 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop>
             .map(|line| text.line(line))
             .collect::<Vec<_>>()
     });
-    let as_read = lines.clone();
     let ended = Sides::from_fn(|side| ended_last_line(&lines[side], &lines[side.other()]));
     for side in Side::ALL {
         if let (Some(last), Some(ended)) = (lines[side].last_mut(), ended[side]) {
             *last = ended;
         }
-    }
-    // Two different files are never matched into identical ones.
-    if lines[Side::Left] == lines[Side::Right] {
-        lines = as_read;
     }
     let [left, right] = lines.into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;
@@ -181,15 +180,29 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop>
     })
 }
 
-// A last line with no ending is the same line as one the other file goes on after, ending aside:
-// no copy could tell them apart.
+// A last line with no ending is the same line as one the other file goes on after: no copy could
+// tell them apart. Not when both files end on that text, where only the ending differs, if at all.
 fn ended_last_line<'a>(lines: &[&'a [u8]], others: &[&'a [u8]]) -> Option<&'a [u8]> {
-    let last = lines.last().filter(|line| !line.ends_with(b"\n"))?;
-    let (_, followed) = others.split_last()?;
-    followed.iter().copied().find(|other| {
-        let text = other.strip_suffix(b"\n").unwrap_or(other);
-        text.strip_suffix(b"\r").unwrap_or(text) == *last
-    })
+    let (&last, above) = lines.split_last()?;
+    if last.ends_with(b"\n") {
+        return None;
+    }
+    let (&end, followed) = others.split_last()?;
+    if text(end) == text(last) {
+        return None;
+    }
+    // In a file that mixes endings, the one of the line above is the likeliest.
+    let crlf = |line: &&[u8]| line.ends_with(b"\r\n");
+    followed
+        .iter()
+        .copied()
+        .filter(|other| text(other) == last)
+        .min_by_key(|other| above.last().is_some_and(|above| crlf(above) != crlf(other)))
+}
+
+fn text(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 fn read(path: &Path, side: Side) -> Result<Vec<u8>, String> {

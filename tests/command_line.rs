@@ -586,6 +586,55 @@ fn side_by_side_says_which_side_lacks_the_last_newline() {
 }
 
 #[test]
+fn side_by_side_shows_the_last_lines_as_different_only_when_they_are() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "71");
+    let rows = |left: &str, right: &str| {
+        sandbox.write("left/file", left);
+        sandbox.write("right/file", right);
+        let answer = sandbox.answer(&["diff", "--side-by-side", "left/file", "right/file"]);
+        // A changed line is coloured, a matched one is not.
+        let changed: Vec<bool> = answer
+            .out
+            .lines()
+            .skip(2)
+            .map(|row| row.contains("[3"))
+            .collect();
+        let shown = answer.lines()[2..].to_vec();
+        (shown, changed)
+    };
+
+    // The files differ elsewhere too.
+    let (shown, _) = rows("a\n}\n}", "b\n}\n}\n");
+    assert_eq!(
+        shown.last().unwrap(),
+        " │ no newline at end of file       │  │"
+    );
+
+    // Both last lines lack their newline, one file ending its lines the Windows way.
+    let (shown, changed) = rows("a\r\nx", "x\r\nx");
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(changed, [true, false], "{shown:?}");
+    let (shown, changed) = rows("a\r\nx\r\ny\r\nx", "b\r\nx");
+    assert_eq!(
+        shown.last().unwrap(),
+        "4│ x                               │ 2│ x"
+    );
+    assert_eq!(changed.last(), Some(&false), "{shown:?}");
+
+    // Windows endings on one side only: the missing newline is still said.
+    let (shown, _) = rows("a\r\nx", "a\r\nx\r\n");
+    assert_eq!(
+        shown.last().unwrap(),
+        " │ no newline at end of file       │  │"
+    );
+
+    // The unended line is matched with the line that ends like its own file.
+    let (shown, changed) = rows("b\nx", "x\r\nx\nc\n");
+    assert_eq!(changed, [true, false, true], "{shown:?}");
+}
+
+#[test]
 fn side_by_side_never_cuts_two_different_names_into_one() {
     let mut sandbox = Sandbox::new();
     sandbox.set("COLUMNS", "47");

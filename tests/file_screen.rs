@@ -378,6 +378,29 @@ fn a_file_without_a_final_newline_copies_without_inventing_one() {
 }
 
 #[test]
+fn a_last_newline_differing_among_other_changes_is_copied_and_undone() {
+    let sandbox = Sandbox::new();
+    let (left, right) = (
+        "a\n2\n3\n4\n5\n6\n7\n8\n}\n}",
+        "b\n2\n3\n4\n5\n6\n7\n8\n}\n}\n",
+    );
+    let screen = open_pair(&sandbox, left, right, 100, 30);
+    let target = sandbox.path("right/file.txt");
+    screen.wait_for("hunk 1 of 2");
+    screen.wait_for("no newline at end of file");
+
+    screen.press("j");
+    screen.wait_for("hunk 2 of 2");
+    screen.press(">");
+    wait_bytes(&screen, &target, b"b\n2\n3\n4\n5\n6\n7\n8\n}\n}");
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("u");
+    wait_bytes(&screen, &target, right.as_bytes());
+    screen.wait_for("hunk 1 of 2");
+}
+
+#[test]
 fn with_no_context_a_copied_insertion_lands_where_it_was() {
     let sandbox = Sandbox::new();
     let left = "1\n2\n3\n4\n5\nINSERTED\n6\n7\n8\n9\n";
