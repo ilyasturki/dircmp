@@ -440,3 +440,35 @@ fn ignoring_a_very_long_name_keeps_both_choices_in_sight() {
         find(shown, "  This comparison  /n").is_some() && find(shown, "▸ Global  /n").is_some()
     });
 }
+
+#[test]
+fn the_keybindings_list_shows_seven_actions_and_its_hints_at_80x24() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(80, 24);
+    screen.wait_for("(empty)");
+
+    screen.press("?");
+    screen.wait_until("the seventh action above the hints", |shown| {
+        find(shown, "Redo last undone action").is_some() && find(shown, "q: close").is_some()
+    });
+}
+
+#[test]
+fn a_low_terminal_shows_all_of_a_long_field_before_and_after_a_refusal() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(44, 12);
+    screen.wait_for("(empty)");
+
+    screen.press("?/modification\r");
+    screen.press("e");
+    screen.wait_until("the label and the typed key", |shown| {
+        find(shown, "Toggle comparing modification dates: z").is_some()
+            && find(shown, "esc: cancel").is_some()
+    });
+    screen.press(",zq\r");
+    screen.wait_until("the field and the reason", |shown| {
+        find(shown, "Toggle comparing modification dates: z").is_some()
+            && find(shown, "d,zq").is_some()
+            && find(shown, "with other keys").is_some()
+    });
+}

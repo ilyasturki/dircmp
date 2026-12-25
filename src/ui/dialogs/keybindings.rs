@@ -199,7 +199,7 @@ impl View for Keybindings {
         let rows = usize::from(canvas.area.height);
         // Sized for the list's own hints, so that editing never scrolls the chosen line away.
         self.page = rows
-            .saturating_sub(11 + footer.len() + sheet::group_count(&modes) * 2)
+            .saturating_sub(9 + footer.len() + sheet::group_count(&modes) * 2)
             .max(1)
             .min(self.entries.len());
         let listed_footer = footer.len();
@@ -285,6 +285,7 @@ impl View for Keybindings {
             )],
         };
 
+        let mut header = header;
         let typed_at = Cell::new(None);
         // What the field takes beyond the line it replaces.
         let grown = Cell::new(0);
@@ -340,10 +341,25 @@ impl View for Keybindings {
                     .map(|line| Line::styled(line, Style::new().fg(theme::ERROR_TEXT))),
             );
         }
-        // On a low screen the reminder leaves its place to the field and why it was refused.
-        let seen = usize::from(widgets::dialog_room(canvas.area).height);
-        if self.error.is_some() && header.len() + focus.len() + footer.len() > seen {
-            footer = sheet::hints(&["<enter>: save", "esc: cancel"], width.max(1));
+        // On a low screen the field comes first: the rest leaves its place, in this order.
+        if let Some(typed) = typed_at.get() {
+            let seen = usize::from(widgets::dialog_room(canvas.area).height);
+            let over =
+                |header: &[Line], footer: &[Line]| header.len() + focus.len() + footer.len() > seen;
+            if over(&header, &footer) {
+                footer = sheet::hints(&["<enter>: save", "esc: cancel"], width.max(1));
+            }
+            if over(&header, &footer) {
+                footer.remove(0);
+            }
+            if over(&header, &footer) {
+                header.clear();
+            }
+            if over(&header, &footer) {
+                footer.clear();
+            }
+            let rows = seen.saturating_sub(header.len() + footer.len());
+            focus.end = focus.end.min(focus.start + rows.max(typed + 1));
         }
         if self.found.is_empty() {
             body.push(Line::styled("No matches", theme::dim()));
