@@ -119,10 +119,12 @@ impl Keybindings {
         }
     }
 
-    fn save(&mut self, context: &mut Context) {
+    fn save(&mut self, id: &str, context: &mut Context) {
         let shared = &mut *context.shared;
-        if let Err(error) = self.overrides.save(&shared.paths) {
-            shared.show_toast(format!("Failed to save keybindings: {error}"));
+        match self.overrides.save(&shared.paths, &[id]) {
+            // With what another window or an editor changed meanwhile.
+            Ok(()) => self.overrides = Overrides::load(&shared.paths),
+            Err(error) => shared.show_toast(format!("Failed to save keybindings: {error}")),
         }
         shared.keymap = Keymap::new(&self.overrides);
     }
@@ -173,7 +175,7 @@ impl Keybindings {
         }
         self.overrides.set(id, binding);
         self.edit = None;
-        self.save(context);
+        self.save(id, context);
     }
 
     fn bound<'a>(&'a self, id: &str, keymap: &'a Keymap) -> Option<&'a Binding> {
@@ -468,7 +470,7 @@ impl View for Keybindings {
                     && self.overrides.get(id).is_some()
                 {
                     self.overrides.reset(id);
-                    self.save(context);
+                    self.save(id, context);
                 }
             }
             _ => {}

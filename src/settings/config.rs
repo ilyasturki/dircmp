@@ -2,7 +2,7 @@ use std::io;
 
 use serde_json::{Map, Value};
 
-use super::{Paths, read_json, write_json};
+use super::{Paths, read_json, update_json};
 use crate::model::CompareOptions;
 
 const FILE: &str = "config.json";
@@ -54,7 +54,19 @@ impl Config {
         }
     }
 
-    pub fn save(&self, paths: &Paths) -> io::Result<()> {
+    /// Writes what differs from `before`, and leaves the rest of the file as it is.
+    pub fn save(&self, before: &Config, paths: &Paths) -> io::Result<()> {
+        let (old, new) = (before.entries(), self.entries());
+        let changes = old
+            .keys()
+            .chain(new.keys())
+            .filter(|&key| old.get(key) != new.get(key))
+            .map(|key| (key.clone(), new.get(key).cloned()))
+            .collect();
+        update_json(&paths.config.join(FILE), changes, new)
+    }
+
+    fn entries(&self) -> Map<String, Value> {
         let mut file = Map::new();
         if let Some(locale) = &self.date_locale {
             file.insert("dateLocale".into(), locale.as_str().into());
@@ -71,7 +83,7 @@ impl Config {
         }
         file.insert("nerdFont".into(), self.nerd_font.into());
         file.insert("dirsFirst".into(), self.folders_first.into());
-        write_json(&paths.config.join(FILE), file)
+        file
     }
 
     pub fn compare_options(&self) -> CompareOptions {

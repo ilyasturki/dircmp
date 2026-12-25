@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use dircmp::settings::{PairFile, Paths};
+use dircmp::settings::{Edit, PairFile, Paths};
 use dircmp::side::Sides;
 
 use crate::support::{Answer, BINARY, Sandbox, finish};
@@ -168,7 +168,9 @@ fn a_remote_pair_keeps_its_ignore_patterns_between_runs() {
         cache: sandbox.path("cache/dircmp"),
     };
     let pair = Sides::new(Path::new("x:left"), Path::new("x:right"));
-    PairFile::new(&paths, pair).append("changed").unwrap();
+    PairFile::new(&paths, pair)
+        .edit(Edit::Add("changed"))
+        .unwrap();
     let answer = sandbox.answer(&["check", "--stat", "x:left", "x:right"]);
     assert_eq!((answer.code, answer.out.as_str()), (Some(0), "Identical\n"));
 }

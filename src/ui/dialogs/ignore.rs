@@ -1,4 +1,3 @@
-use std::io;
 use std::ops::Range;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -6,6 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
+use crate::settings::{self as patterns, IgnorePatterns};
 use crate::ui::input::TextInput;
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
@@ -21,7 +21,8 @@ pub(super) enum Section {
 
 struct Edit {
     input: TextInput,
-    adding: bool,
+    /// The pattern being changed, or `None` for one being added.
+    old: Option<String>,
     error: Option<String>,
 }
 
@@ -40,21 +41,12 @@ fn patterns(shared: &Shared, section: Section) -> &[String] {
     }
 }
 
-/// Writes `section` as `change` leaves it, then compares again.
-pub(super) fn save(shared: &mut Shared, section: Section, change: impl FnOnce(&mut Vec<String>)) {
-    let mut ignore = shared.ignore.clone();
-    change(match section {
-        Section::Pair => &mut ignore.pair,
-        Section::Global => &mut ignore.global,
-    });
+/// Changes one pattern of `section`, then compares again.
+pub(super) fn save(shared: &mut Shared, section: Section, edit: patterns::Edit) {
     let saved = match section {
-        Section::Pair => ignore.save_pair(shared.pair_file()),
-        Section::Global => ignore.save_global(&shared.paths),
+        Section::Pair => shared.pair_file().edit(edit),
+        Section::Global => IgnorePatterns::edit_global(&shared.paths, edit),
     };
-    report(shared, saved);
-}
-
-pub(super) fn report(shared: &mut Shared, saved: io::Result<()>) {
     match saved {
         Ok(()) => shared.rescan(),
         Err(error) => shared.show_toast(format!("Failed to save the pattern: {error}")),
@@ -76,28 +68,21 @@ impl IgnoreDialog {
     }
 
     fn start(&mut self, adding: bool, shared: &Shared) {
-        let text = if adding {
-            ""
-        } else {
-            patterns(shared, self.section)
-                .get(self.index)
-                .map_or("", String::as_str)
-        };
+        let old = (!adding)
+            .then(|| patterns(shared, self.section).get(self.index).cloned())
+            .flatten();
         self.edit = Some(Edit {
-            input: TextInput::new(text),
-            adding,
+            input: TextInput::new(old.clone().unwrap_or_default()),
+            old,
             error: None,
         });
     }
 
     fn delete(&mut self, shared: &mut Shared) {
-        if self.index >= patterns(shared, self.section).len() {
+        let Some(old) = patterns(shared, self.section).get(self.index).cloned() else {
             return;
-        }
-        let index = self.index;
-        save(shared, self.section, |list| {
-            list.remove(index);
-        });
+        };
+        save(shared, self.section, patterns::Edit::Remove(&old));
         let left = patterns(shared, self.section).len();
         match self.section {
             Section::Global if left == 0 => {
@@ -116,10 +101,7 @@ impl IgnoreDialog {
             return;
         };
         let pattern = edit.input.text().trim().to_owned();
-        let old = (!edit.adding)
-            .then(|| patterns(shared, self.section).get(self.index))
-            .flatten();
-        if pattern.is_empty() || old == Some(&pattern) {
+        if pattern.is_empty() || edit.old.as_ref() == Some(&pattern) {
             self.edit = None;
             return;
         }
@@ -127,16 +109,17 @@ impl IgnoreDialog {
             edit.error = Some(format!("Pattern \"{pattern}\" already exists"));
             return;
         }
-        let adding = edit.adding;
+        let old = edit.old.take();
         self.edit = None;
-        if adding {
-            self.index = patterns(shared, self.section).len();
+        let change = match &old {
+            Some(old) => patterns::Edit::Replace(old, &pattern),
+            None => patterns::Edit::Add(&pattern),
+        };
+        save(shared, self.section, change);
+        let list = patterns(shared, self.section);
+        if let Some(at) = list.iter().position(|known| *known == pattern) {
+            self.index = at;
         }
-        let index = self.index;
-        save(shared, self.section, |list| match list.get_mut(index) {
-            Some(current) => *current = pattern,
-            None => list.push(pattern),
-        });
     }
 
     /// The lines of one section, where the selected one landed and the one being typed in.
@@ -172,7 +155,7 @@ impl IgnoreDialog {
             let chosen = here && index == self.index;
             let start = lines.len();
             match edit {
-                Some(edit) if chosen && !edit.adding => {
+                Some(edit) if chosen && edit.old.is_some() => {
                     cursor = input_lines("Edit: ", edit, width, lines);
                 }
                 _ => {
@@ -189,7 +172,7 @@ impl IgnoreDialog {
                 focus = start..lines.len();
             }
         }
-        if let Some(edit) = edit.filter(|edit| edit.adding) {
+        if let Some(edit) = edit.filter(|edit| edit.old.is_none()) {
             let start = lines.len();
             cursor = input_lines("Add: ", edit, width, lines);
             focus = start..lines.len();

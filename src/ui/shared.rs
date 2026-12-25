@@ -281,7 +281,7 @@ impl Shared {
         }
         self.edited = true;
         self.config
-            .save(&self.paths)
+            .save(&before, &self.paths)
             .inspect_err(|error| self.show_toast(format!("Failed to save preferences: {error}")))
             .is_ok()
     }

@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 
 use super::ignore::{self, Section};
 use super::sheet::{self, Sheet};
+use crate::settings::Edit;
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
 
@@ -103,15 +104,11 @@ impl QuickIgnore {
         if exists(shared, &choice.pattern) {
             return;
         }
-        match choice.scope {
-            Scope::Pair => {
-                let saved = shared.pair_file().append(&choice.pattern);
-                ignore::report(shared, saved);
-            }
-            Scope::Global => ignore::save(shared, Section::Global, |list| {
-                list.push(choice.pattern.clone());
-            }),
-        }
+        let section = match choice.scope {
+            Scope::Pair => Section::Pair,
+            Scope::Global => Section::Global,
+        };
+        ignore::save(shared, section, Edit::Add(&choice.pattern));
     }
 }
 

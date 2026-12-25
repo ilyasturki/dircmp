@@ -1,9 +1,9 @@
 use std::io;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::{Paths, is_unreadable, read_json, write_json};
+use super::{Paths, is_unreadable, read_json, update_json};
 
 const FILE: &str = "keybindings.json";
 
@@ -26,15 +26,24 @@ impl Binding {
     fn from_json(value: Value) -> Option<Self> {
         match value {
             Value::Null => Some(Binding::Removed),
+            // An empty key is no key: read as one, it would start every sequence.
+            Value::String(key) if key.is_empty() => Some(Binding::Removed),
             Value::String(key) => Some(Binding::One(key)),
-            Value::Array(keys) => keys
-                .into_iter()
-                .map(|key| match key {
-                    Value::String(key) => Some(key),
-                    _ => None,
+            Value::Array(keys) => {
+                let mut keys: Vec<String> = keys
+                    .into_iter()
+                    .map(|key| match key {
+                        Value::String(key) => Some(key),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?;
+                let listed = keys.len();
+                keys.retain(|key| !key.is_empty());
+                Some(match keys.is_empty() && listed > 0 {
+                    true => Binding::Removed,
+                    false => Binding::Many(keys),
                 })
-                .collect::<Option<_>>()
-                .map(Binding::Many),
+            }
             _ => None,
         }
     }
@@ -68,13 +77,18 @@ impl Overrides {
             .then(|| format!("Default keys are used. Cannot read: {}", path.display()))
     }
 
-    pub fn save(&self, paths: &Paths) -> io::Result<()> {
-        let file: Map<String, Value> = self
+    /// Writes the actions named by `changed`, and leaves the rest of the file as it is.
+    pub fn save(&self, paths: &Paths, changed: &[&str]) -> io::Result<()> {
+        let changes = changed
+            .iter()
+            .map(|&id| (id.to_owned(), self.get(id).map(Binding::to_json)))
+            .collect();
+        let whole = self
             .0
             .iter()
             .map(|(id, binding)| (id.clone(), binding.to_json()))
             .collect();
-        write_json(&paths.config.join(FILE), file)
+        update_json(&paths.config.join(FILE), changes, whole)
     }
 
     pub fn get(&self, id: &str) -> Option<&Binding> {

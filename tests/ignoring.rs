@@ -1,4 +1,4 @@
-use dircmp::settings::{PairFile, Paths};
+use dircmp::settings::{Edit, PairFile, Paths};
 use dircmp::side::Sides;
 
 use crate::support::Sandbox;
@@ -122,7 +122,7 @@ fn byte_order_marks_do_not_lose_the_patterns_they_precede() {
         },
         Sides::new(&roots[0], &roots[1]),
     );
-    pair.append("c").unwrap();
+    pair.edit(Edit::Add("c")).unwrap();
     let mut pairs = std::fs::read_dir(sandbox.path("data/dircmp/pairs")).unwrap();
     let file = pairs.next().unwrap().unwrap().path();
     std::fs::write(&file, b"\xef\xbb\xbfc\n").unwrap();
