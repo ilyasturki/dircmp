@@ -297,6 +297,33 @@ fn an_action_left_without_a_key_is_listed_and_given_one() {
 }
 
 #[test]
+fn a_default_given_to_another_action_is_not_listed_even_after_a_reset() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        "config/dircmp/keybindings.json",
+        r#"{ "swapPanels": "zD", "toggleShowDates": "X" }"#,
+    );
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/or hide\r");
+    screen.wait_until("the key the user gave it", |shown| {
+        chosen(shown, "X *Show or hide modification dates")
+    });
+    screen.press("d");
+    screen.wait_until("unmarked, its default being taken", |shown| {
+        chosen(shown, " Show or hide modification dates")
+            && find(shown, "*Show or hide").is_none()
+    });
+    assert!(!screen.text().contains("zD"));
+    screen.press("/");
+    screen.press(&format!("{CLEAR}swap\r"));
+    screen.wait_until("the key still with the other action", |shown| {
+        chosen(shown, "zD *Swap left and right panels")
+    });
+}
+
+#[test]
 fn a_key_that_cannot_be_read_is_refused_with_the_reason() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(100, 30);

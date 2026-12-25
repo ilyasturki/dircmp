@@ -44,41 +44,102 @@ pub struct Shortcut {
 #[derive(Clone, Debug)]
 pub struct Keymap(Vec<Shortcut>);
 
+fn overlap(one: Mode, other: Mode) -> bool {
+    one == other || one == Mode::Universal || other == Mode::Universal
+}
+
+impl Shortcut {
+    fn rebind(&mut self, keys: Keys, label: String, binding: Binding) {
+        if !self.label.is_empty() {
+            self.label.clone_from(&label);
+        }
+        self.help_key = label;
+        self.binding = binding;
+        self.keys = keys;
+    }
+
+    // A default key that another action was given by the user is no longer this one's.
+    fn give_way(&mut self, keys: &[&str], chosen: &[(Mode, Keys)]) {
+        let taken = |key: &str, mode: Mode| {
+            let key = parse(&[key]).0;
+            chosen
+                .iter()
+                .any(|(theirs, keys)| overlap(*theirs, mode) && key.clash(keys))
+        };
+        // A universal key taken in one view only still works in the other, unlisted.
+        let views: &[Mode] = match self.mode {
+            Mode::Universal => &[Mode::Folder, Mode::File],
+            Mode::Folder => &[Mode::Folder],
+            Mode::File => &[Mode::File],
+        };
+        let kept: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| !taken(key, self.mode))
+            .collect();
+        if kept.len() == keys.len() {
+            return;
+        }
+        let working: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| !views.iter().all(|&view| taken(key, view)))
+            .collect();
+        // The help names some of the keys only: those of them that are left, else all that are.
+        let named = |key: &&str| {
+            let label = parse(&[key]).1;
+            self.help_key == label || self.help_key.split('/').any(|part| part == label)
+        };
+        let listed: Vec<&str> = kept.iter().copied().filter(named).collect();
+        let label = parse(if listed.is_empty() { &kept } else { &listed }).1;
+        let binding = Binding::Many(kept.into_iter().map(str::to_owned).collect());
+        self.rebind(parse(&working).0, label, binding);
+    }
+}
+
 impl Keymap {
     pub fn new(overrides: &Overrides) -> Self {
+        let mut chosen = Vec::new();
+        let mut shortcuts: Vec<(bool, &[&str], Shortcut)> = DEFAULTS
+            .iter()
+            .filter_map(|default| {
+                let mut shortcut = Shortcut {
+                    id: default.id,
+                    mode: default.mode,
+                    label: default.label.to_owned(),
+                    description: default.description,
+                    help: default.help,
+                    help_key: default.help_key.to_owned(),
+                    binding: match default.keys {
+                        [key] => Binding::One((*key).to_owned()),
+                        keys => Binding::Many(keys.iter().map(|&key| key.to_owned()).collect()),
+                    },
+                    command: default.command,
+                    keys: parse(default.keys).0,
+                };
+                let Some(binding) = overrides.get(default.id) else {
+                    return Some((false, default.keys, shortcut));
+                };
+                let (keys, label) = match binding {
+                    Binding::Removed => return None,
+                    Binding::One(key) => parse(std::slice::from_ref(key)),
+                    Binding::Many(keys) => parse(keys),
+                };
+                chosen.push((default.mode, keys.clone()));
+                shortcut.rebind(keys, label, binding.clone());
+                Some((true, default.keys, shortcut))
+            })
+            .collect();
+        // Stable: the user's own come first, each group in the table's order.
+        shortcuts.sort_by_key(|(own, ..)| !own);
         Self(
-            DEFAULTS
-                .iter()
-                .filter_map(|default| {
-                    let mut shortcut = Shortcut {
-                        id: default.id,
-                        mode: default.mode,
-                        label: default.label.to_owned(),
-                        description: default.description,
-                        help: default.help,
-                        help_key: default.help_key.to_owned(),
-                        binding: match default.keys {
-                            [key] => Binding::One((*key).to_owned()),
-                            keys => Binding::Many(keys.iter().map(|&key| key.to_owned()).collect()),
-                        },
-                        command: default.command,
-                        keys: parse(default.keys).0,
-                    };
-                    let Some(binding) = overrides.get(default.id) else {
-                        return Some(shortcut);
-                    };
-                    let (keys, label) = match binding {
-                        Binding::Removed => return None,
-                        Binding::One(key) => parse(std::slice::from_ref(key)),
-                        Binding::Many(keys) => parse(keys),
-                    };
-                    if !shortcut.label.is_empty() {
-                        shortcut.label.clone_from(&label);
+            shortcuts
+                .into_iter()
+                .map(|(own, defaults, mut shortcut)| {
+                    if !own {
+                        shortcut.give_way(defaults, &chosen);
                     }
-                    shortcut.help_key = label;
-                    shortcut.binding = binding.clone();
-                    shortcut.keys = keys;
-                    Some(shortcut)
+                    shortcut
                 })
                 .collect(),
         )
@@ -103,11 +164,9 @@ impl Keymap {
             Binding::One(key) => parse(std::slice::from_ref(key)).0,
             Binding::Many(keys) => parse(keys).0,
         };
-        self.0.iter().find(|other| {
-            other.id != id
-                && (other.mode == mode || other.mode == Mode::Universal || mode == Mode::Universal)
-                && keys.clash(&other.keys)
-        })
+        self.0
+            .iter()
+            .find(|other| other.id != id && overlap(other.mode, mode) && keys.clash(&other.keys))
     }
 
     pub fn hints(&self, ids: &[&str]) -> Vec<String> {
@@ -228,6 +287,73 @@ mod tests {
         assert_eq!(read('q', Mode::File), Some(Command::CloseFile));
         assert_eq!(read('?', Mode::File), Some(Command::OpenHelp));
         assert_eq!(read('w', Mode::Folder), None);
+    }
+
+    #[test]
+    fn a_key_the_user_chose_wins_over_another_default_whatever_the_order() {
+        let chose = |id: &str, key: &str| {
+            let mut overrides = Overrides::default();
+            overrides.set(id, Binding::One(key.to_owned()));
+            Keymap::new(&overrides)
+        };
+        let read = |keymap: &Keymap, keys: &str, mode| {
+            let mut reader = ShortcutReader::default();
+            let now = Instant::now();
+            keys.chars()
+                .filter_map(|key| reader.read(press(key), mode, keymap, now))
+                .last()
+        };
+
+        let swapped = chose("swapPanels", "zD");
+        assert_eq!(
+            read(&swapped, "zD", Mode::Folder),
+            Some(Command::SwapPanels)
+        );
+        assert_eq!(swapped.help_key("toggleShowDates"), "");
+
+        let wrapped = chose("fileDiffToggleWrap", "y");
+        assert_eq!(
+            read(&wrapped, "y", Mode::File),
+            Some(Command::ToggleDiffWrap)
+        );
+        assert_eq!(wrapped.help_key("fileDiffYankHunk"), "");
+        assert_eq!(read(&wrapped, "y", Mode::Folder), Some(Command::YankPath));
+        assert_eq!(wrapped.help_key("yankPath"), "y");
+
+        let helped = chose("showHelp", "h");
+        for mode in [Mode::Folder, Mode::File] {
+            assert_eq!(read(&helped, "h", mode), Some(Command::OpenHelp));
+        }
+        assert_eq!(helped.help_key("collapse"), "←");
+        assert_eq!(helped.help_key("fileDiffScrollLeft"), "←");
+
+        // A single key would never arrive past the sequences it starts.
+        let z = chose("delete", "z");
+        assert_eq!(read(&z, "z", Mode::Folder), Some(Command::Delete));
+        assert_eq!(z.help_key("viewportCenter"), "");
+
+        let longer = chose("delete", "]cx");
+        assert_eq!(read(&longer, "]cx", Mode::Folder), Some(Command::Delete));
+        assert_eq!(longer.help_key("nextDiff"), "");
+
+        let refreshless = chose("delete", "r");
+        assert_eq!(read(&refreshless, "r", Mode::Folder), Some(Command::Delete));
+        assert_eq!(read(&refreshless, "r", Mode::File), Some(Command::Refresh));
+        assert_eq!(refreshless.help_key("refresh"), "");
+    }
+
+    #[test]
+    fn two_keys_the_user_chose_keep_the_order_of_the_table() {
+        let mut overrides = Overrides::default();
+        overrides.set("yankPath", Binding::One("x".to_owned()));
+        overrides.set("delete", Binding::One("x".to_owned()));
+        let keymap = Keymap::new(&overrides);
+
+        let read =
+            ShortcutReader::default().read(press('x'), Mode::Folder, &keymap, Instant::now());
+
+        assert_eq!(read, Some(Command::YankPath));
+        assert_eq!(keymap.help_key("delete"), "x");
     }
 
     #[test]
