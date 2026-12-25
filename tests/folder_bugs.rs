@@ -666,19 +666,19 @@ fn the_editor_and_the_clipboard_refuse_the_side_that_lacks_the_entry() {
 }
 
 #[test]
-fn a_key_already_taken_is_refused_by_the_keybindings_editor() {
+fn a_key_already_taken_is_refused_by_the_keybindings_dialog() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(120, 35);
     screen.wait_for("(empty)");
 
     screen.press("K");
-    screen.wait_for("Edit Keybindings");
-    screen.press(ENTER);
+    screen.wait_for("Keybindings");
+    screen.press("e");
     screen.press("\x7f");
     screen.press("j");
     screen.press(ENTER);
 
-    screen.wait_for("Move cursor down");
+    screen.wait_for("is taken: Move cursor");
     assert!(
         !read(&sandbox, "config/dircmp/keybindings.json").contains("\"j\""),
         "{}",
@@ -694,8 +694,8 @@ fn an_unreadable_keybindings_file_is_said_and_kept_aside_before_being_replaced()
     screen.wait_for("keybindings.json");
 
     screen.press("K");
-    screen.wait_for("Edit Keybindings");
-    screen.press(ENTER);
+    screen.wait_for("Keybindings");
+    screen.press("e");
     screen.press("\x7f\x7f\x7f");
     screen.press("Z");
     screen.press(ENTER);

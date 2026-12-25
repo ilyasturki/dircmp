@@ -1,7 +1,6 @@
 mod confirm_delete;
 mod context_menu;
 mod filter;
-mod help;
 mod ignore;
 mod keybindings;
 mod preferences;
@@ -24,10 +23,9 @@ pub use sort::SortDialog;
 pub fn open(command: Command, shared: &Shared) -> Option<Box<dyn View>> {
     Some(match command {
         Command::OpenReleaseNotes => Box::new(release_notes::ReleaseNotes::default()),
-        Command::OpenHelp => Box::new(help::Help::default()),
-        Command::OpenKeybindings => Box::new(keybindings::Keybindings::new(Overrides::load(
-            &shared.paths,
-        ))),
+        Command::OpenHelp | Command::OpenKeybindings => Box::new(keybindings::Keybindings::new(
+            Overrides::load(&shared.paths),
+        )),
         Command::OpenPreferences => Box::new(preferences::Preferences::default()),
         Command::OpenIgnore => Box::new(ignore::IgnoreDialog::default()),
         _ => return None,

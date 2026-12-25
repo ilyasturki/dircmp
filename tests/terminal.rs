@@ -313,7 +313,7 @@ fn a_large_paste_never_hangs_a_text_field() {
         ("Ia", "Add:"),
         ("?/", "/"),
         ("n/", "/"),
-        ("K\r", "save"),
+        ("?e", "save"),
         (",\r", "Date locale:"),
     ] {
         let screen = sandbox.open(100, 30);

@@ -210,7 +210,7 @@ fn the_dialogs_that_take_text_draw_at_any_size() {
     let editing: [(Command, Vec<KeyCode>); 3] = [
         (
             Command::OpenKeybindings,
-            std::iter::once(KeyCode::Enter)
+            std::iter::once(KeyCode::Char('e'))
                 .chain(typed(&long))
                 .collect(),
         ),

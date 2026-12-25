@@ -5,34 +5,46 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
+use crate::command::Command;
 use crate::settings::{Binding, Keymap, Mode, Overrides, validate};
 use crate::ui::input::TextInput;
-use crate::ui::{Action, Canvas, Context, View};
+use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
+
+const WIDTH: u16 = 44;
 
 struct Entry {
     id: &'static str,
     mode: Mode,
     help: &'static str,
-    default: Binding,
+    command: Command,
 }
 
 pub struct Keybindings {
     entries: Vec<Entry>,
     overrides: Overrides,
+    /// The entries the search left, kept through an edit so that no line moves.
+    found: Vec<usize>,
     cursor: usize,
     first: usize,
     page: usize,
     offset: usize,
     pending_g: bool,
+    query: String,
+    search: Option<TextInput>,
     edit: Option<TextInput>,
     error: Option<String>,
 }
 
+fn shown_keys(keymap: &Keymap, id: &str) -> String {
+    text::escape(keymap.help_key(id)).into_owned()
+}
+
 impl Keybindings {
     pub fn new(overrides: Overrides) -> Self {
+        // The defaults name every action, those whose keys were removed too.
         let defaults = Keymap::new(&Overrides::default());
-        let entries = Mode::ALL
+        let entries: Vec<Entry> = Mode::ALL
             .into_iter()
             .flat_map(|mode| {
                 defaults
@@ -43,10 +55,11 @@ impl Keybindings {
                 id: shortcut.id,
                 mode: shortcut.mode,
                 help: shortcut.help,
-                default: shortcut.binding.clone(),
+                command: shortcut.command,
             })
             .collect();
         Self {
+            found: (0..entries.len()).collect(),
             entries,
             overrides,
             cursor: 0,
@@ -54,16 +67,30 @@ impl Keybindings {
             page: 1,
             offset: 0,
             pending_g: false,
+            query: String::new(),
+            search: None,
             edit: None,
             error: None,
         }
     }
 
-    fn keys(&self, entry: &Entry) -> String {
-        self.overrides
-            .get(entry.id)
-            .unwrap_or(&entry.default)
-            .text()
+    fn chosen(&self) -> Option<&Entry> {
+        self.entries.get(*self.found.get(self.cursor)?)
+    }
+
+    fn filter(&mut self, query: String, keymap: &Keymap) {
+        let wanted = query.to_lowercase();
+        self.found = (0..self.entries.len())
+            .filter(|&index| {
+                let entry = &self.entries[index];
+                shown_keys(keymap, entry.id)
+                    .to_lowercase()
+                    .contains(&wanted)
+                    || entry.help.to_lowercase().contains(&wanted)
+            })
+            .collect();
+        self.query = query;
+        (self.cursor, self.first) = (0, 0);
     }
 
     fn save(&mut self, context: &mut Context) {
@@ -75,9 +102,10 @@ impl Keybindings {
     }
 
     fn submit(&mut self, context: &mut Context) {
-        let (Some(input), Some(entry)) = (&self.edit, self.entries.get(self.cursor)) else {
+        let (Some(input), Some(entry)) = (&self.edit, self.chosen()) else {
             return;
         };
+        let (id, mode) = (entry.id, entry.mode);
         let typed = input.text().trim();
         if typed.is_empty() {
             self.edit = None;
@@ -99,25 +127,33 @@ impl Keybindings {
             return;
         }
         // Keys the action already has may overlap others by default: only new ones are refused.
-        let held = listed(self.overrides.get(entry.id).unwrap_or(&entry.default));
-        let added: Vec<String> = listed(&binding)
+        let held = self
+            .bound(id, &context.shared.keymap)
+            .map(listed)
+            .unwrap_or_default();
+        let taken = listed(&binding)
             .into_iter()
             .filter(|key| !held.contains(key))
-            .collect();
-        let taken = added.iter().find_map(|key| {
-            context
-                .shared
-                .keymap
-                .conflict(entry.id, entry.mode, &Binding::One(key.clone()))
-                .map(|other| format!("\"{key}\" is taken: {}", other.help))
-        });
+            .find_map(|key| {
+                context
+                    .shared
+                    .keymap
+                    .conflict(id, mode, &Binding::One(key.clone()))
+                    .map(|other| format!("\"{key}\" is taken: {}", other.help))
+            });
         if taken.is_some() {
             self.error = taken;
             return;
         }
-        self.overrides.set(entry.id, binding);
+        self.overrides.set(id, binding);
         self.edit = None;
         self.save(context);
+    }
+
+    fn bound<'a>(&'a self, id: &str, keymap: &'a Keymap) -> Option<&'a Binding> {
+        self.overrides
+            .get(id)
+            .or_else(|| keymap.get(id).map(|shortcut| &shortcut.binding))
     }
 }
 
@@ -131,104 +167,178 @@ fn listed(binding: &Binding) -> Vec<String> {
 
 impl View for Keybindings {
     fn draw(&mut self, canvas: &mut Canvas) {
-        let modes: Vec<Mode> = self.entries.iter().map(|entry| entry.mode).collect();
-        let rows = usize::from(canvas.area.height);
-        let room = rows
-            .saturating_sub(12 + sheet::group_count(&modes) * 2)
-            .max(1);
-        let scrolls = self.entries.len() > room;
-        self.page = if scrolls { (room - 1).max(1) } else { room };
-        self.first = self
-            .first
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(self.page));
-
-        let keys: Vec<String> = self
-            .entries
+        let modes: Vec<Mode> = self
+            .found
             .iter()
-            .map(|entry| text::escape(&self.keys(entry)).into_owned())
+            .map(|&index| self.entries[index].mode)
             .collect();
-        let help_width = self.entries.iter().map(|e| e.help.len()).max().unwrap_or(0);
-        let key_width = keys.iter().map(|key| text::width(key)).max().unwrap_or(0);
-        let wanted = (3 + help_width + key_width + 6).max(55);
-        let box_width = wanted.min(usize::from(canvas.area.width.saturating_sub(4)));
-        let width = box_width.saturating_sub(6);
-        let arrow = |arrow: &str| {
-            let pad = width.div_ceil(2).saturating_sub(1);
-            Line::styled(format!("{}{arrow}", " ".repeat(pad)), theme::dim())
+        let width = usize::from(WIDTH.min(canvas.area.width.saturating_sub(6)));
+
+        let listing: &[&str] = if self.search.is_some() {
+            &["<enter>: done", "esc: clear"]
+        } else {
+            &["<enter>: run", "e: edit", "d: reset", "q: close"]
         };
-
-        let typed_at = Cell::new(None);
-        let (mut body, mut focus) =
-            sheet::grouped(&modes, self.first, self.page, self.cursor, |index| {
-                let entry = &self.entries[index];
-                if let Some(input) = self.edit.as_ref().filter(|_| index == self.cursor) {
-                    let label = Span::styled(
-                        format!("{}: ", entry.help),
-                        Style::new().add_modifier(Modifier::BOLD),
-                    );
-                    let (lines, cursor) = input.lines(label, width.max(1));
-                    typed_at.set(Some(cursor));
-                    return lines;
-                }
-                let marker = if self.overrides.get(entry.id).is_some() {
-                    "*"
-                } else {
-                    " "
-                };
-                let key = &keys[index];
-                let used = 1 + entry.help.len() + text::width(key) + 1;
-                let gap = " ".repeat(width.saturating_sub(used).max(1));
-                let line = Line::from(vec![
-                    format!("{marker}{}{gap}", entry.help).into(),
-                    Span::styled(key.clone(), Style::new().fg(theme::KEYBINDING_KEY)),
-                    " ".into(),
-                ]);
-                vec![if index == self.cursor {
-                    line.style(Modifier::REVERSED)
-                } else {
-                    line
-                }]
-            });
-        if let Some(error) = &self.error {
-            let at = focus.end;
-            let lines = text::wrap(&text::escape(error), width.max(1), "");
-            focus.end += lines.len();
-            body.splice(
-                at..at,
-                lines
-                    .into_iter()
-                    .map(|line| Line::styled(line, Style::new().fg(theme::ERROR_TEXT))),
-            );
-        }
-        if scrolls && self.first > 0 {
-            body.insert(0, arrow("▲"));
-            focus = focus.start + 1..focus.end + 1;
-        }
-        if scrolls && self.first + self.page < self.entries.len() {
-            body.push(arrow("▼"));
-        }
-
-        let cursor = typed_at.get().filter(|_| self.error.is_none());
-        let cursor = cursor.map(|line| focus.start + line);
-        let mut footer = Vec::new();
-        let hints: &[&str] = if self.edit.is_some() {
+        let mut footer = sheet::hints(listing, width.max(1));
+        let rows = usize::from(canvas.area.height);
+        // Sized for the list's own hints, so that editing never scrolls the chosen line away.
+        self.page = rows
+            .saturating_sub(11 + footer.len() + sheet::group_count(&modes) * 2)
+            .max(1)
+            .min(self.entries.len());
+        if self.edit.is_some() {
             let format = "Format: key, ctrl+key, sequence (gg), or comma-separated (k, up)";
-            footer.push(Line::default());
+            footer = vec![Line::default()];
             footer.extend(
                 text::wrap(format, width.max(1), "")
                     .into_iter()
                     .map(|line| Line::styled(line, theme::dim())),
             );
-            &["<enter>: save", "esc: cancel"]
-        } else {
-            &["<enter>: edit", "d: reset", "esc: close"]
+            footer.extend(sheet::hints(
+                &["<enter>: save", "esc: cancel"],
+                width.max(1),
+            ));
+        }
+        self.cursor = self.cursor.min(self.found.len().saturating_sub(1));
+
+        let keys: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| shown_keys(&canvas.shared.keymap, entry.id))
+            .collect();
+        let key_width = keys
+            .iter()
+            .map(|key| text::width(key))
+            .max()
+            .unwrap_or(0)
+            .min((width / 2).max(1));
+        let room = width.saturating_sub(key_width + 2).max(1);
+        let wrapped: Vec<(Vec<String>, Vec<String>)> = self
+            .found
+            .iter()
+            .map(|&index| {
+                (
+                    text::wrap(&keys[index], key_width.max(1), ""),
+                    text::wrap(self.entries[index].help, room, ""),
+                )
+            })
+            .collect();
+        let height = |(key, help): &(Vec<String>, Vec<String>)| key.len().max(help.len());
+        let lines = |rows: &[(Vec<String>, Vec<String>)]| rows.iter().map(height).sum::<usize>();
+        self.first = self.first.min(self.cursor);
+        while self.first < self.cursor && lines(&wrapped[self.first..=self.cursor]) > self.page {
+            self.first += 1;
+        }
+        let mut used = 0;
+        let fitting = wrapped[self.first..]
+            .iter()
+            .take_while(|row| {
+                used += height(row);
+                used <= self.page
+            })
+            .count();
+        let count = fitting
+            .max(self.cursor + 1 - self.first)
+            .min(wrapped.len() - self.first);
+
+        let header = match &self.search {
+            Some(input) => {
+                let slash = Span::styled("/", Style::new().fg(theme::SEARCH_PREFIX));
+                let most = usize::from(widgets::dialog_room(canvas.area).height / 2);
+                let mut header = input.lines_within(slash, width.max(1), most.max(1));
+                let count = Span::styled(
+                    format!(" {}/{}", self.found.len(), self.entries.len()),
+                    theme::dim(),
+                );
+                match header.last_mut() {
+                    Some(line) if line.width() + count.width() <= width => line.push_span(count),
+                    _ => header.push(count.into()),
+                }
+                header
+            }
+            None if self.query.is_empty() => vec![Line::default()],
+            None => vec![Line::styled(
+                format!(
+                    "/{} ({}/{})",
+                    text::escape(&self.query),
+                    self.found.len(),
+                    self.entries.len()
+                ),
+                theme::dim(),
+            )],
         };
-        footer.extend(sheet::hints(hints, width.max(1)));
+
+        let typed_at = Cell::new(None);
+        // What the field takes beyond the line it replaces.
+        let grown = Cell::new(0);
+        let (mut body, mut focus) = sheet::grouped(&modes, self.first, count, self.cursor, |row| {
+            let entry = &self.entries[self.found[row]];
+            if let Some(input) = self.edit.as_ref().filter(|_| row == self.cursor) {
+                let label = Span::styled(
+                    format!("{}: ", entry.help),
+                    Style::new().add_modifier(Modifier::BOLD),
+                );
+                let (field, cursor) = input.lines(label, width.max(1));
+                typed_at.set(Some(cursor));
+                grown.set(field.len().saturating_sub(height(&wrapped[row])));
+                return field;
+            }
+            let marker = if self.overrides.get(entry.id).is_some() {
+                "*"
+            } else {
+                " "
+            };
+            let (key, help) = &wrapped[row];
+            (0..height(&wrapped[row]))
+                .map(|at| {
+                    let key = key.get(at).map_or("", String::as_str);
+                    let pad = " ".repeat(key_width.saturating_sub(text::width(key)));
+                    let help = help.get(at).map_or("", String::as_str);
+                    let rest = " ".repeat(room.saturating_sub(text::width(help)));
+                    let marker = if at == 0 { marker } else { " " };
+                    let line = Line::from(vec![
+                        Span::styled(
+                            format!("{pad}{key} "),
+                            Style::new().fg(theme::KEYBINDING_KEY),
+                        ),
+                        format!("{marker}{help}{rest}").into(),
+                    ]);
+                    if row == self.cursor {
+                        line.style(Modifier::REVERSED)
+                    } else {
+                        line
+                    }
+                })
+                .collect()
+        });
+        if let Some(error) = &self.error {
+            let at = focus.end;
+            let message = text::wrap(&text::escape(error), width.max(1), "");
+            focus.end += message.len();
+            grown.set(grown.get() + message.len());
+            body.splice(
+                at..at,
+                message
+                    .into_iter()
+                    .map(|line| Line::styled(line, Style::new().fg(theme::ERROR_TEXT))),
+            );
+        }
+        if self.found.is_empty() {
+            body.push(Line::styled("No matches", theme::dim()));
+        }
+        // The box keeps its height while the search narrows the list.
+        let shown = lines(&wrapped[self.first..self.first + count]).max(1);
+        body.extend(std::iter::repeat_n(
+            Line::default(),
+            self.page.saturating_sub(shown + grown.get()),
+        ));
+
+        let cursor = typed_at.get().filter(|_| self.error.is_none());
+        let cursor = cursor.map(|line| focus.start + line);
         Sheet {
-            title: "Edit Keybindings".to_owned(),
-            width: Some(u16::try_from(width).unwrap_or(u16::MAX)),
-            header: Vec::new(),
+            title: "Keybindings".to_owned(),
+            width: Some(WIDTH),
+            header,
             body,
             footer,
             focus,
@@ -237,11 +347,16 @@ impl View for Keybindings {
         .draw(canvas, &mut self.offset);
     }
 
-    fn paste(&mut self, text: &str, _context: &mut Context) {
-        if let Some(input) = &mut self.edit
+    fn paste(&mut self, text: &str, context: &mut Context) {
+        if let Some(input) = &mut self.edit {
+            if input.paste(text) {
+                self.error = None;
+            }
+        } else if let Some(input) = &mut self.search
             && input.paste(text)
         {
-            self.error = None;
+            let query = input.text().to_owned();
+            self.filter(query, &context.shared.keymap);
         }
     }
 
@@ -257,21 +372,48 @@ impl View for Keybindings {
             }
             return;
         }
-        if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
-            self.cursor = sheet::moved(self.cursor, self.entries.len(), motion, self.page);
+        if let Some(input) = &mut self.search {
+            match key.code {
+                KeyCode::Enter => self.search = None,
+                KeyCode::Esc => {
+                    self.search = None;
+                    self.filter(String::new(), &context.shared.keymap);
+                }
+                _ => {
+                    if input.key(key) {
+                        let query = input.text().to_owned();
+                        self.filter(query, &context.shared.keymap);
+                    }
+                }
+            }
             return;
         }
-        let Some(entry) = self.entries.get(self.cursor) else {
+        if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
+            self.cursor = sheet::moved(self.cursor, self.found.len(), motion, self.page);
             return;
-        };
+        }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => context.push(Action::Close),
-            KeyCode::Enter => self.edit = Some(TextInput::new(self.keys(entry))),
-            KeyCode::Char('d')
-                if key.modifiers.is_empty() && self.overrides.get(entry.id).is_some() =>
-            {
-                self.overrides.reset(entry.id);
-                self.save(context);
+            KeyCode::Esc | KeyCode::Char('?' | 'q') => context.push(Action::Close),
+            KeyCode::Char('/') => self.search = Some(TextInput::new(&self.query)),
+            KeyCode::Enter => {
+                if let Some(entry) = self.chosen() {
+                    context.push(Action::Close);
+                    context.push(Action::Command(entry.command));
+                }
+            }
+            KeyCode::Char('e') if key.modifiers.is_empty() => {
+                if let Some(entry) = self.chosen() {
+                    let keys = self.bound(entry.id, &context.shared.keymap);
+                    self.edit = Some(TextInput::new(keys.map(Binding::text).unwrap_or_default()));
+                }
+            }
+            KeyCode::Char('d') if key.modifiers.is_empty() => {
+                if let Some(id) = self.chosen().map(|entry| entry.id)
+                    && self.overrides.get(id).is_some()
+                {
+                    self.overrides.reset(id);
+                    self.save(context);
+                }
             }
             _ => {}
         }

@@ -587,9 +587,9 @@ pub(super) const DEFAULTS: &[Default] = &[
     Default {
         id: "editKeybindings",
         mode: Mode::Universal,
-        label: "K",
+        label: "",
         description: "edit keybindings",
-        help: "Open keybindings editor",
+        help: "Edit keybindings",
         keys: &["K"],
         help_key: "K",
         command: Command::OpenKeybindings,
@@ -617,7 +617,6 @@ pub const FOLDER_HINTS: &[&str] = &[
     "openInEditor",
     "preferences",
     "showHelp",
-    "editKeybindings",
     "releaseNotes",
 ];
 
@@ -631,6 +630,5 @@ pub const FILE_HINTS: &[&str] = &[
     "refresh",
     "preferences",
     "showHelp",
-    "editKeybindings",
     "releaseNotes",
 ];

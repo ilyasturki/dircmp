@@ -164,7 +164,7 @@ dircmp ./local-dir myremote:path
 
 ## Keybindings
 
-All keybindings are customizable via `~/.config/dircmp/keybindings.json` or the in-app editor (`K`). Press `?` in the app to see the live list grouped by mode.
+All keybindings are customizable via `~/.config/dircmp/keybindings.json` or in the app: `?` lists every action by mode, `e` changes the keys of the chosen one and `d` puts its default back.
 
 ### Universal
 
@@ -177,7 +177,7 @@ Works everywhere.
 | `r`         | Refresh comparison      |
 | `u` / `U`   | Undo / redo             |
 | `,`         | Open preferences        |
-| `K`         | Open keybindings editor |
+| `K`         | Edit keybindings        |
 | `?`         | Show all keybindings    |
 | `n`         | Show release notes      |
 

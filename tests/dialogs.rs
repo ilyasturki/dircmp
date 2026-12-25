@@ -95,7 +95,7 @@ fn a_rebound_key_acts_at_once_and_outlives_the_app() {
 
     screen.press("K");
     screen.wait_for("Focus left panel");
-    screen.press("\r");
+    screen.press("e");
     screen.wait_for("esc: cancel");
     screen.press(&format!("{CLEAR}x\r"));
     screen.wait_for("d: reset");
@@ -197,6 +197,92 @@ fn help_wraps_a_long_description() {
     screen.wait_for("diff them");
 }
 
+fn chosen(screen: &vt100::Screen, row: &str) -> bool {
+    find(screen, row).is_some_and(|(line, column)| screen.cell(line, column).unwrap().inverse())
+}
+
+#[test]
+fn the_dialog_edits_a_key_in_place_and_resets_it_keeping_the_search_and_the_line() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(200, 30);
+    screen.wait_for("?: keybindings");
+    assert!(!screen.text().contains("K: edit keybindings"));
+
+    screen.press("?");
+    screen.wait_for("<enter>: run | e: edit | d: reset | q: close");
+    screen.press("/panel\rj");
+    screen.wait_until("the second match chosen", |shown| {
+        chosen(shown, "L  Focus right panel")
+    });
+
+    screen.press("e");
+    screen.wait_for("Format: key, ctrl+key");
+    screen.press(&format!("{CLEAR}x, ctrl+l\r"));
+    screen.wait_until("the new keys, marked, on the line still chosen", |shown| {
+        chosen(shown, "x/Ctrl+l *Focus right panel")
+            && find(shown, "/panel (").is_some()
+            && find(shown, "Format:").is_none()
+    });
+    assert!(
+        std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json"))
+            .unwrap()
+            .contains("ctrl+l")
+    );
+
+    screen.press("d");
+    screen.wait_until("the default back, unmarked", |shown| {
+        chosen(shown, "L  Focus right panel") && find(shown, "/panel (").is_some()
+    });
+}
+
+#[test]
+fn an_action_left_without_a_key_is_listed_and_given_one() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        "config/dircmp/keybindings.json",
+        r#"{ "swapPanels": null }"#,
+    );
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/swap\r");
+    screen.wait_until("the action, marked, with no key", |shown| {
+        chosen(shown, "*Swap left and right panels") && find(shown, "zs *Swap").is_none()
+    });
+    screen.press("e");
+    screen.wait_for("Swap left and right panels:");
+    screen.press("X\r");
+    screen.wait_until("its key", |shown| {
+        chosen(shown, "X *Swap left and right panels")
+    });
+}
+
+#[test]
+fn a_key_that_cannot_be_read_is_refused_with_the_reason() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?e");
+    screen.wait_for("esc: cancel");
+    screen.press(&format!("{CLEAR}Alt+x\r"));
+    screen.wait_for("Unknown modifier \"alt\"");
+    screen.press(ESCAPE);
+    screen.wait_until("the list unchanged", |shown| {
+        find(shown, "Unknown modifier").is_none() && chosen(shown, "H  Focus left panel")
+    });
+}
+
+#[test]
+fn enter_in_the_dialog_runs_the_chosen_action() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/preferences\r\r");
+    screen.wait_for("Show help hints");
+}
+
 #[test]
 fn a_long_entry_in_a_text_field_shows_all_of_it_and_the_cursor() {
     let sandbox = Sandbox::new();
@@ -224,7 +310,7 @@ fn a_text_taller_than_its_dialog_follows_the_cursor() {
     sandbox.write("left/a.txt", "x");
     let typed: String = (0..100).map(|number| format!("{number:03}")).collect();
     let (columns, rows) = (40, 8);
-    for open in ["Ia", ",\r", "K\r", "?/", "n/"] {
+    for open in ["Ia", ",\r", "?e", "?/", "n/"] {
         let screen = sandbox.open(columns, rows);
         screen.wait_for("a.txt");
         screen.press(open);

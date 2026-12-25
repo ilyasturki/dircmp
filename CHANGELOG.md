@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `?` and `K` open the same keybindings dialog: it runs the chosen action with Enter, changes its keys with `e` and puts its default back with `d`
+- The status bar no longer hints at `K`
+
+### Fixed
+
+- An action whose keys were removed is still listed, so it can be given one again
+
 ## [1.6.0] - 2026-12-24
 
 dircmp is rewritten in Rust as a single native program. Keys, settings, ignore files, commands and exit codes are those of 1.5.2.
