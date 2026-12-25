@@ -305,6 +305,59 @@ fn a_session_killed_while_it_moves_files_is_recovered_by_the_next_start() {
 }
 
 #[test]
+fn a_dead_session_whose_number_another_program_took_is_announced() {
+    let mut sandbox = Sandbox::new();
+    let (_elsewhere, trash) = trash_on_another_disk(&mut sandbox);
+    sandbox.write("left/d/z", "z");
+    pause_at(&mut sandbox, "/z");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("d/");
+    screen.press("d");
+    screen.wait_for("Cancel (n)");
+    screen.press("y");
+    wait_for_the_pause(&sandbox, &screen);
+    kill(&mut screen);
+    let dead = fs::read_dir(&trash).unwrap().next().unwrap().unwrap();
+    let dead = dead.file_name().into_string().unwrap();
+    let (_, started) = dead.split_once('-').unwrap();
+    let taken = format!("{}-{started}", std::process::id());
+    fs::rename(trash.join(&dead), trash.join(&taken)).unwrap();
+
+    sandbox.set("PAUSE_AT", "");
+    let screen = sandbox.open(100, 24);
+
+    screen.wait_for("Recovered from an interrupted session: ");
+    assert_eq!(
+        recovered(&trash),
+        [trash.join(format!("recovered-{taken}"))]
+    );
+}
+
+#[test]
+fn a_session_at_work_is_left_alone_by_another_start() {
+    let mut sandbox = Sandbox::new();
+    let (_elsewhere, trash) = trash_on_another_disk(&mut sandbox);
+    sandbox.write("left/d/z", "z");
+    pause_at(&mut sandbox, "/z");
+    let first = sandbox.open(100, 24);
+    first.wait_for("d/");
+    first.press("d");
+    first.wait_for("Cancel (n)");
+    first.press("y");
+    wait_for_the_pause(&sandbox, &first);
+
+    sandbox.set("PAUSE_AT", "");
+    let mut second = sandbox.open(100, 24);
+    second.wait_for("Scanned in");
+    second.press("q");
+    second.wait_exit();
+    assert_eq!(recovered(&trash), [PathBuf::new(); 0]);
+    sandbox.write("pause.go", "");
+
+    first.wait_for("0 diffs");
+}
+
+#[test]
 fn a_failed_undo_is_forgotten_once_undoing_again_succeeds() {
     if can_mount() {
         passes_as_its_own_root("trash::a_failed_undo_then_done_again");

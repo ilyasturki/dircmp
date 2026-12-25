@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +19,9 @@ use crate::text;
 const IDLE: &str = "idle";
 const BUSY: &str = "busy";
 const KEPT: &str = "kept";
+// Written in that file once its session holds a lock on it.
+#[cfg(unix)]
+const LOCKED: &[u8] = b"locked";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -43,6 +48,8 @@ struct Session {
     mark: &'static str,
     // Something a message named could not leave it.
     is_kept: bool,
+    #[cfg(unix)]
+    _lock: File,
 }
 
 impl Session {
@@ -87,14 +94,20 @@ impl Trash {
                     .as_millis();
                 let name = format!("{}-{started}", std::process::id());
                 let path = self.root.join(&name);
-                create_private(&path)
+                let mark = create_private(&path)
                     .and_then(|()| File::create(path.join(IDLE)))
                     .map_err(|error| failed(&path, &error))?;
+                #[cfg(unix)]
+                claim(&mark);
+                #[cfg(not(unix))]
+                drop(mark);
                 Session {
                     path,
                     name,
                     mark: IDLE,
                     is_kept: false,
+                    #[cfg(unix)]
+                    _lock: mark,
                 }
             }
         };
@@ -281,7 +294,7 @@ fn purge_orphans(root: &Path) -> Vec<PathBuf> {
             process.parse::<i32>().ok()
         });
         let session = root.join(&name);
-        if !owner.is_some_and(|process| is_orphan(process, &session)) || session.join(KEPT).exists()
+        if !owner.is_some_and(|process| has_died(process, &session)) || session.join(KEPT).exists()
         {
             continue;
         }
@@ -305,6 +318,37 @@ fn purge_orphans(root: &Path) -> Vec<PathBuf> {
         }
     }
     interrupted
+}
+
+// The lock goes with the process that took it, whose number may since be another program's.
+#[cfg(unix)]
+fn claim(mut mark: &File) {
+    use rustix::fs::{FlockOperation, flock};
+
+    if flock(mark, FlockOperation::NonBlockingLockExclusive).is_ok() {
+        let _ = mark.write_all(LOCKED);
+    }
+}
+
+#[cfg(unix)]
+fn has_died(process: i32, session: &Path) -> bool {
+    use rustix::fs::{FlockOperation, flock};
+
+    let mark = [IDLE, BUSY, KEPT]
+        .iter()
+        .find_map(|mark| File::open(session.join(mark)).ok());
+    if let Some(mut mark) = mark {
+        let mut said = Vec::new();
+        if mark.read_to_end(&mut said).is_ok() && said == LOCKED {
+            return flock(&mark, FlockOperation::NonBlockingLockShared).is_ok();
+        }
+    }
+    is_orphan(process, session)
+}
+
+#[cfg(not(unix))]
+fn has_died(process: i32, session: &Path) -> bool {
+    is_orphan(process, session)
 }
 
 #[cfg(unix)]
