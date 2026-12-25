@@ -38,7 +38,7 @@ unicode-width = "0.2.3"
 [target."cfg(unix)".dependencies]
 # The default reader blocks in a zero-timeout poll after a burst of keys (mio edge-triggered on a blocking tty).
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "use-dev-tty"] }
-rustix = { version = "1.1.7", features = ["event", "fs", "process", "stdio"] }
+rustix = { version = "1.1.7", features = ["event", "fs", "process", "stdio", "termios"] }
 signal-hook = "0.4.6"
 
 # musl's own allocator serialises threads on one lock.

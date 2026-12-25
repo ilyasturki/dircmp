@@ -4,7 +4,7 @@
 
 ### Added
 
-- `dircmp diff --side-by-side` prints two folders or two files in two columns
+- `dircmp diff --side-by-side` prints two folders or two files in two columns, as wide as your terminal even into a pager, with long lines wrapped and a missing last newline said in words
 - `zD` in the directory view, and "Show dates" in the preferences, show or hide the date column
 - File diff: `y` copies the focused hunk, or line, to the clipboard
 - File diff: `h` / `l` and the arrows scroll long lines sideways when they are not wrapped

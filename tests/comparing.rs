@@ -718,3 +718,19 @@ fn side_by_side_keeps_its_columns_aligned_and_takes_the_filters_of_the_tree() {
     assert_eq!(found, expected);
     assert_eq!(entries(&["--only", "left-only"]), [cut]);
 }
+
+#[test]
+fn side_by_side_never_draws_a_file_left_of_its_folder() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "80");
+    // A long size leaves the file less room than its folder has.
+    sandbox.write("left/a/b/c/d/e/f/g/h/i/file", "x".repeat(1023));
+    sandbox.write("right/a/b/c/d/e/f/g/h/i/file", "22");
+    let answer = sandbox.answer(&["diff", "--side-by-side", "left", "right"]);
+    let indents: Vec<usize> = answer.lines()[2..12]
+        .iter()
+        .map(|line| line[4..].len() - line[4..].trim_start().len())
+        .collect();
+    assert_eq!(indents.len(), 10);
+    assert!(indents.is_sorted(), "{:?}", answer.lines());
+}

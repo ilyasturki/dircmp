@@ -1,9 +1,11 @@
 use std::borrow::Cow;
 
 use ratatui::buffer::Buffer;
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::side::Side;
 use crate::{text, theme};
 
 const TAB: usize = 8;
@@ -26,8 +28,23 @@ impl Glyph<'_> {
 }
 
 fn glyphs(line: &[u8], from: usize) -> impl Iterator<Item = Glyph<'_>> {
+    // Printable ASCII, most of any source file, needs no segmentation.
+    let plain = is_plain(&line[from..]);
+    let ascii = plain.then(|| {
+        (from..line.len()).map(move |at| Glyph {
+            at,
+            text: String::from_utf8_lossy(&line[at..at + 1]),
+            tab: false,
+            dim: false,
+        })
+    });
+    let rest = if plain {
+        &line[line.len()..]
+    } else {
+        &line[from..]
+    };
     let mut offset = from;
-    line[from..].utf8_chunks().flat_map(move |chunk| {
+    let clusters = rest.utf8_chunks().flat_map(move |chunk| {
         let start = offset;
         offset += chunk.valid().len() + chunk.invalid().len();
         let valid = chunk.valid();
@@ -60,13 +77,23 @@ fn glyphs(line: &[u8], from: usize) -> impl Iterator<Item = Glyph<'_>> {
             dim: false,
         });
         shown.chain(invalid)
-    })
+    });
+    ascii.into_iter().flatten().chain(clusters)
 }
 
 // Where each row of a wrapped line starts.
+fn is_plain(line: &[u8]) -> bool {
+    line.iter().all(|byte| (b' '..=b'~').contains(byte))
+}
+
 pub fn breaks(line: &[u8], columns: usize) -> Vec<usize> {
     let mut breaks = vec![0];
     if columns == 0 {
+        return breaks;
+    }
+    // One column a byte: nothing to measure.
+    if is_plain(line) {
+        breaks.extend((columns..line.len()).step_by(columns));
         return breaks;
     }
     let mut column = 0;
@@ -163,6 +190,75 @@ pub fn draw(buffer: &mut Buffer, x: u16, y: u16, columns: usize, piece: &Piece, 
     }
     if skip > 0 && columns > 0 && piece.from < piece.to {
         buffer.set_stringn(x, y, "‹", 1, faint(style));
+    }
+}
+
+pub fn line_color(side: Side, changed: bool, shown: bool, other: Option<usize>) -> Option<Color> {
+    match (changed, shown, other) {
+        (false, _, _) => None,
+        (true, false, _) => Some(theme::ERROR_TEXT),
+        (true, true, None) if side == Side::Right => Some(theme::DIFF_ADDED_LINE),
+        (true, true, _) => Some(theme::DIFF_REMOVED_LINE),
+    }
+}
+
+pub fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
+    let width = usize::from(panel.width);
+    let label = match skipped {
+        0 => String::new(),
+        1 => " 1 unchanged line ".to_owned(),
+        _ => format!(" {skipped} unchanged lines "),
+    };
+    let bar = width.saturating_sub(label.len());
+    let line = format!(
+        "{}{label}{}",
+        "─".repeat(bar / 2),
+        "─".repeat(bar - bar / 2)
+    );
+    let style = Style::new().fg(theme::DIM_TEXT);
+    buffer.set_stringn(panel.x, panel.y + row, line, width, style);
+}
+
+pub struct Cell<'a> {
+    pub number: Option<usize>,
+    pub piece: Option<Piece<'a>>,
+    pub color: Option<Color>,
+    pub focused_side: bool,
+    pub in_focus: bool,
+}
+
+impl Cell<'_> {
+    pub fn draw(&self, buffer: &mut Buffer, panel: Rect, row: u16, gutter: usize, columns: usize) {
+        let mut style = Style::new();
+        if let Some(color) = self.color {
+            style = style.fg(color);
+        }
+        if self.in_focus {
+            style = if self.focused_side {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style.bg(theme::DIM_SELECTED_BACKGROUND)
+            };
+        }
+        let width = usize::from(panel.width).min(gutter + 2 + columns);
+        let y = panel.y + row;
+        buffer.set_stringn(panel.x, y, " ".repeat(width), width, style);
+        let gutter_style = if self.focused_side {
+            style.fg(theme::DIFF_GUTTER_FOCUSED)
+        } else {
+            style.add_modifier(Modifier::DIM)
+        };
+        let number = self
+            .number
+            .map_or(String::new(), |number| number.to_string());
+        let shown = format!("{number:>gutter$}│");
+        buffer.set_stringn(panel.x, y, shown, width, gutter_style);
+        if let Some(piece) = &self.piece
+            && width > gutter + 2
+        {
+            let x = panel.x + (gutter + 2) as u16;
+            draw(buffer, x, y, width - gutter - 2, piece, style);
+        }
     }
 }
 

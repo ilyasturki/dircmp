@@ -22,6 +22,7 @@ Terminal TUI for comparing two directories side by side.
 - `model` — a scanned side (`Tree`) and both sides compared (`Comparison`)
 - `engine` — scan, compare, ignore matching: what fills the model, off the screen thread
 - `diff` — line differences between two files
+- `line` — a line of a diff drawn in its column, and where it wraps
 - `settings` — config, keybindings, ignore files, the shortcut table
 - `command` — what a shortcut asks for
 - `ui` — terminal, event loop, background jobs; `ui/folder`, `ui/file` and `ui/dialogs` hold the screens

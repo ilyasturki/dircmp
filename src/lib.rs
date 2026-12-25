@@ -3,6 +3,7 @@ pub mod command;
 pub mod diff;
 pub mod engine;
 pub mod format;
+pub mod line;
 pub mod model;
 pub mod remote;
 pub mod settings;

@@ -52,6 +52,26 @@ pub fn keep_end(path: &str, columns: usize) -> String {
     format!("…{}", &path[start..])
 }
 
+// Two paths cut alike would pass for one: the cut then leaves what tells them apart.
+pub fn keep_apart(paths: [&str; 2], columns: usize) -> [String; 2] {
+    let short = paths.map(|path| keep_end(path, columns));
+    if short[0] != short[1] || paths[0] == paths[1] {
+        return short;
+    }
+    let [left, right] = paths.map(|path| path.graphemes(true).rev());
+    let common: usize = left
+        .zip(right)
+        .take_while(|(left, right)| left == right)
+        .map(|(cluster, _)| cluster.len())
+        .sum();
+    paths.map(|path| {
+        let (own, shared) = path.split_at(path.len() - common);
+        let own = keep_end(own, columns - width(shared).min(columns * 2 / 3));
+        let shared = keep_ends(shared, columns.saturating_sub(width(&own)));
+        format!("{own}{shared}")
+    })
+}
+
 pub fn keep_ends(text: &str, columns: usize) -> String {
     if width(text) <= columns {
         return text.to_owned();

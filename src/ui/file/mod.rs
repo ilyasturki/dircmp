@@ -1,4 +1,3 @@
-pub(crate) mod line;
 pub(crate) mod load;
 mod scroll;
 
@@ -11,7 +10,7 @@ use std::sync::Arc;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use self::load::{Content, Document, Loaded};
@@ -20,6 +19,7 @@ use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widge
 use crate::command::{Command, Motion};
 use crate::diff::{Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
+use crate::line::{self, Cell, header, line_color};
 use crate::model::NodeId;
 use crate::settings::{FILE_HINTS, Mode};
 use crate::side::{Side, Sides};
@@ -598,80 +598,6 @@ fn cached_words(
         .entry((left, right))
         .or_insert_with(|| Rc::new(document.words(left, right)))
         .clone()
-}
-
-pub(crate) fn line_color(
-    side: Side,
-    changed: bool,
-    shown: bool,
-    other: Option<usize>,
-) -> Option<Color> {
-    match (changed, shown, other) {
-        (false, _, _) => None,
-        (true, false, _) => Some(theme::ERROR_TEXT),
-        (true, true, None) if side == Side::Right => Some(theme::DIFF_ADDED_LINE),
-        (true, true, _) => Some(theme::DIFF_REMOVED_LINE),
-    }
-}
-
-pub(crate) fn header(buffer: &mut Buffer, panel: Rect, row: u16, skipped: usize) {
-    let width = usize::from(panel.width);
-    let label = match skipped {
-        0 => String::new(),
-        1 => " 1 unchanged line ".to_owned(),
-        _ => format!(" {skipped} unchanged lines "),
-    };
-    let bar = width.saturating_sub(label.len());
-    let line = format!(
-        "{}{label}{}",
-        "─".repeat(bar / 2),
-        "─".repeat(bar - bar / 2)
-    );
-    let style = Style::new().fg(theme::DIM_TEXT);
-    buffer.set_stringn(panel.x, panel.y + row, line, width, style);
-}
-
-pub(crate) struct Cell<'a> {
-    pub number: Option<usize>,
-    pub piece: Option<line::Piece<'a>>,
-    pub color: Option<Color>,
-    pub focused_side: bool,
-    pub in_focus: bool,
-}
-
-impl Cell<'_> {
-    pub fn draw(&self, buffer: &mut Buffer, panel: Rect, row: u16, gutter: usize, columns: usize) {
-        let mut style = Style::new();
-        if let Some(color) = self.color {
-            style = style.fg(color);
-        }
-        if self.in_focus {
-            style = if self.focused_side {
-                style.add_modifier(Modifier::REVERSED)
-            } else {
-                style.bg(theme::DIM_SELECTED_BACKGROUND)
-            };
-        }
-        let width = usize::from(panel.width).min(gutter + 2 + columns);
-        let y = panel.y + row;
-        buffer.set_stringn(panel.x, y, " ".repeat(width), width, style);
-        let gutter_style = if self.focused_side {
-            style.fg(theme::DIFF_GUTTER_FOCUSED)
-        } else {
-            style.add_modifier(Modifier::DIM)
-        };
-        let number = self
-            .number
-            .map_or(String::new(), |number| number.to_string());
-        let shown = format!("{number:>gutter$}│");
-        buffer.set_stringn(panel.x, y, shown, width, gutter_style);
-        if let Some(piece) = &self.piece
-            && width > gutter + 2
-        {
-            let x = panel.x + (gutter + 2) as u16;
-            line::draw(buffer, x, y, width - gutter - 2, piece, style);
-        }
-    }
 }
 
 impl View for FileScreen {

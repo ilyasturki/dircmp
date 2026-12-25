@@ -1,24 +1,30 @@
-use std::io::{IsTerminal, Write, stdout};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use ratatui::buffer::{Buffer, Cell as Drawn};
-use ratatui::crossterm::terminal;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::{Failure, check, diff};
 use crate::diff::{Layout, Row, is_binary, read};
-use crate::engine::Task;
+use crate::engine::{self, Task};
+use crate::line::{self, Cell, header, line_color};
 use crate::model::{Comparison, NodeId, Status};
 use crate::side::{Side, Sides};
 use crate::theme::{self, BOLD, DIM, RESET};
-use crate::ui::file::{CONTEXT, Cell, header, line, line_color, load};
+use crate::ui::file::{CONTEXT, load};
 use crate::{format, text};
 
 const PIPE_WIDTH: usize = 160;
+// Rows of two files one worker draws at a time.
+const PART: usize = 2048;
 const WIDTHS: std::ops::RangeInclusive<usize> = 20..=4096;
 const BETWEEN: &str = " │ ";
+const UNENDED: &[u8] = b"no newline at end of file";
+// Room kept beside a folder line's indent for the longest size and its space.
+const SIZE_ROOM: usize = 10;
 // "  M " before the two columns of a folder line.
 const STATUS_WIDTH: usize = 4;
 const LEAST_SIZED_NAME: usize = 8;
@@ -28,13 +34,30 @@ pub(super) fn width() -> usize {
         .ok()
         .and_then(|columns| columns.parse().ok())
         .filter(|&columns| columns > 0);
-    let terminal = || {
-        let (columns, _) = stdout().is_terminal().then(terminal::size)?.ok()?;
-        (columns > 0).then_some(usize::from(columns))
-    };
-    set.or_else(terminal)
+    set.or_else(|| terminal_width().map(usize::from))
         .unwrap_or(PIPE_WIDTH)
         .clamp(*WIDTHS.start(), *WIDTHS.end())
+}
+
+// The terminal the user sits at, which a pipe leaves to the error stream and to /dev/tty.
+#[cfg(unix)]
+fn terminal_width() -> Option<u16> {
+    use std::os::fd::AsFd;
+
+    let columns = |terminal: std::os::fd::BorrowedFd| {
+        let size = rustix::termios::tcgetwinsize(terminal).ok()?;
+        (size.ws_col > 0).then_some(size.ws_col)
+    };
+    columns(std::io::stdout().as_fd())
+        .or_else(|| columns(std::io::stderr().as_fd()))
+        .or_else(|| columns(std::fs::File::open("/dev/tty").ok()?.as_fd()))
+}
+
+// Windows asks the console itself, whatever the streams are.
+#[cfg(not(unix))]
+fn terminal_width() -> Option<u16> {
+    let (columns, _) = ratatui::crossterm::terminal::size().ok()?;
+    (columns > 0).then_some(columns)
 }
 
 pub(super) fn files(
@@ -54,29 +77,34 @@ pub(super) fn files(
         return Ok(ExitCode::SUCCESS);
     };
 
-    let half = (width - BETWEEN.chars().count()) / 2;
-    let names = Sides::from_fn(|side| text::name(files[side].as_os_str()));
-    titles(out, &names, half)?;
-
     let layout = Layout::new(&document.blocks, document.texts[Side::Left].len(), CONTEXT);
     let gutter = layout
         .last_line()
         .checked_ilog10()
         .map_or(1, |log| log as usize + 1);
-    let columns = half.saturating_sub(gutter + 2);
-    let panel = |x| Rect::new(x as u16, 0, half as u16, 1);
     let between = BETWEEN.chars().count();
+    // Two columns for a wide character, however narrow the terminal claims to be.
+    let half = ((width - between) / 2).max(gutter + 4);
+    let columns = half - gutter - 2;
+    let names = Sides::from_fn(|side| text::name(files[side].as_os_str()));
+    titles(out, &names, half)?;
+
+    let panel = |x| Rect::new(x as u16, 0, half as u16, 1);
     let panels = Sides::new(panel(0), panel(half + between));
-    let mut buffer = Buffer::empty(Rect::new(0, 0, (2 * half + between) as u16, 1));
-    for row in 0..layout.len() {
-        buffer.reset();
-        buffer.set_string(half as u16, 0, BETWEEN, theme::dim());
+    let render = |out: &mut Vec<u8>, buffer: &mut Buffer, row: usize| {
+        let mut print = |draw: &dyn Fn(&mut Buffer)| {
+            buffer.reset();
+            buffer.set_string(half as u16, 0, BETWEEN, theme::dim());
+            draw(buffer);
+            out.extend_from_slice(ansi(buffer).as_bytes());
+            out.push(b'\n');
+        };
         match layout.row(&document.blocks, row) {
-            Row::Header { skipped } => {
+            Row::Header { skipped } => print(&|buffer| {
                 for panel in panels.as_ref().into_array() {
-                    header(&mut buffer, *panel, 0, skipped);
+                    header(buffer, *panel, 0, skipped);
                 }
-            }
+            }),
             Row::Lines {
                 left,
                 right,
@@ -87,42 +115,108 @@ pub(super) fn files(
                     (true, Some(left), Some(right)) => Some(document.words(left, right)),
                     _ => None,
                 };
-                for side in Side::ALL {
-                    let piece = lines[side].map(|number| {
-                        let shown = document.texts[side].shown(number);
-                        line::Piece {
-                            line: shown,
-                            from: 0,
-                            to: shown.len(),
-                            changed: words.as_ref().map_or(&[][..], |words| match side {
-                                Side::Left => &words.left,
-                                Side::Right => &words.right,
-                            }),
-                            cut_mark: true,
-                            skip: 0,
+                let shown = Sides::from_fn(|side| {
+                    let line = lines[side]?;
+                    Some(document.texts[side].shown(line))
+                });
+                let starts = shown
+                    .as_ref()
+                    .map(|line| line.map(|line| line::breaks(line, columns)));
+                // Two lines that look the same and differ only by the newline one of them lacks.
+                let unended = (changed && shown[Side::Left] == shown[Side::Right])
+                    .then(|| {
+                        Side::ALL.into_iter().find(|&side| {
+                            lines[side].is_some_and(|line| {
+                                !document.texts[side].line(line).ends_with(b"\n")
+                            })
+                        })
+                    })
+                    .flatten()
+                    .map(|side| (side, line::breaks(UNENDED, columns)));
+                let height = |side| {
+                    let note = unended.as_ref().filter(|(unended, _)| *unended == side);
+                    starts[side].as_ref().map_or(0, Vec::len) + note.map_or(0, |note| note.1.len())
+                };
+                for row in 0..height(Side::Left).max(height(Side::Right)) {
+                    print(&|buffer| {
+                        for side in Side::ALL {
+                            let starts = starts[side].as_deref().unwrap_or_default();
+                            let changed_words =
+                                words.as_ref().map_or(&[][..], |words| match side {
+                                    Side::Left => &words.left,
+                                    Side::Right => &words.right,
+                                });
+                            let text = shown[side]
+                                .and_then(|line| piece(line, starts, row, changed_words));
+                            let note = unended
+                                .as_ref()
+                                .filter(|(unended, _)| *unended == side)
+                                .and_then(|(_, breaks)| {
+                                    piece(UNENDED, breaks, row.checked_sub(starts.len())?, &[])
+                                });
+                            let color = match note {
+                                Some(_) => Some(theme::DIM_TEXT),
+                                None => {
+                                    line_color(side, changed, text.is_some(), lines[side.other()])
+                                }
+                            };
+                            let cell = Cell {
+                                number: lines[side].filter(|_| row == 0).map(|line| line + 1),
+                                color,
+                                piece: text.or(note),
+                                focused_side: false,
+                                in_focus: false,
+                            };
+                            cell.draw(buffer, panels[side], 0, gutter, columns);
                         }
                     });
-                    let cell = Cell {
-                        number: lines[side].map(|number| number + 1),
-                        color: line_color(side, changed, piece.is_some(), lines[side.other()]),
-                        piece,
-                        focused_side: false,
-                        in_focus: false,
-                    };
-                    cell.draw(&mut buffer, panels[side], 0, gutter, columns);
                 }
             }
         }
-        writeln!(out, "{}", ansi(&buffer))?;
+    };
+    let area = Rect::new(0, 0, (2 * half + between) as u16, 1);
+    let parts: Vec<OnceLock<Vec<u8>>> = (0..layout.len().div_ceil(PART))
+        .map(|_| OnceLock::new())
+        .collect();
+    engine::for_each(
+        parts.len(),
+        || Buffer::empty(area),
+        |buffer, part| {
+            let mut printed = Vec::new();
+            for row in part * PART..layout.len().min((part + 1) * PART) {
+                render(&mut printed, buffer, row);
+            }
+            // Each part is handed to one worker only.
+            let _ = parts[part].set(printed);
+            Ok(())
+        },
+    )?;
+    for part in parts.iter().filter_map(OnceLock::get) {
+        out.write_all(part)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
+// The part of a wrapped line that its `row` shows.
+fn piece<'a>(
+    line: &'a [u8],
+    starts: &[usize],
+    row: usize,
+    changed: &'a [std::ops::Range<usize>],
+) -> Option<line::Piece<'a>> {
+    Some(line::Piece {
+        line,
+        from: *starts.get(row)?,
+        to: starts.get(row + 1).copied().unwrap_or(line.len()),
+        changed,
+        cut_mark: false,
+        skip: 0,
+    })
+}
+
 fn titles(out: &mut impl Write, names: &Sides<String>, half: usize) -> std::io::Result<()> {
-    let [left, right] = names
-        .as_ref()
-        .into_array()
-        .map(|name| text::keep_end(name, half));
+    let names = names.as_ref().into_array().map(String::as_str);
+    let [left, right] = text::keep_apart(names, half);
     let gap = " ".repeat(half.saturating_sub(text::width(&left)));
     writeln!(
         out,
@@ -253,7 +347,8 @@ fn entry(
         true => half,
         false => half - size.len() - 1,
     };
-    let indent = (2 * depth).min(room / 2);
+    // The same bound for every line of a column: a child is never left of its folder.
+    let indent = (2 * depth).min(half.saturating_sub(SIZE_ROOM) / 2);
     let name = format!(
         "{}{}",
         text::name(comparison.name(id, side)),
@@ -263,7 +358,7 @@ fn entry(
         name: format!(
             "{}{}",
             " ".repeat(indent),
-            text::ellipsize(&name, room - indent)
+            text::ellipsize(&name, room.saturating_sub(indent))
         ),
         size,
     })

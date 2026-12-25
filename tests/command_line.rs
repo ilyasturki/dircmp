@@ -2,7 +2,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use crate::support::BINARY;
 use crate::support::Sandbox;
+#[cfg(target_os = "linux")]
+use crate::support::{Answer, finish};
 
 const USAGE: &str = "Usage: dircmp [diff|check] <left-dir> <right-dir>
 Run 'dircmp --help' for more information.";
@@ -450,7 +454,9 @@ fn side_by_side_shows_the_hunks_of_two_files_in_two_columns() {
             " 8│ g                │  8│ g",
             " 9│ h                │  9│ h",
             "10│ end              │ 10│ end",
-            "  │                  │ 11│ a line far too ›",
+            "  │                  │ 11│ a line far too l",
+            "  │                  │   │ ong for its colu",
+            "  │                  │   │ mn",
         ]
     );
 }
@@ -468,17 +474,128 @@ fn side_by_side_of_files_with_nothing_to_show_says_so_in_one_line() {
     files("binary").assert(0, "Binary files differ", "");
 }
 
+const CHANGED: [&str; 2] = ["left/p/changed.txt", "right/p/changed.txt"];
+
+// The titles fill the columns, whatever the lines under them hold.
+fn rule_width(printed: &str) -> usize {
+    let answer = printed.lines().nth(1).unwrap_or_default();
+    answer.matches(['─', '│', ' ']).count()
+}
+
 #[test]
-fn side_by_side_is_as_wide_as_columns_says_and_160_into_a_pipe() {
+fn side_by_side_is_as_wide_as_columns_says() {
     let mut sandbox = differing();
-    let widest = |sandbox: &Sandbox| {
-        let files = ["left/p/changed.txt", "right/p/changed.txt"];
-        let answer = sandbox.answer(&["diff", "--side-by-side", files[0], files[1]]);
-        answer.lines()[1].chars().count()
-    };
-    assert_eq!(widest(&sandbox), 159);
     sandbox.set("COLUMNS", "81");
-    assert_eq!(widest(&sandbox), 81);
+    let answer = sandbox.answer(&["diff", "--side-by-side", CHANGED[0], CHANGED[1]]);
+    assert_eq!(rule_width(&answer.lines().join("\n")), 81, "{answer:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn side_by_side_is_160_wide_where_there_is_no_terminal_at_all() {
+    let sandbox = differing();
+    let mut command = sandbox.command("setsid");
+    let answer = finish(command.args([BINARY, "diff", "--side-by-side", CHANGED[0], CHANGED[1]]));
+    let answer = Answer::from(answer);
+    assert_eq!(rule_width(&answer.lines().join("\n")), 159, "{answer:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn side_by_side_into_a_pipe_is_as_wide_as_the_terminal() {
+    let mut sandbox = differing();
+    let printed = |sandbox: &Sandbox, errors: &str| {
+        let script = format!(
+            "\"$0\" diff --side-by-side {} {} {errors} | cat > printed; echo finished",
+            CHANGED[0], CHANGED[1]
+        );
+        let mut screen = sandbox.start("/bin/sh".as_ref(), &["-c", &script, BINARY], 72, 24);
+        screen.wait_for("finished");
+        screen.wait_exit();
+        rule_width(&std::fs::read_to_string(sandbox.path("printed")).unwrap())
+    };
+    // Colours add no rule, bar or space.
+    assert_eq!(printed(&sandbox, ""), 71);
+    assert_eq!(printed(&sandbox, "2>/dev/null"), 71);
+    sandbox.set("COLUMNS", "many");
+    assert_eq!(printed(&sandbox, ""), 71);
+    sandbox.set("COLUMNS", "41");
+    assert_eq!(printed(&sandbox, ""), 41);
+}
+
+#[test]
+fn side_by_side_wraps_long_lines_so_their_ends_can_be_compared() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "43");
+    sandbox.write("left/file", "the same long start, then the word ONE\n");
+    sandbox.write("right/file", "the same long start, then the word TWO\n");
+    let answer = sandbox.answer(&["diff", "--side-by-side", "left/file", "right/file"]);
+    assert_eq!(
+        answer.lines()[2..],
+        [
+            "1│ the same long sta │ 1│ the same long sta",
+            " │ rt, then the word │  │ rt, then the word",
+            " │  ONE              │  │  TWO",
+        ]
+    );
+    // Bold red, as the file screen singles out a changed word.
+    for word in ["ONE", "TWO"] {
+        let marked = format!("\x1b[1m\x1b[31m{word}");
+        assert!(answer.out.contains(&marked), "{answer:?}");
+    }
+}
+
+#[test]
+fn side_by_side_says_which_side_lacks_the_last_newline() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "71");
+    sandbox.write("left/file", "first\nlast");
+    sandbox.write("right/file", "first\nlast\n");
+    let lines = |files: [&str; 2]| {
+        let answer = sandbox.answer(&["diff", "--side-by-side", files[0], files[1]]);
+        answer.lines()[3..].to_vec()
+    };
+    assert_eq!(
+        lines(["left/file", "right/file"]),
+        [
+            "2│ last                            │ 2│ last",
+            " │ no newline at end of file       │  │",
+        ]
+    );
+    assert_eq!(
+        lines(["right/file", "left/file"])[1],
+        " │                                 │  │ no newline at end of file"
+    );
+    assert!(
+        sandbox
+            .answer(&["diff", "--side-by-side", "left/file", "right/file"])
+            .out
+            .contains("\x1b[90m no newline")
+    );
+}
+
+#[test]
+fn side_by_side_never_cuts_two_different_names_into_one() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set("COLUMNS", "47");
+    let tail = "a-checkout-with-a-very-long-name/of-the-project";
+    for side in ["one", "two"] {
+        sandbox.write(&format!("{side}/{tail}/file"), side);
+    }
+    let [one, two] = ["one", "two"].map(|side| format!("{side}/{tail}"));
+    for [left, right] in [
+        [one.clone(), two.clone()],
+        [format!("{one}/file"), format!("{two}/file")],
+    ] {
+        let answer = sandbox.answer(&["diff", "--side-by-side", &left, &right]);
+        let titles = answer.lines()[0].clone();
+        let (left, right) = titles.split_once(" │ ").unwrap();
+        assert!(left.contains("one") && right.contains("two"), "{titles}");
+        assert!(
+            titles.ends_with("ject") || titles.ends_with("file"),
+            "{titles}"
+        );
+    }
 }
 
 #[test]
