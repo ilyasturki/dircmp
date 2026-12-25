@@ -950,6 +950,44 @@ fn copying_over_a_folder_paired_with_another_asks_first() {
 }
 
 #[test]
+fn copying_a_file_over_a_folder_paired_with_another_names_what_goes() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/new", "a file, not the folder\n");
+    let screen = paired(&sandbox, 120);
+    screen.press("G");
+    screen.wait_for("only in left");
+
+    screen.press(">");
+
+    screen.wait_for("Delete new from right panel?");
+    screen.wait_for("It is paired with old");
+    screen.wait_for("1 file will go with it");
+    screen.press("y");
+    screen.wait_on("the copy", || {
+        read(&sandbox, "right/new") == "a file, not the folder\n"
+    });
+}
+
+#[test]
+fn merging_over_a_folder_paired_with_another_names_what_only_it_holds() {
+    let sandbox = Sandbox::new();
+    let screen = paired(&sandbox, 120);
+    sandbox.write("left/new/g.txt", "from the folder beside it\n");
+    rescan(&screen);
+    screen.press("gg");
+    screen.wait_for("only in left");
+
+    screen.press(">");
+
+    screen.wait_for("Copy over new on right panel?");
+    screen.wait_for("1 file only in it will be deleted");
+    screen.press("y");
+    screen.wait_on("the copy", || {
+        sandbox.path("right/new/g.txt").exists() && !sandbox.path("right/new/f.txt").exists()
+    });
+}
+
+#[test]
 fn copying_a_file_over_a_link_of_the_same_name_asks_first() {
     let sandbox = Sandbox::new();
     sandbox.write("left/x", "a file\n");

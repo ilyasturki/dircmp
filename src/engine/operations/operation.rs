@@ -94,8 +94,15 @@ impl Operation {
         });
         let removes = replaced.and_then(|replaced| {
             let kind = comparison.kind(replaced);
-            let files = lost_files(comparison, replaced, to);
             let other_line = replaced != id;
+            let files = match comparison.entry(id, to.other()) {
+                // The comparison matched what is replaced with another line's entries.
+                Some(source) if other_line => written_over(
+                    (comparison.tree(to.other()), source),
+                    (comparison.tree(to), comparison.entry(replaced, to)?),
+                ),
+                _ => lost_files(comparison, replaced, to),
+            };
             let asks = match (comparison.is_folder(id), kind == Kind::Folder) {
                 (true, true) => files > 0,
                 (merges, replaces) => merges || replaces,
@@ -227,6 +234,25 @@ fn lost_files(comparison: &Comparison, id: NodeId, side: Side) -> u32 {
         }
     }
     files
+}
+
+// The files writing `source` over `target` removes, names matched as `Plan::put` does.
+fn written_over((from, source): (&Tree, EntryId), (to, target): (&Tree, EntryId)) -> u32 {
+    let replaces_folder = to.kind(target) == Kind::Folder;
+    if from.kind(source) == Kind::Folder && replaces_folder {
+        let lost = |&child| match from.child(source, to.name(child)) {
+            Some(twin) => written_over((from, twin), (to, child)),
+            None => count_files(to, child),
+        };
+        to.children(target).iter().map(lost).sum()
+    } else if replaces_folder && !to.is_followed(target) {
+        count_files(to, target)
+    } else {
+        let folder_over_file = from.kind(source) == Kind::Folder
+            && to.kind(target) != Kind::Symlink
+            && !to.is_followed(target);
+        u32::from(folder_over_file)
+    }
 }
 
 fn removed_kind(tree: &Tree, entry: EntryId) -> Kind {
