@@ -17,8 +17,7 @@ int fsync(int fd) {
     return syscall(SYS_fsync, fd);
 }
 
-// $PAUSE_AT: the end of the path of the file whose copy waits, its content written,
-// from the moment "$PAUSE_FLAG.reached" appears until "$PAUSE_FLAG.go" does.
+// The written copy of a path ending in $PAUSE_AT waits from $PAUSE_FLAG.reached to $PAUSE_FLAG.go.
 int fchmod(int fd, mode_t mode) {
     const char *at = getenv("PAUSE_AT"), *flag = getenv("PAUSE_FLAG");
     char link[64], path[4096] = "", name[4096];

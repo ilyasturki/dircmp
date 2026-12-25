@@ -14,8 +14,7 @@ use crate::engine::Stop;
 use crate::engine::reason::failed;
 use crate::remote;
 
-// The empty file that tells a later start what to do with a session that died: what an operation was
-// moving is kept, and so is what a message said to find there.
+// A session's mark: a later start keeps what a dead one left `busy`, or `kept` for a message.
 const IDLE: &str = "idle";
 const BUSY: &str = "busy";
 const KEPT: &str = "kept";
@@ -122,8 +121,7 @@ impl Trash {
         Ok(slot.join(path.file_name().unwrap_or(path.as_os_str())))
     }
 
-    // From here to `end`, stopping the app leaves the session to be kept. `takes`: it will hold
-    // something it does not yet.
+    // Until `end`, a death keeps the session. `takes`: it will hold something it does not yet.
     pub fn begin(&mut self, takes: bool) -> Result<(), Stop> {
         self.operations += 1;
         self.session.take_if(|session| !session.path.exists());

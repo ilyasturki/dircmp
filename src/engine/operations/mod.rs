@@ -181,8 +181,7 @@ impl Operations {
         }
     }
 
-    // Ends them, for `poll_kept` to have it all. False: one waits for a remote that does not answer,
-    // until its rclone is ended.
+    // False: one still waits for a remote that does not answer, until its rclone is ended.
     pub fn finish(&mut self) -> bool {
         self.cancel();
         self.requests = None;

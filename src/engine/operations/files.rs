@@ -128,8 +128,7 @@ pub(super) fn is_listed(at: At) -> bool {
         .map_or(true, |names| names.iter().any(|held| held == at.name))
 }
 
-// `relative` is where `from` is below its compared folder, to know the links that were followed.
-// Failing, it leaves the folders and whole files it made; until `syncs` ends, the disk may lose them.
+// `relative` is `from` below its compared folder. Failing leaves the folders and whole files made.
 pub(super) fn copy(
     from: At,
     to: At,

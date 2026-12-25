@@ -388,8 +388,7 @@ impl Shared {
         !self.operations.is_open()
     }
 
-    /// What the trash keeps for the user, that a message on screen was too short to say, then what
-    /// was not sent to a remote.
+    /// What the trash keeps for the user, then what was not sent to a remote.
     pub(super) fn finish_operations(&mut self) -> (Vec<String>, Vec<String>) {
         let unfinished = (!self.operations.finish())
             .then(|| "The last file operation was not finished, the server did not answer".into());

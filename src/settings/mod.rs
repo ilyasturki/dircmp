@@ -141,8 +141,7 @@ fn is_unreadable(path: &Path) -> bool {
     path.exists() && read_json(path).is_none()
 }
 
-// Only `changes` is written, `None` removing its key; `whole` stands in for a file that is
-// missing, or that cannot be read and is then copied beside.
+// `None` removes its key. `whole` replaces a missing file, or an unreadable one, copied beside.
 fn update_json(
     path: &Path,
     changes: Vec<(String, Option<Value>)>,
