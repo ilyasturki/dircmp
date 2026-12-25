@@ -312,8 +312,7 @@ fn a_default_given_to_another_action_is_not_listed_even_after_a_reset() {
     });
     screen.press("d");
     screen.wait_until("unmarked, its default being taken", |shown| {
-        chosen(shown, " Show or hide modification dates")
-            && find(shown, "*Show or hide").is_none()
+        chosen(shown, " Show or hide modification dates") && find(shown, "*Show or hide").is_none()
     });
     assert!(!screen.text().contains("zD"));
     screen.press("/");
