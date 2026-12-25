@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use super::sheet::{self, Sheet, Shown};
 use crate::engine::Operation;
 use crate::model::Kind;
+use crate::remote;
 use crate::settings::held_ctrl;
 use crate::side::Side;
 use crate::ui::shared::SLOW;
@@ -154,7 +155,7 @@ impl ConfirmDelete {
             let note = folder.then(|| format!("{files} will go with it"));
             (spans, note)
         };
-        let path = text::escape(&removal.path.to_string_lossy()).into_owned();
+        let path = remote::name(&removal.path);
         Some((question, path, note))
     }
 }

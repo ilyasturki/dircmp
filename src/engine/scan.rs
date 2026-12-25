@@ -132,7 +132,11 @@ impl<'a> Scanner<'a> {
 
     fn scan(&self, base: &Path, names: Option<&[OsString]>) -> Result<Tree, Stop> {
         let (mut folder, above) = self.open(base).map_err(|error| {
-            Stop::Failed(format!("{}: {}", self.path(base).display(), reason(&error)))
+            Stop::Failed(format!(
+                "{}: {}",
+                remote::name(&self.path(base)),
+                reason(&error)
+            ))
         })?;
         let named = Named::read(&mut folder, |name| {
             names.is_none_or(|names| names.contains(name))

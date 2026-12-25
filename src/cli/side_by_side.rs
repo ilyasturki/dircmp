@@ -12,6 +12,7 @@ use crate::diff::{Layout, Row, is_binary, read};
 use crate::engine::{self, Task};
 use crate::line::{self, Cell, header, line_color};
 use crate::model::{Comparison, NodeId, Status};
+use crate::remote;
 use crate::side::{Side, Sides};
 use crate::theme::{self, BOLD, DIM, RESET};
 use crate::ui::file::{CONTEXT, load, load::UNENDED};
@@ -85,7 +86,7 @@ pub(super) fn files(
     // Two columns for a wide character, however narrow the terminal claims to be.
     let half = ((width - between) / 2).max(gutter + 4);
     let columns = half - gutter - 2;
-    let names = Sides::from_fn(|side| text::name(files[side].as_os_str()));
+    let names = Sides::from_fn(|side| remote::name(&files[side]));
     titles(out, &names, half)?;
 
     let panel = |x| Rect::new(x as u16, 0, half as u16, 1);
