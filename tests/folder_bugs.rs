@@ -780,3 +780,40 @@ fn what_cannot_be_read_or_is_special_is_never_called_identical() {
         screen.wait_for(name);
     }
 }
+
+fn only_differences(sandbox: &Sandbox, files: &[&str]) -> Screen {
+    for file in files {
+        sandbox.write(&format!("left/{file}"), "changed on the left\n");
+        sandbox.write(&format!("right/{file}"), "right\n");
+    }
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("diffs");
+    screen.press(&format!("fj{ENTER}"));
+    screen.wait_for("[different (f)]");
+    screen
+}
+
+#[test]
+fn under_a_filter_each_copy_leaves_the_cursor_on_the_next_file() {
+    let sandbox = Sandbox::new();
+    let files = ["d/alpha", "d/beta", "e/gamma", "omega"];
+    let screen = only_differences(&sandbox, &files);
+    screen.press("j");
+    wait_selected(&screen, "alpha");
+
+    screen.press(">");
+    wait_gone(&screen, "alpha");
+    wait_selected(&screen, "beta");
+
+    // The folder goes with its last file: the next folder takes its place.
+    screen.press(">");
+    wait_gone(&screen, "beta");
+    wait_selected(&screen, "e/");
+
+    screen.press("j>");
+    wait_gone(&screen, "gamma");
+    wait_selected(&screen, "omega");
+
+    assert_eq!(read(&sandbox, "right/d/beta"), "changed on the left\n");
+    assert_eq!(read(&sandbox, "right/omega"), "right\n");
+}

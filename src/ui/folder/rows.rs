@@ -262,7 +262,7 @@ impl Rows {
         let focused = self.focused().and_then(moved);
         // The rows listed until now name entries of the previous scan: they can't stay.
         self.pending = None;
-        self.list.clear();
+        let left = std::mem::take(&mut self.list);
         let open = if self.listing.filter == Filter::All {
             Vec::new()
         } else {
@@ -271,10 +271,23 @@ impl Rows {
         let order = Order {
             open,
             jump: None,
-            focus: focused,
+            focus: None,
         };
         let expanded = std::mem::take(&mut self.expanded);
-        let arranged = arrange(comparison, &self.listing, expanded, &order);
+        let mut arranged = arrange(comparison, &self.listing, expanded, &order);
+        arranged.focus = focused.and_then(|focused| {
+            let listed: HashSet<NodeId> = arranged.list.iter().map(|row| row.id).collect();
+            let folded = self.listing.query.is_empty()
+                && std::iter::successors(comparison.parent(focused), |&id| comparison.parent(id))
+                    .any(|id| id != Comparison::ROOT && !arranged.expanded.contains(&id));
+            if folded || listed.contains(&focused) {
+                return Some(focused);
+            }
+            left.iter()
+                .skip(self.cursor + 1)
+                .filter_map(|row| moved(row.id))
+                .find(|id| listed.contains(id))
+        });
         self.install(arranged, comparison);
     }
 
