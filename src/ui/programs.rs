@@ -1,8 +1,39 @@
+use std::io::Write;
 use std::path::Path;
-use std::process::Command as Program;
+use std::process::{Command as Program, Stdio};
 
 use super::{Action, Context};
 use crate::model::NodeId;
+
+// Blocks until the program has taken all of it.
+pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
+    let (program, arguments): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("pbcopy", &[])
+    } else if cfg!(windows) {
+        ("clip", &[])
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+        ("wl-copy", &[])
+    } else {
+        ("xclip", &["-selection", "clipboard"])
+    };
+    let failed = |error: &dyn std::fmt::Display| format!("Failed to run: {program} ({error})");
+    let mut child = Program::new(program)
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| failed(&error))?;
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut input| input.write_all(content));
+    let status = child.wait().map_err(|error| failed(&error))?;
+    if !status.success() {
+        return Err(failed(&status));
+    }
+    written.map_err(|error| failed(&error))
+}
 
 // False: no editor is set, which a message says.
 pub(super) fn edit(path: &Path, node: Option<NodeId>, context: &mut Context) -> bool {

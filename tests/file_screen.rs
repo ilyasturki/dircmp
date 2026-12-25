@@ -738,6 +738,93 @@ fn a_file_pair_stops_loading_without_a_key_being_pressed() {
     let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
     screen.wait_for("hunk 1 of 1");
 }
+#[cfg(unix)]
+fn with_clipboard(sandbox: &mut Sandbox, body: &str) {
+    for program in ["bin/wl-copy", "bin/pbcopy"] {
+        sandbox.script(program, body);
+    }
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", sandbox.path("bin").display());
+    sandbox.set("PATH", &path);
+    sandbox.set("WAYLAND_DISPLAY", "test");
+}
+
+#[cfg(unix)]
+#[test]
+fn y_copies_the_focused_lines_to_the_clipboard_as_they_are_in_the_file() {
+    let mut sandbox = Sandbox::new();
+    let clip = sandbox.path("clip");
+    with_clipboard(&mut sandbox, &format!("cat > '{}'", clip.display()));
+    let screen = open_pair(
+        &sandbox,
+        "same\nold one\nold two\n",
+        "same\n\tnew\x1b one \r\nnew two",
+        100,
+        14,
+    );
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("y");
+    screen.wait_for("Copied 2 lines");
+    wait_bytes(&screen, &clip, b"old one\nold two\n");
+    screen.press("\ty");
+    wait_bytes(&screen, &clip, b"\tnew\x1b one \r\nnew two");
+    screen.press("ay");
+    screen.wait_for("Copied 1 line");
+    wait_bytes(&screen, &clip, b"\tnew\x1b one \r\n");
+    screen.press("jy");
+    wait_bytes(&screen, &clip, b"new two");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hunk_with_nothing_on_the_focused_side_is_said_and_not_copied() {
+    let mut sandbox = Sandbox::new();
+    let clip = sandbox.path("clip");
+    with_clipboard(&mut sandbox, &format!("cat > '{}'", clip.display()));
+    let screen = open_pair(&sandbox, "same\n", "same\nadded\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("y");
+    screen.wait_for("Only exists on right");
+    screen.press("\ty");
+    wait_bytes(&screen, &clip, b"added\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_screen_answers_while_the_clipboard_takes_a_large_hunk() {
+    let mut sandbox = Sandbox::new();
+    let (gate, clip) = (sandbox.path("gate"), sandbox.path("clip"));
+    let body = format!(
+        "while [ ! -e '{}' ]; do sleep 0.01; done; cat > '{}'",
+        gate.display(),
+        clip.display()
+    );
+    with_clipboard(&mut sandbox, &body);
+    let large = numbered(100_000, &[]);
+    let screen = open_pair(&sandbox, &large, "", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("ya");
+    screen.wait_for("LINE 1 of 100000");
+    assert!(!screen.text().contains("Copied"));
+    sandbox.write("gate", "");
+    screen.wait_for("Copied 100000 lines");
+    wait_bytes(&screen, &clip, large.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clipboard_program_that_fails_is_said() {
+    let mut sandbox = Sandbox::new();
+    with_clipboard(&mut sandbox, "exit 1");
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+    screen.press("y");
+    screen.wait_for("Failed to run: ");
+    assert!(!screen.text().contains("Copied"));
+}
 
 #[cfg(unix)]
 #[test]

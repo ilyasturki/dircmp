@@ -3,6 +3,7 @@ pub(crate) mod load;
 mod scroll;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -264,14 +265,12 @@ impl FileScreen {
         }
     }
 
-    // Copies the focused hunk, or in line mode the focused line, to that side.
-    fn copy(&mut self, to: Side, shared: &mut Shared) {
-        if self.awaiting.is_some() || self.layout.is_empty() {
-            return;
+    // The focused hunk's lines on each side, or in line mode the focused line's.
+    fn focused_lines(&self) -> Option<Sides<Range<usize>>> {
+        let document = self.document()?;
+        if self.layout.is_empty() {
+            return None;
         }
-        let (Some(Content::Diff(document)), Some(real)) = (&self.content, &self.real) else {
-            return;
-        };
         let (block, nth) = match self.line {
             Some(line) => {
                 let (block, row) = self.layout.changed_row(line);
@@ -287,6 +286,36 @@ impl FileScreen {
                 at..at + usize::from(nth < lines.len())
             });
         }
+        Some(lines)
+    }
+
+    fn yank(&self, shared: &mut Shared) {
+        let (Some(document), Some(lines)) = (self.document(), self.focused_lines()) else {
+            return;
+        };
+        let side = shared.focus;
+        let (text, lines) = (&document.texts[side], &lines[side]);
+        let said = match lines.len() {
+            0 => {
+                let other = side.other().label();
+                return shared.show_toast(format!("Only exists on {other}"));
+            }
+            1 => "Copied 1 line".to_owned(),
+            count => format!("Copied {count} lines"),
+        };
+        shared.yank(Arc::clone(&text.bytes), text.span(lines), Some(said));
+    }
+
+    // Copies the focused hunk, or in line mode the focused line, to that side.
+    fn copy(&mut self, to: Side, shared: &mut Shared) {
+        if self.awaiting.is_some() {
+            return;
+        }
+        let (Some(Content::Diff(document)), Some(real), Some(lines)) =
+            (&self.content, &self.real, self.focused_lines())
+        else {
+            return;
+        };
         let (source, target) = (&document.texts[to.other()], &document.texts[to]);
         let splice = Splice {
             at: target.span(&lines[to]),
@@ -650,6 +679,7 @@ impl View for FileScreen {
             Command::CopyHunkFromFocused => {
                 self.copy(context.shared.focus.other(), context.shared);
             }
+            Command::YankHunk => self.yank(context.shared),
             Command::Undo => {
                 self.awaiting = Some(context.shared.disk_version());
                 context.shared.undo();

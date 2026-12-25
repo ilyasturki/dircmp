@@ -1,6 +1,6 @@
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command as Program, Stdio};
+use std::process::Command as Program;
+use std::sync::Arc;
 
 use crate::model::NodeId;
 use crate::side::Side;
@@ -24,37 +24,9 @@ pub(super) fn yank(id: NodeId, context: &mut Context) {
     let Some(path) = present(id, context) else {
         return;
     };
-    if let Err((program, error)) = copy_to_clipboard(&path) {
-        context
-            .shared
-            .show_toast(format!("Failed to run: {program} ({error})"));
-    }
-}
-
-fn copy_to_clipboard(path: &Path) -> Result<(), (&'static str, std::io::Error)> {
-    let (program, arguments): (&str, &[&str]) = if cfg!(target_os = "macos") {
-        ("pbcopy", &[])
-    } else if cfg!(windows) {
-        ("clip", &[])
-    } else if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
-        ("wl-copy", &[])
-    } else {
-        ("xclip", &["-selection", "clipboard"])
-    };
-    let mut child = Program::new(program)
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| (program, error))?;
-    if let Some(mut input) = child.stdin.take() {
-        input
-            .write_all(path.as_os_str().as_encoded_bytes())
-            .map_err(|error| (program, error))?;
-    }
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    let path = path.into_os_string().into_encoded_bytes();
+    let length = path.len();
+    context.shared.yank(Arc::new(path), 0..length, None);
 }
 
 pub(super) fn edit(id: NodeId, context: &mut Context) {

@@ -155,6 +155,7 @@ impl App {
         let now = Instant::now();
         let mut changed = self.shared.expire_toast(now);
         changed |= self.shared.announce(now);
+        changed |= self.shared.poll_yank();
         if let Some(change) = self.shared.poll_comparison() {
             self.follow(&change);
             changed = true;

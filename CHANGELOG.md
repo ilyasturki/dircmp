@@ -6,6 +6,7 @@
 
 - `dircmp diff --side-by-side` prints two folders or two files in two columns
 - `zD` in the directory view, and "Show dates" in the preferences, show or hide the date column
+- File diff: `y` copies the focused hunk, or line, to the clipboard
 
 ### Changed
 
@@ -15,6 +16,7 @@
 ### Fixed
 
 - An action whose keys were removed is still listed, so it can be given one again
+- A clipboard program that fails is said, instead of nothing
 
 ## [1.6.0] - 2026-12-24
 

@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{Job, Jobs};
+use super::{Job, Jobs, programs};
 use crate::engine::{
     self, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
@@ -48,6 +49,8 @@ pub struct Shared {
     notice: Option<String>,
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
+    // Answers with what to say once the clipboard has it.
+    yanking: Option<Job<Result<Option<String>, String>>>,
     scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
     operations: Operations,
@@ -90,6 +93,7 @@ impl Shared {
             edited: false,
             toast: None,
             toast_is_scan: false,
+            yanking: None,
             scan: None,
             refresh: VecDeque::new(),
             operations: Operations::start(paths.cache.clone(), &paths.data),
@@ -145,6 +149,25 @@ impl Shared {
     pub fn show_toast(&mut self, message: impl Into<String>) {
         self.toast_is_scan = false;
         self.toast = Some((message.into(), Instant::now() + TOAST));
+    }
+
+    pub fn yank(&mut self, source: Arc<Vec<u8>>, range: Range<usize>, said: Option<String>) {
+        self.yanking = Some(
+            self.jobs
+                .start(move |_| programs::clipboard(&source[range]).map(|()| said)),
+        );
+    }
+
+    pub(super) fn poll_yank(&mut self) -> bool {
+        let Some(result) = self.yanking.as_ref().and_then(Job::poll) else {
+            return false;
+        };
+        self.yanking = None;
+        match result {
+            Ok(Some(message)) | Err(message) => self.show_toast(message),
+            Ok(None) => {}
+        }
+        true
     }
 
     pub fn rescan(&mut self) {

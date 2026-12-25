@@ -45,6 +45,7 @@ pub enum Command {
     Delete,
     CopyHunkTo(Side),
     CopyHunkFromFocused,
+    YankHunk,
     IncreaseDiffContext,
     DecreaseDiffContext,
     ToggleLineMode,

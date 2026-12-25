@@ -475,6 +475,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         command: Command::CopyHunkFromFocused,
     },
     Default {
+        id: "fileDiffYankHunk",
+        mode: Mode::File,
+        label: "",
+        description: "yank hunk",
+        help: "Copy focused hunk to clipboard",
+        keys: &["y"],
+        help_key: "y",
+        command: Command::YankHunk,
+    },
+    Default {
         id: "fileDiffIncreaseContext",
         mode: Mode::File,
         label: "{/}",

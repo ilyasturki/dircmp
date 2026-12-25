@@ -245,22 +245,23 @@ Works everywhere.
 
 ### File diff view
 
-| Key            | Action                              |
-| -------------- | ----------------------------------- |
-| `j` / `↓`      | Next change (or line in line mode)  |
-| `k` / `↑`      | Previous change (or line)           |
-| `G` / `gg`     | Jump to last / first change         |
-| `Ctrl+e` / `y` | Scroll view down / up               |
-| `zz`           | Center focused change in view       |
-| `zt` / `zb`    | Focused change to top / bottom      |
-| `>`            | Copy focused hunk to right          |
-| `<`            | Copy focused hunk to left           |
-| `Space`        | Copy focused hunk from focused side |
-| `}` / `{`      | Increase / decrease context lines   |
-| `a`            | Toggle line-by-line selection mode  |
-| `w`            | Toggle soft-wrap for long lines     |
-| `e`            | Open focused side in `$EDITOR`      |
-| `q` / `Esc`    | Close file diff view                |
+| Key            | Action                                   |
+| -------------- | ---------------------------------------- |
+| `j` / `↓`      | Next change (or line in line mode)       |
+| `k` / `↑`      | Previous change (or line)                |
+| `G` / `gg`     | Jump to last / first change              |
+| `Ctrl+e` / `y` | Scroll view down / up                    |
+| `zz`           | Center focused change in view            |
+| `zt` / `zb`    | Focused change to top / bottom           |
+| `>`            | Copy focused hunk to right               |
+| `<`            | Copy focused hunk to left                |
+| `Space`        | Copy focused hunk from focused side      |
+| `y`            | Yank focused hunk to clipboard           |
+| `}` / `{`      | Increase / decrease context lines        |
+| `a`            | Toggle line-by-line selection mode       |
+| `w`            | Toggle soft-wrap for long lines          |
+| `e`            | Open focused side in `$EDITOR`           |
+| `q` / `Esc`    | Close file diff view                     |
 
 ## Configuration
 
