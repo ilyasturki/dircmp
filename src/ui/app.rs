@@ -26,6 +26,7 @@ struct App {
     quit: bool,
     resized: bool,
     input: Input,
+    held: VecDeque<Event>,
     signals: Signals,
 }
 
@@ -91,6 +92,7 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
             gathered: VecDeque::new(),
             was_empty: Instant::now(),
         },
+        held: VecDeque::new(),
         signals,
     };
     let ended = app.drive(&mut terminal);
@@ -129,7 +131,7 @@ impl App {
                 || opening
                 || self.shared.jobs.finished() != finished
                 || self.shared.is_operating();
-            let mut next = self.input.next(self.wait(jobs_running))?;
+            let mut next = self.next_event(self.wait(jobs_running))?;
             changed |= next.is_some();
             let frame_end = Instant::now() + FRAME;
             while let Some(event) = next {
@@ -141,9 +143,22 @@ impl App {
                 if self.quit || unseen || Instant::now() >= frame_end {
                     break;
                 }
-                next = self.input.next(DRAIN)?;
+                next = self.next_event(DRAIN)?;
             }
         }
+    }
+
+    fn holds_keys(&self) -> bool {
+        self.views.iter().any(|view| view.holds_keys())
+    }
+
+    fn next_event(&mut self, wait: Duration) -> io::Result<Option<Event>> {
+        if !self.holds_keys()
+            && let Some(event) = self.held.pop_front()
+        {
+            return Ok(Some(event));
+        }
+        self.input.next(wait)
     }
 
     fn wait(&self, jobs_running: bool) -> Duration {
@@ -199,6 +214,17 @@ impl App {
     fn event(&mut self, event: &Event) {
         // A size that went and came back still left the terminal's screen clipped.
         self.resized |= matches!(event, Event::Resize(..));
+        let typed = match event {
+            Event::Key(key) => {
+                (key.code, key.modifiers) != (KeyCode::Char('c'), KeyModifiers::CONTROL)
+            }
+            Event::Paste(_) => true,
+            _ => false,
+        };
+        if typed && self.holds_keys() {
+            self.held.push_back(event.clone());
+            return;
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(*key),
             Event::Paste(text) => self.paste(text),

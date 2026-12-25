@@ -965,3 +965,20 @@ fn copying_a_file_over_a_link_of_the_same_name_asks_first() {
     screen.wait_for("Delete x from right panel?");
     assert!(sandbox.path("right/x").is_symlink());
 }
+
+#[test]
+fn a_key_typed_right_after_a_long_jump_waits_for_it() {
+    let sandbox = Sandbox::new();
+    for index in 0..10_100 {
+        sandbox.write(&format!("left/a/{index}"), "");
+        sandbox.write(&format!("right/a/{index}"), "");
+    }
+    sandbox.write("left/z", "changed on the left\n");
+    sandbox.write("right/z", "right\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("[1 diff]");
+
+    screen.press("]cd");
+
+    screen.wait_for("Delete z from left panel?");
+}

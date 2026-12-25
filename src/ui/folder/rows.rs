@@ -107,8 +107,13 @@ impl Rows {
         }
     }
 
+    pub fn awaits_jump(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.order.jump.is_some() || pending.order.focus.is_some())
+    }
+
     pub fn move_cursor(&mut self, motion: Motion, count: usize) {
-        self.leave_target();
         let last = self.list.len().saturating_sub(1);
         self.cursor = match motion {
             Motion::Up => self.cursor.saturating_sub(count),
@@ -123,14 +128,12 @@ impl Rows {
         let Some(index) = self.list.iter().position(|row| row.id == id) else {
             return false;
         };
-        self.leave_target();
         self.cursor = index;
         self.show_cursor();
         true
     }
 
     pub fn scroll(&mut self, down: bool) {
-        self.leave_target();
         self.offset = if down {
             (self.offset + 1).min(self.last_offset())
         } else {
@@ -167,16 +170,10 @@ impl Rows {
     }
 
     pub fn poll(&mut self, comparison: &Comparison) -> bool {
-        let Some(mut arranged) = self.pending.as_ref().and_then(|pending| pending.job.poll())
-        else {
+        let Some(arranged) = self.pending.as_ref().and_then(|pending| pending.job.poll()) else {
             return false;
         };
-        if let Some(Pending { order, .. }) = self.pending.take()
-            && order.jump.is_none()
-            && order.focus.is_none()
-        {
-            arranged.focus = None;
-        }
+        self.pending = None;
         self.install(arranged, comparison);
         true
     }
@@ -223,15 +220,7 @@ impl Rows {
     }
 
     pub fn jump_to_change(&mut self, down: bool, comparison: &Arc<Comparison>) {
-        let awaited = self.pending.as_ref().map(|pending| &pending.order);
-        // A held key jumps as fast as the listing answers, never more than one behind.
-        if awaited.is_some_and(|order| order.jump.is_some()) {
-            return;
-        }
-        let Some(from) = awaited
-            .and_then(|order| order.focus)
-            .or_else(|| self.focused())
-        else {
+        let Some(from) = self.focused() else {
             return;
         };
         match next_change(comparison, &self.listing, from, down, INLINE_ENTRIES) {
@@ -271,21 +260,35 @@ impl Rows {
         self.expanded = self.expanded.iter().filter_map(|&id| moved(id)).collect();
         let focused = self.focused().and_then(moved);
         // The rows listed until now name entries of the previous scan: they can't stay.
-        self.pending = None;
+        let awaited = self.pending.take().map(|pending| pending.order);
         let left = std::mem::take(&mut self.list);
         let open = if self.listing.filter == Filter::All {
             Vec::new()
         } else {
             vec![Comparison::ROOT]
         };
+        // A jump still awaited is made again: the keys behind it are held for where it lands.
+        let jump = awaited.as_ref().and_then(|order| {
+            let (from, down) = order.jump?;
+            let from = moved(from).or_else(|| {
+                let survivor = |row: &Row| moved(row.id);
+                let (before, after) = left.split_at(self.cursor.min(left.len()));
+                if down {
+                    before.iter().rev().find_map(survivor)
+                } else {
+                    after.iter().find_map(survivor)
+                }
+            })?;
+            Some((from, down))
+        });
         let order = Order {
             open,
-            jump: None,
-            focus: None,
+            jump,
+            focus: awaited.and_then(|order| order.focus).and_then(moved),
         };
         let expanded = std::mem::take(&mut self.expanded);
         let mut arranged = arrange(comparison, &self.listing, expanded, &order);
-        arranged.focus = focused.and_then(|focused| {
+        arranged.focus = arranged.focus.or(focused.and_then(|focused| {
             let listed: HashSet<NodeId> = arranged.list.iter().map(|row| row.id).collect();
             let folded = self.listing.query.is_empty()
                 && std::iter::successors(comparison.parent(focused), |&id| comparison.parent(id))
@@ -297,15 +300,8 @@ impl Rows {
                 .skip(self.cursor + 1)
                 .filter_map(|row| moved(row.id))
                 .find(|id| listed.contains(id))
-        });
+        }));
         self.install(arranged, comparison);
-    }
-
-    fn leave_target(&mut self) {
-        if let Some(pending) = &mut self.pending {
-            pending.order.jump = None;
-            pending.order.focus = None;
-        }
     }
 
     fn collapse(&mut self, folder: NodeId, comparison: &Arc<Comparison>) {

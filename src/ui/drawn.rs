@@ -10,7 +10,7 @@ use super::dialogs::{self, Asking, ConfirmDelete, ContextMenu, FilterDialog, Qui
 use super::file::{FilePair, FileScreen};
 use super::folder::FolderScreen;
 use super::{Action, Canvas, Context, Launch, Shared, View};
-use crate::command::Command;
+use crate::command::{Command, Motion};
 use crate::engine::Operation;
 use crate::model::{Comparison, NodeId, Root};
 use crate::settings::Paths;
@@ -375,4 +375,33 @@ fn a_long_copy_says_that_it_runs_beside_the_search_at_any_width() {
         assert!(shown.contains("/file "), "{width}: {shown}");
     }
     app.settle(&mut screen);
+}
+
+// A scan that lands within the milliseconds of a jump can't be timed from a terminal.
+#[test]
+fn a_long_jump_is_still_made_when_the_listing_is_replaced_under_it() {
+    let mut app = App::new();
+    for number in 0..10_100 {
+        app.write(&format!("left/a/{number}"));
+        app.write(&format!("right/a/{number}"));
+    }
+    let mut screen = FolderScreen::default();
+    app.shared.rescan();
+    app.settle(&mut screen);
+
+    app.command(&mut screen, Command::JumpToChange(Motion::Down));
+    assert!(screen.holds_keys());
+    screen.comparison_changed(&Some, &app.shared);
+    assert!(!screen.holds_keys());
+
+    let mut actions = Vec::new();
+    screen.command(
+        Command::Delete,
+        &mut App::context(&mut app.shared, &mut actions),
+    );
+    let Some(Action::Open(mut dialog)) = actions.pop() else {
+        panic!("no confirmation");
+    };
+    let shown = app.shown(dialog.as_mut());
+    assert!(shown.contains("Delete only-left"), "{shown}");
 }

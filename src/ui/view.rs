@@ -62,6 +62,11 @@ pub trait View {
         false
     }
 
+    // True: what is typed now is meant for a line not reached yet, and is kept until it is.
+    fn holds_keys(&self) -> bool {
+        false
+    }
+
     // True: the key is used up before any shortcut reads it.
     fn intercept(&mut self, _key: KeyEvent) -> bool {
         false

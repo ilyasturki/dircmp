@@ -44,6 +44,7 @@
 - Deleting a folder says which ignored files go with it (`.git`, `node_modules`), and stops if the folder holds ignored files the question did not name
 - A folder paired by hand no longer disappears after an action on a file named like its partner, which left the partner to be deleted by the next `>`
 - Copying over something other than the line shown, such as a folder of the same name paired with another, asks first instead of overwriting its files
+- Past 10,000 entries, a key typed right after `]c` or `[c` waits for the jump instead of acting on the line the cursor was leaving
 
 ## [1.6.0] - 2026-12-24
 

@@ -56,6 +56,10 @@ impl View for FolderScreen {
         self.draw_screen(canvas);
     }
 
+    fn holds_keys(&self) -> bool {
+        self.rows.awaits_jump()
+    }
+
     fn poll(&mut self, context: &mut Context) -> bool {
         let listed = context.shared.comparison.as_ref();
         let mut changed = listed.is_some_and(|comparison| self.rows.poll(comparison));
