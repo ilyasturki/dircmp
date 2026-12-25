@@ -220,10 +220,12 @@ impl Trash {
 
     fn is_as_rescued(&self, held: &Location) -> bool {
         let path = held.path();
-        let rescued = self.as_rescued.iter().find(|(rescued, _)| *rescued == path);
-        rescued
-            .zip(held.stamp().ok())
-            .is_some_and(|((_, rescued), now)| rescued.find_change(&now, &path).is_none())
+        self.as_rescued.iter().any(|(rescued, stamp)| {
+            *rescued == path
+                && held
+                    .stamp()
+                    .is_ok_and(|now| stamp.find_change(&now, &path).is_none())
+        })
     }
 
     // After a successful retry, `held` is plain history again, unless the folder has anything else.
