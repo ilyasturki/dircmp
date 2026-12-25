@@ -36,8 +36,7 @@
 - A file changed on a server while dircmp is open is no longer overwritten without a word: the copy or undo is refused, and a refresh shows the new version
 - After a Ctrl+C typed in your editor, quitting still waits for files to reach the server. Files given up are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error
 - When a remote folder is no longer mounted, copies, deletes and undo are refused with a message, instead of writing in the empty folder left on your disk
-- A difference in the last newline is no longer hidden when the last line also stands higher up: the files are not called identical, and it shows and can be copied when they differ elsewhere too
-- Two identical last lines are no longer shown as different, or set against the wrong line when one file has Windows line endings
+- The last line is compared truthfully: a difference in the last newline is no longer hidden or called identical, and identical last lines are no longer shown as different
 - On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do
 
 ## [1.6.0] - 2026-12-24
