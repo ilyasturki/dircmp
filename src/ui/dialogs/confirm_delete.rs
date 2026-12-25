@@ -45,8 +45,7 @@ pub struct ConfirmDelete {
 }
 
 impl ConfirmDelete {
-    /// `side` is the one that loses what `operation` removes, `search` what finds the ignored
-    /// files it takes too.
+    /// `side` loses what `operation` removes, and `search` finds the ignored files among it.
     pub fn new(
         operation: Operation,
         asking: Asking,

@@ -372,8 +372,7 @@ impl Comparison {
         }
     }
 
-    /// A refresh replaces whole rows: `scope` has to read both names of each row it touches, and
-    /// of each pair, in `linked`, that may make a row of them.
+    /// A refresh replaces whole rows, so `scope` must read both names of each row and `linked` pair.
     pub fn widen(&self, scope: &mut Scope, linked: &[Sides<OsString>]) {
         let Some(folder) = self.find(&Place(scope.parent.clone().map(Some))) else {
             return;
