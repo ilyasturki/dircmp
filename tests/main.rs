@@ -14,3 +14,5 @@ mod remote;
 mod settings;
 mod support;
 mod terminal;
+#[cfg(target_os = "linux")]
+mod trash;

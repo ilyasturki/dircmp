@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::directory::{Directory, THROUGH_LINK};
 use super::files::Stamp;
+use super::sync::Syncs;
 use crate::engine::folder::{FileType, Identity};
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task};
@@ -115,11 +116,11 @@ impl Location {
             .map_or(Stamp::Absent, |opened| Stamp::read(opened.at())))
     }
 
-    pub fn copy_to(&self, to: At, task: &Task) -> Result<(), Stop> {
+    pub fn copy_to(&self, to: At, task: &Task, syncs: &mut Syncs) -> Result<(), Stop> {
         let from = self
             .open()?
             .ok_or_else(|| refused(&self.path(), "No longer there"))?;
-        super::files::copy(from.at(), to, &self.relative, &self.links, task)
+        super::files::copy(from.at(), to, &self.relative, &self.links, task, syncs)
     }
 
     fn folder(&self) -> &Path {

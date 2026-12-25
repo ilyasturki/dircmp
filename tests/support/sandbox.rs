@@ -49,6 +49,29 @@ pub fn finish(command: &mut Command) -> Output {
     })
 }
 
+// Free to mount, in a user namespace of its own.
+#[cfg(target_os = "linux")]
+pub fn as_its_own_root(program: &OsStr) -> Command {
+    let mut command = Command::new("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount"])
+        .arg(program);
+    command
+}
+
+#[cfg(target_os = "linux")]
+pub fn passes_as_its_own_root(ignored_test: &str) {
+    let answer = as_its_own_root(std::env::current_exe().unwrap().as_os_str())
+        .args(["--exact", ignored_test, "--ignored"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&answer.stdout);
+    assert!(
+        answer.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}
+
 pub struct Sandbox {
     root: PathBuf,
     env: Vec<(String, String)>,

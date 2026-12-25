@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io;
+use std::io::{self, Write};
 use std::process::{Command as Program, ExitStatus};
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,9 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
     // Given back first: the screen does not stay up, frozen, while a copy ends.
     drop(terminal);
     app.shared.finish_yank(COPY_ON_QUIT);
+    for kept in app.shared.finish_operations() {
+        let _ = writeln!(io::stderr(), "{kept}");
+    }
     // It can be closed during that wait too.
     lost.or_else(|| app.signals.hangup())
         .map_or(ended, |hangup| Ok(Exit::Signal(hangup)))
@@ -109,6 +112,7 @@ impl App {
         let mut changed = true;
         loop {
             let finished = self.shared.jobs.finished();
+            let opening = self.shared.is_opening_trash();
             changed |= self.poll();
             self.settle(terminal)?;
             if self.quit && !self.shared.is_operating() {
@@ -122,6 +126,7 @@ impl App {
             }
             // Read after the poll, which starts jobs; one that already ended still counts.
             let jobs_running = self.shared.jobs.any_running()
+                || opening
                 || self.shared.jobs.finished() != finished
                 || self.shared.is_operating();
             let mut next = self.input.next(self.wait(jobs_running))?;

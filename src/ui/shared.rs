@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{Job, Jobs, programs};
 use crate::engine::{
-    self, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
+    self, Kept, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
 use crate::format::{self, DateFormat};
 use crate::model::{Comparison, Filter, NodeId, Patch, Root, Scope, Sort};
@@ -46,7 +46,9 @@ pub struct Shared {
     extra_ignore: Vec<String>,
     follow_links: bool,
     edited: bool,
-    notice: Option<String>,
+    // Shown one after the other, once the first scan is done.
+    notices: VecDeque<String>,
+    kept: Vec<String>,
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
     // Answers with what to say once the clipboard has it.
@@ -72,10 +74,11 @@ impl Shared {
     pub fn new(paths: Paths, launch: Launch) -> Self {
         let config = Config::load(&paths);
         let pair_file = PairFile::new(&paths, launch.roots.as_ref().map(Root::lasting_name));
-        let notice = Overrides::unreadable(&paths);
+        let notices = Overrides::unreadable(&paths).into_iter().collect();
         Self {
             keymap: Keymap::new(&Overrides::load(&paths)),
-            notice,
+            notices,
+            kept: Vec::new(),
             filter: Filter::default(),
             sort: Sort::default(),
             dates: DateFormat::new(config.date_locale.as_deref()),
@@ -286,7 +289,55 @@ impl Shared {
     }
 
     pub(super) fn expire_toast(&mut self, now: Instant) -> bool {
-        self.toast.take_if(|(_, end)| *end <= now).is_some()
+        let expired = self.toast.take_if(|(_, end)| *end <= now).is_some();
+        if expired {
+            self.show_notice();
+        }
+        expired
+    }
+
+    fn show_notice(&mut self) {
+        if !self.is_scanning()
+            && self.toast_beyond_scan().is_none()
+            && let Some(message) = self.notices.pop_front()
+        {
+            self.show_toast(message);
+        }
+    }
+
+    fn poll_kept(&mut self) -> bool {
+        let before = self.kept.len();
+        while let Some(kept) = self.operations.poll_kept() {
+            match kept {
+                Kept::Interrupted(path) => {
+                    let path = text::name(path.as_os_str());
+                    let message = format!("Recovered from an interrupted session: {path}");
+                    self.notices.push_back(message.clone());
+                    self.kept.push(message);
+                }
+                Kept::Rescued(path) => {
+                    let path = text::name(path.as_os_str());
+                    self.kept
+                        .push(format!("Could not be put back, kept in: {path}"));
+                }
+            }
+        }
+        let found = self.kept.len() > before;
+        if found {
+            self.show_notice();
+        }
+        found
+    }
+
+    pub(super) fn is_opening_trash(&self) -> bool {
+        !self.operations.is_open()
+    }
+
+    /// What the trash keeps for the user, that a message on screen was too short to say.
+    pub(super) fn finish_operations(&mut self) -> &[String] {
+        self.operations.finish();
+        self.poll_kept();
+        &self.kept
     }
 
     pub(super) fn cancel_operations(&self) {
@@ -294,7 +345,7 @@ impl Shared {
     }
 
     pub(super) fn poll_comparison(&mut self) -> Option<Change> {
-        let mut finished = false;
+        let mut finished = self.poll_kept();
         while let Some(outcome) = self.operations.poll() {
             self.finish(outcome);
             finished = true;
@@ -359,8 +410,8 @@ impl Shared {
                 Ok(mut comparison) => {
                     comparison.set_compare_dates(self.config.compare_dates);
                     self.error = None;
-                    if let Some(message) = self.notice.take() {
-                        self.show_toast(message);
+                    if !self.notices.is_empty() {
+                        self.show_notice();
                     } else if let Some(elapsed) = elapsed {
                         self.show_toast(format!("Scanned in {}", format::duration(elapsed)));
                         self.toast_is_scan = true;

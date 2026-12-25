@@ -1,81 +1,214 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::files;
+use super::files::{self, Stamp};
+use super::location::Location;
+use super::sync::Syncs;
 use crate::engine::Stop;
 use crate::engine::reason::failed;
+use crate::text;
 
-#[derive(Debug)]
+// The empty file that tells a later start what to do with a session that died: what an operation was
+// moving is kept, and so is what a message said to find there.
+const IDLE: &str = "idle";
+const BUSY: &str = "busy";
+const KEPT: &str = "kept";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    // Left by a session stopped in the middle of an operation.
+    Interrupted(PathBuf),
+    // What an operation of this one could not put back.
+    Rescued(PathBuf),
+}
+
 pub(super) struct Trash {
     root: PathBuf,
-    session: Option<PathBuf>,
+    session: Option<Session>,
     slots: u64,
+    operations: u64,
+    rescued: Vec<PathBuf>,
+    kept: Sender<Kept>,
+}
+
+struct Session {
+    path: PathBuf,
+    name: String,
+    mark: &'static str,
+    // Something a message named could not leave it.
+    is_kept: bool,
+}
+
+impl Session {
+    fn mark(&mut self, mark: &'static str) -> io::Result<()> {
+        if self.mark != mark {
+            fs::rename(self.path.join(self.mark), self.path.join(mark))?;
+            self.mark = mark;
+        }
+        Ok(())
+    }
 }
 
 impl Trash {
-    pub fn open(cache: &Path) -> Self {
+    pub fn open(cache: &Path, kept: Sender<Kept>) -> Self {
         let root = cache.join("trash");
-        purge_orphans(&root);
+        for interrupted in purge_orphans(&root) {
+            let _ = kept.send(Kept::Interrupted(interrupted));
+        }
         Self {
             root,
             session: None,
             slots: 0,
+            operations: 0,
+            rescued: Vec::new(),
+            kept,
         }
     }
 
-    // The disk of the trash, which may not exist yet.
+    // It may not exist yet.
     #[cfg(unix)]
-    pub fn device(&self) -> Option<u64> {
-        let found = self
-            .root
-            .ancestors()
-            .find_map(|folder| fs::metadata(folder).ok());
-        found.map(|found| std::os::unix::fs::MetadataExt::dev(&found))
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
-    pub fn slot(&mut self, path: &Path) -> Result<PathBuf, Stop> {
-        let session = match &self.session {
+    fn session(&mut self) -> Result<&mut Session, Stop> {
+        let session = match self.session.take() {
             Some(session) => session,
             None => {
                 let started = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis();
-                let session = self.root.join(format!("{}-{started}", std::process::id()));
-                create_private(&session).map_err(|error| failed(&session, &error))?;
-                self.session.insert(session)
+                let name = format!("{}-{started}", std::process::id());
+                let path = self.root.join(&name);
+                create_private(&path)
+                    .and_then(|()| File::create(path.join(IDLE)))
+                    .map_err(|error| failed(&path, &error))?;
+                Session {
+                    path,
+                    name,
+                    mark: IDLE,
+                    is_kept: false,
+                }
             }
         };
+        Ok(self.session.insert(session))
+    }
+
+    pub fn slot(&mut self, path: &Path) -> Result<PathBuf, Stop> {
         self.slots += 1;
-        let slot = session.join(self.slots.to_string());
+        let number = self.slots.to_string();
+        let slot = self.session()?.path.join(number);
         fs::create_dir(&slot).map_err(|error| failed(&slot, &error))?;
         Ok(slot.join(path.file_name().unwrap_or(path.as_os_str())))
     }
 
-    pub fn discard(held: &Path) {
-        if let Some(slot) = held.parent() {
+    // From here to `end`, stopping the app leaves the session to be kept. `takes`: it will hold
+    // something it does not yet.
+    pub fn begin(&mut self, takes: bool) -> Result<(), Stop> {
+        self.operations += 1;
+        self.session.take_if(|session| !session.path.exists());
+        if !takes && self.session.is_none() {
+            return Ok(());
+        }
+        let session = self.session()?;
+        let path = session.path.clone();
+        session.mark(BUSY).map_err(|error| failed(&path, &error))
+    }
+
+    // The mark reaches the disk with what it is about, which leaves another one.
+    pub fn sync_mark(&self, syncs: &mut Syncs) -> Result<(), Stop> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let mark = session.path.join(session.mark);
+        for path in [&mark, &session.path, &self.root] {
+            if let Ok(file) = File::open(path) {
+                syncs.add(file, path)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn end(&mut self) {
+        if let Some(session) = &mut self.session {
+            // Left as busy, it is kept: the safe side.
+            let _ = session.mark(if session.is_kept { KEPT } else { IDLE });
+        }
+    }
+
+    // What a message named is there too, though no longer in the session.
+    pub fn holds(&self, held: &Location) -> bool {
+        held.path().starts_with(&self.root)
+    }
+
+    pub fn discard(&self, held: &Location) {
+        if let Some(slot) = self.slot_of(&held.path()) {
             files::remove_own(slot);
         }
     }
 
-    pub fn rescue(&self, held: &Path) -> PathBuf {
-        let safe = self
-            .root
-            .join(format!("recovered-{}-{}", std::process::id(), self.slots));
-        match held.parent().map(|slot| fs::rename(slot, &safe)) {
-            Some(Ok(())) => safe.join(held.file_name().unwrap_or_default()),
-            _ => held.to_owned(),
+    // None for what a message named, which stays.
+    fn slot_of<'a>(&self, held: &'a Path) -> Option<&'a Path> {
+        let session = self.session.as_ref()?;
+        held.parent()
+            .filter(|slot| slot.parent() == Some(&session.path))
+    }
+
+    // Moves it where quitting leaves it, for `explain` to name.
+    pub fn rescue(&mut self, held: Location) -> Location {
+        if held.stamp() == Ok(Stamp::Absent) {
+            return held;
         }
+        let path = held.path();
+        let safe = self.keep(&path).unwrap_or(path);
+        let _ = self.kept.send(Kept::Rescued(safe.clone()));
+        self.rescued.push(safe.clone());
+        Location::own(&safe)
+    }
+
+    fn keep(&mut self, held: &Path) -> Option<PathBuf> {
+        let slot = self.slot_of(held)?;
+        let session = self.session.as_mut()?;
+        let folder = self
+            .root
+            .join(format!("recovered-{}-{}", session.name, self.operations));
+        let safe = folder.join(slot.file_name()?);
+        let moved = create_private(&folder).and_then(|()| fs::rename(slot, &safe));
+        session.is_kept |= moved.is_err();
+        moved.ok()?;
+        Some(safe.join(held.file_name()?))
+    }
+
+    pub fn explain(&mut self, stop: Stop) -> Stop {
+        let rescued = std::mem::take(&mut self.rescued);
+        let folder = rescued
+            .first()
+            .and_then(|path| path.parent()?.parent())
+            .filter(|folder| rescued.iter().all(|path| path.starts_with(folder)));
+        let places = match (rescued.as_slice(), folder) {
+            ([], _) => return stop,
+            ([_, _, ..], Some(folder)) => text::name(folder.as_os_str()),
+            (paths, _) => paths
+                .iter()
+                .map(|path| text::name(path.as_os_str()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        Stop::Failed(format!("{stop}. What was there is in {places}"))
     }
 }
 
 impl Drop for Trash {
     fn drop(&mut self) {
-        if let Some(session) = &self.session {
-            files::remove_own(session);
+        if let Some(session) = &self.session
+            && session.mark == IDLE
+        {
+            files::remove_own(&session.path);
         }
     }
 }
@@ -93,18 +226,40 @@ pub(super) fn names(folder: &Path) -> impl Iterator<Item = OsString> {
     items.map(|item| item.file_name())
 }
 
-fn purge_orphans(root: &Path) {
+// The answer is what was kept, of sessions stopped in the middle of an operation.
+fn purge_orphans(root: &Path) -> Vec<PathBuf> {
+    let mut interrupted = Vec::new();
     for name in names(root) {
         let owner = name.to_str().and_then(|name| {
             let (process, started) = name.split_once('-')?;
             started.parse::<u64>().ok()?;
             process.parse::<i32>().ok()
         });
-        let session = root.join(name);
-        if owner.is_some_and(|process| is_orphan(process, &session)) {
+        let session = root.join(&name);
+        if !owner.is_some_and(|process| is_orphan(process, &session)) || session.join(KEPT).exists()
+        {
+            continue;
+        }
+        let holds_something =
+            || names(&session).any(|slot| names(&session.join(slot)).next().is_some());
+        if !session.join(BUSY).exists() || !holds_something() {
             files::remove_own(&session);
+            continue;
+        }
+        let mut recovered = OsString::from("recovered-");
+        recovered.push(&name);
+        let recovered = root.join(recovered);
+        match fs::rename(&session, &recovered) {
+            Ok(()) => {
+                let _ = fs::remove_file(recovered.join(BUSY));
+                interrupted.push(recovered);
+            }
+            // Another start may have been first.
+            Err(_) if !session.exists() => {}
+            Err(_) => interrupted.push(session),
         }
     }
+    interrupted
 }
 
 #[cfg(unix)]

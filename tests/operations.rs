@@ -12,6 +12,8 @@ use dircmp::model::{CompareOptions, Comparison, NodeId, Root};
 use dircmp::side::{Side, Sides};
 
 use crate::support::{Sandbox, find};
+#[cfg(target_os = "linux")]
+use crate::support::{as_its_own_root, passes_as_its_own_root};
 
 pub struct Desk {
     pub sandbox: Sandbox,
@@ -27,13 +29,19 @@ impl Desk {
         Self::with_cache(sandbox, &cache)
     }
 
-    fn with_cache(sandbox: Sandbox, cache: &Path) -> Self {
+    pub fn with_cache(sandbox: Sandbox, cache: &Path) -> Self {
         Self {
             operations: Operations::start(cache.to_owned(), &sandbox.path("data/dircmp")),
             ignore: Arc::new(Matcher::new(["node_modules", ".git"])),
             follow_links: false,
             sandbox,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn close(self) -> Sandbox {
+        drop(self.operations);
+        self.sandbox
     }
 
     pub fn compare(&self) -> Comparison {
@@ -734,14 +742,7 @@ const FOLDING: [&str; 5] = ["-t", "tmpfs", "-o", "casefold", "tmpfs"];
 #[cfg(target_os = "linux")]
 #[test]
 fn a_disk_that_ignores_case_never_gets_one_name_for_two() {
-    let namespace = |program: &std::ffi::OsStr| {
-        let mut command = std::process::Command::new("unshare");
-        command
-            .args(["--user", "--map-root-user", "--mount"])
-            .arg(program);
-        command
-    };
-    let probe = namespace("mount".as_ref())
+    let probe = as_its_own_root("mount".as_ref())
         .args(FOLDING)
         .arg("/tmp")
         .output();
@@ -749,19 +750,7 @@ fn a_disk_that_ignores_case_never_gets_one_name_for_two() {
         eprintln!("no case-folding tmpfs here: nothing was checked");
         return;
     }
-    let answer = namespace(std::env::current_exe().unwrap().as_os_str())
-        .args([
-            "--exact",
-            "operations::on_a_disk_that_ignores_case",
-            "--ignored",
-        ])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&answer.stdout);
-    assert!(
-        answer.status.success() && said.contains("1 passed"),
-        "{said}"
-    );
+    passes_as_its_own_root("operations::on_a_disk_that_ignores_case");
 }
 
 #[cfg(target_os = "linux")]

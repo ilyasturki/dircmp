@@ -7,12 +7,14 @@ use std::time::SystemTime;
 use super::directory::{Details, Directory};
 use super::location::{At, Links, Location, enter};
 use super::staging::is_staging;
+use super::sync::{Syncs, sync};
 use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task};
 
 const CHUNK: u64 = 16 * 1024 * 1024;
 
+pub(super) const CHANGED_SINCE: &str = "It changed since";
 pub(super) const SPELLED_ALIKE: &str = "Another name differs only by case there";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,21 @@ impl Stamp {
         Ok(folder.names()?.into_iter().map(read).collect())
     }
 
+    // The first entry at `path` or below that is not the same in both. Names are sorted.
+    pub fn find_change(&self, now: &Self, path: &Path) -> Option<PathBuf> {
+        let (Self::Folder(before), Self::Folder(after)) = (self, now) else {
+            return (self != now).then(|| path.to_owned());
+        };
+        let same = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        match (before.get(same), after.get(same)) {
+            (Some((name, before)), Some((other, now))) if name == other => {
+                before.find_change(now, &path.join(name))
+            }
+            (Some((name, _)), Some((other, _))) => Some(path.join(name.min(other))),
+            (one, other) => one.or(other).map(|(name, _)| path.join(name)),
+        }
+    }
+
     // The first entry at `path` or below that is not a file, a folder or a link.
     #[cfg(unix)]
     pub fn find_special(&self, path: &Path) -> Option<PathBuf> {
@@ -91,24 +108,30 @@ pub(super) fn is_listed(at: At) -> bool {
 }
 
 // `relative` is where `from` is below its compared folder, to know the links that were followed.
+// Failing, it leaves the folders and whole files it made; until `syncs` ends, the disk may lose them.
 pub(super) fn copy(
     from: At,
     to: At,
     relative: &Path,
     links: &Links,
     task: &Task,
+    syncs: &mut Syncs,
 ) -> Result<(), Stop> {
     if find(to)?.is_some() {
         return Err(refused(to.path, "Already exists"));
     }
-    let copy = Copy {
+    let mut copy = Copy {
         links,
         task,
+        syncs,
         taken: Taken::Refuse,
     };
-    copy.run(from, to, relative).inspect_err(|_| {
-        let _ = remove(to);
-    })
+    copy.run(from, to, relative)
+}
+
+// One of the app's own, or of no link followed.
+pub(super) fn copy_plain(from: At, to: At, task: &Task, syncs: &mut Syncs) -> Result<(), Stop> {
+    copy(from, to, Path::new(""), &Links::default(), task, syncs)
 }
 
 // Nothing was at the destination: what a copy finds taken is another of its names, on a disk that
@@ -122,6 +145,7 @@ enum Taken {
 struct Copy<'a> {
     links: &'a Links,
     task: &'a Task,
+    syncs: &'a mut Syncs,
     taken: Taken,
 }
 
@@ -134,7 +158,7 @@ impl Copy<'_> {
         }
     }
 
-    fn run(&self, from: At, to: At, relative: &Path) -> Result<(), Stop> {
+    fn run(&mut self, from: At, to: At, relative: &Path) -> Result<(), Stop> {
         self.task.check()?;
         let unread = |error| failed(from.path, &error);
         let followed = self.links.get(relative);
@@ -164,7 +188,7 @@ impl Copy<'_> {
     }
 
     fn copy_folder(
-        &self,
+        &mut self,
         from: At,
         to: At,
         relative: &Path,
@@ -194,11 +218,12 @@ impl Copy<'_> {
             };
             self.run(child, copied, &relative.join(&name))?;
         }
+        let handle = copied.handle();
         copied.finish(found.modified, found.permissions);
-        Ok(())
+        handle.map_or(Ok(()), |handle| self.syncs.add(handle, to.path))
     }
 
-    fn copy_file(&self, from: At, to: At, mut source: File) -> Result<(), Stop> {
+    fn copy_file(&mut self, from: At, to: At, source: File) -> Result<(), Stop> {
         let found = source
             .metadata()
             .map_err(|error| failed(from.path, &error))?;
@@ -209,20 +234,29 @@ impl Copy<'_> {
             Ok(target) => target,
             Err(error) => return self.check(Err(error), from, to),
         };
-        loop {
-            self.task.check()?;
-            let copied = io::copy(&mut (&mut source).take(CHUNK), &mut target)
-                .map_err(|error| failed(to.path, &error))?;
-            if copied == 0 {
-                break;
-            }
+        if let Err(stop) = self.fill(&mut target, source, to.path) {
+            drop(target);
+            let _ = to.folder.remove_file(to.name);
+            return Err(stop);
         }
         // Some file systems hold neither permissions nor times: the content is still worth copying.
         let _ = target.set_permissions(found.permissions());
         if let Ok(modified) = found.modified() {
             let _ = target.set_times(FileTimes::new().set_modified(modified));
         }
-        Ok(())
+        self.syncs.add(target, to.path)
+    }
+
+    fn fill(&mut self, target: &mut File, mut source: File, path: &Path) -> Result<(), Stop> {
+        loop {
+            self.task.check()?;
+            let copied = io::copy(&mut (&mut source).take(CHUNK), target)
+                .map_err(|error| failed(path, &error))?;
+            if copied == 0 {
+                return Ok(());
+            }
+            self.syncs.wrote(target, path, copied)?;
+        }
     }
 }
 
@@ -241,36 +275,43 @@ pub(super) fn write(to: At, content: &[u8], permissions: Permissions) -> Result<
         let mut target = to.folder.create(to.name)?;
         io::Write::write_all(&mut target, content)?;
         let _ = target.set_permissions(permissions);
-        Ok(())
+        sync(&target)
     };
     write().map_err(|error| failed(to.path, &error))
 }
 
-// `path` is the one of the two that is the user's. The answer is whether it moved without a copy.
-pub(super) fn relocate(from: At, to: At, path: &Path) -> Result<bool, Stop> {
+// Gives back what the app holds, which goes only once it has arrived.
+pub(super) fn give_back(from: At, to: At) -> Result<(), Stop> {
     match rename(from, to) {
-        Ok(()) => return Ok(true),
+        Ok(()) => return Ok(()),
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {}
-        Err(error) => return Err(unmoved(path, &error)),
+        Err(error) => return Err(unmoved(to.path, &error)),
     }
-    let task = Task::default();
-    let links = Links::default();
-    copy(from, to, Path::new(""), &links, &task)?;
-    remove(from).map_err(|error| {
-        let back = Copy {
-            links: &links,
-            task: &task,
-            taken: Taken::Keep,
-        };
-        let _ = back.run(to, from, Path::new(""));
-        let _ = remove(to);
-        unmoved(path, &error)
-    })?;
-    Ok(false)
+    let mut syncs = Syncs::default();
+    copy_plain(from, to, &Task::default(), &mut syncs)
+        .and_then(|()| syncs.finish())
+        .inspect_err(|_| {
+            let _ = remove_known(to, &Stamp::read(from));
+        })?;
+    let _ = remove(from);
+    Ok(())
+}
+
+// Puts back what `remove_known` had time to remove of `to`: what is still there stays.
+pub(super) fn complete(from: At, to: At) -> Result<(), Stop> {
+    let mut syncs = Syncs::default();
+    let mut copy = Copy {
+        links: &Links::default(),
+        task: &Task::default(),
+        syncs: &mut syncs,
+        taken: Taken::Keep,
+    };
+    copy.run(from, to, Path::new(""))?;
+    syncs.finish()
 }
 
 // It is the folder that refuses to have an entry taken or added.
-fn unmoved(path: &Path, error: &io::Error) -> Stop {
+pub(super) fn unmoved(path: &Path, error: &io::Error) -> Stop {
     let folder = path
         .parent()
         .filter(|_| error.kind() == ErrorKind::PermissionDenied);
@@ -278,7 +319,7 @@ fn unmoved(path: &Path, error: &io::Error) -> Stop {
 }
 
 // Moving a folder writes its `..`, which a read-only folder refuses.
-fn rename(from: At, to: At) -> io::Result<()> {
+pub(super) fn rename(from: At, to: At) -> io::Result<()> {
     let refused = match from.folder.rename(from.name, to.folder, to.name) {
         Err(error) if error.kind() == ErrorKind::PermissionDenied => error,
         result => return result,
@@ -291,6 +332,46 @@ fn rename(from: At, to: At) -> io::Result<()> {
     let moved = if result.is_ok() { to } else { from };
     moved.folder.set_permissions(moved.name, &found.permissions);
     result
+}
+
+// Removes nothing but what `known` tells: it stops at an entry that changed or appeared since.
+pub(super) fn remove_known(at: At, known: &Stamp) -> Result<(), Stop> {
+    let unremoved = |error| unmoved(at.path, &error);
+    let Stamp::Folder(children) = known else {
+        return match Stamp::read(at) {
+            Stamp::Absent => Ok(()),
+            now if now == *known => at.folder.remove_file(at.name).map_err(unremoved),
+            _ => Err(refused(at.path, CHANGED_SINCE)),
+        };
+    };
+    let Some(found) = find(at)? else {
+        return Ok(());
+    };
+    if found.file_type != FileType::Folder {
+        return Err(refused(at.path, CHANGED_SINCE));
+    }
+    if found.is_locked() {
+        at.folder.unlock(at.name);
+    }
+    let inside = at.folder.inside(at.name).map_err(unremoved)?;
+    for (name, known) in children {
+        let child = At {
+            folder: &inside,
+            name,
+            path: &at.path.join(name),
+        };
+        remove_known(child, known)?;
+    }
+    at.folder.remove_folder(at.name).map_err(|error| {
+        match inside
+            .names()
+            .ok()
+            .and_then(|names| names.into_iter().next())
+        {
+            Some(name) => refused(&at.path.join(name), CHANGED_SINCE),
+            None => unremoved(error),
+        }
+    })
 }
 
 pub(super) fn remove(at: At) -> io::Result<()> {

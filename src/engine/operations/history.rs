@@ -1,24 +1,24 @@
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::directory::Directory;
-use super::files::{self, Stamp};
+use super::files::{self, CHANGED_SINCE, Stamp};
 use super::location::{At, Location, Opened};
 use super::operation::{Spot, Work};
 use super::plan::{Plan, Scanned, Step};
 use super::staging::{Staging, Stagings};
+use super::sync::Syncs;
 use super::trash::Trash;
 use super::{Operation, Outcome, PairChange, Setting};
 use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Pair, Stop, Task};
 use crate::side::{Side, Sides};
-use crate::text;
 
 const LIMIT: usize = 50;
-const CHANGED_SINCE: &str = "It changed since";
 
 pub(super) struct History {
     trash: Trash,
@@ -42,6 +42,19 @@ struct Exchange {
     location: Location,
     held: Option<Location>,
     shown: Stamp,
+    // Already reversed, by an undo or a redo that failed further on and could not be taken back.
+    is_ahead: bool,
+    // What was at `location`, left vacant because it could not be put back there.
+    displaced: Option<Location>,
+}
+
+// Copies made ahead, while nothing has moved yet, for what changes disk.
+#[derive(Default)]
+struct Ready {
+    // Of what is there, in the trash.
+    saved: Option<Location>,
+    // Of what is held, beside where it goes.
+    fresh: Option<Location>,
 }
 
 impl Outcome {
@@ -99,7 +112,7 @@ impl History {
             Work::Clear(spot, side) => {
                 let result = planned(&shown, side, setting, task).and_then(|mut plan| {
                     plan.clear(&spot.relative)?;
-                    self.exchange(plan.steps)
+                    self.exchange(plan.steps, task)
                 });
                 (spot.path(), result, "Not deleted")
             }
@@ -107,7 +120,7 @@ impl History {
                 let result = planned(&shown, side, setting, task).and_then(|mut plan| {
                     plan.delete(&spot.relative)?;
                     plan.refuse_more_than(announced, &spot.path())?;
-                    self.exchange(plan.steps)
+                    self.exchange(plan.steps, task)
                 });
                 (spot.path(), result, "Not deleted")
             }
@@ -121,7 +134,9 @@ impl History {
                 let path = &paths[to];
                 let result = refuse_links_above(shown.as_ref(), &paths)
                     .and_then(|()| unchanged(&paths[to.other()], &splice.source))
-                    .and_then(|()| self.write(path, &real, &expected, &splice.apply(&expected)));
+                    .and_then(|()| {
+                        self.write(path, &real, &expected, &splice.apply(&expected), task)
+                    });
                 (path.clone(), result, "Not saved")
             }
         };
@@ -180,10 +195,11 @@ impl History {
 
     fn record(&mut self, entry: Entry) -> Outcome {
         let outcome = Outcome::of(&entry, false, Ok(()));
-        self.undone.drain(..).for_each(Entry::discard);
+        let undone = std::mem::take(&mut self.undone);
+        undone.iter().for_each(|entry| entry.discard(&self.trash));
         self.done.push(entry);
         if self.done.len() > LIMIT {
-            self.done.remove(0).discard();
+            self.done.remove(0).discard(&self.trash);
         }
         outcome
     }
@@ -191,7 +207,9 @@ impl History {
     fn reverse(&mut self, entry: &mut Entry, task: &Task) -> Result<(), Stop> {
         task.check()?;
         match entry {
-            Entry::Files { exchanges, .. } => exchange_all(exchanges, &mut self.trash),
+            Entry::Files { exchanges, .. } => {
+                exchange_all(exchanges, &mut self.trash, &self.stagings, task)
+            }
             Entry::Pair { .. } => Ok(()),
         }
     }
@@ -209,11 +227,11 @@ impl History {
         refuse_overlap(&source, &target)?;
         plan.copy(&spots[to.other()].relative, &spots[to].relative)?;
         plan.refuse_more_than(announced, &target)?;
-        self.stage_and_exchange(plan.steps, |exchange, from, staged| {
+        self.stage_and_exchange(plan.steps, task, |exchange, from, staged, syncs| {
             if exchange.location.path() == target {
-                stage_with_parents(exchange, from, staged, task)
+                stage_with_parents(exchange, from, staged, task, syncs)
             } else {
-                from.copy_to(staged, task)
+                from.copy_to(staged, task, syncs)
             }
         })
     }
@@ -224,6 +242,7 @@ impl History {
         real: &Path,
         expected: &[u8],
         content: &[u8],
+        task: &Task,
     ) -> Result<Vec<Exchange>, Stop> {
         let leads_to = path.canonicalize().map_err(|error| failed(path, &error))?;
         if leads_to != real {
@@ -250,47 +269,47 @@ impl History {
             location,
             shown,
         };
-        self.stage_and_exchange(vec![step], |_, _, staged| {
+        self.stage_and_exchange(vec![step], task, |_, _, staged, _| {
             files::write(staged, content, permissions.clone())
         })
     }
 
-    fn exchange(&mut self, steps: Vec<Step>) -> Result<Vec<Exchange>, Stop> {
+    fn exchange(&mut self, steps: Vec<Step>, task: &Task) -> Result<Vec<Exchange>, Stop> {
         let mut exchanges: Vec<Exchange> = steps.into_iter().map(Exchange::new).collect();
-        exchange_all(&mut exchanges, &mut self.trash)?;
+        exchange_all(&mut exchanges, &mut self.trash, &self.stagings, task)?;
         Ok(exchanges)
     }
 
     fn stage_and_exchange(
         &mut self,
         steps: Vec<Step>,
-        stage: impl Fn(&mut Exchange, &Location, At) -> Result<(), Stop>,
+        task: &Task,
+        stage: impl Fn(&mut Exchange, &Location, At, &mut Syncs) -> Result<(), Stop>,
     ) -> Result<Vec<Exchange>, Stop> {
         let Some(first) = steps.iter().find(|step| step.source.is_some()) else {
-            return self.exchange(steps);
+            return self.exchange(steps, task);
         };
         let staging: Staging = self.stagings.near(&first.location, &mut self.trash)?;
         let mut exchanges = Vec::with_capacity(steps.len());
+        let mut syncs = Syncs::default();
         for (index, mut step) in steps.into_iter().enumerate() {
             let source = step.source.take();
             let path = step.location.path();
             let mut exchange = Exchange::new(step);
             if let Some(source) = source {
-                let held = Location {
-                    relative: staging.location.relative.join(index.to_string()),
-                    ..staging.location.clone()
-                };
+                let held = staging.entry(index);
                 let staged = open(&held)?;
                 let staged = At {
                     path: &path,
                     ..staged.at()
                 };
-                stage(&mut exchange, &source, staged)?;
+                stage(&mut exchange, &source, staged, &mut syncs)?;
                 exchange.held = Some(held);
             }
             exchanges.push(exchange);
         }
-        exchange_all(&mut exchanges, &mut self.trash)?;
+        syncs.finish()?;
+        exchange_all(&mut exchanges, &mut self.trash, &self.stagings, task)?;
         Ok(exchanges)
     }
 }
@@ -360,6 +379,7 @@ fn stage_with_parents(
     source: &Location,
     staged: At,
     task: &Task,
+    syncs: &mut Syncs,
 ) -> Result<(), Stop> {
     let target = &exchange.location;
     let (_, reached) = target.nearest()?;
@@ -370,7 +390,7 @@ fn stage_with_parents(
         .iter()
         .collect();
     let Some(topmost) = missing.first() else {
-        return source.copy_to(staged, task);
+        return source.copy_to(staged, task, syncs);
     };
     let unmade = |error| failed(staged.path, &error);
     let names = std::iter::once(staged.name).chain(missing[1..].iter().copied());
@@ -387,7 +407,7 @@ fn stage_with_parents(
             name: target.relative.file_name().unwrap_or_default(),
             path: staged.path,
         };
-        source.copy_to(copied, task)?;
+        source.copy_to(copied, task, syncs)?;
     }
     let source = source.path();
     for (made, source) in folders.iter().rev().zip(source.ancestors().skip(1)) {
@@ -404,13 +424,13 @@ fn stage_with_parents(
 }
 
 impl Entry {
-    fn discard(self) {
+    fn discard(&self, trash: &Trash) {
         if let Entry::Files { exchanges, .. } = self {
-            for held in exchanges
-                .iter()
-                .filter_map(|exchange| exchange.held.as_ref())
-            {
-                Trash::discard(&held.path());
+            for exchange in exchanges {
+                let held = [&exchange.held, &exchange.displaced];
+                held.into_iter()
+                    .flatten()
+                    .for_each(|held| trash.discard(held));
             }
         }
     }
@@ -422,62 +442,98 @@ impl Exchange {
             location: step.location,
             held: None,
             shown: step.shown,
+            is_ahead: false,
+            displaced: None,
         }
     }
 
-    fn run(&mut self, trash: &mut Trash) -> Result<(), Stop> {
+    fn run(&mut self, ready: Ready, trash: &mut Trash) -> Result<(), Stop> {
         let opened = match &self.held {
             Some(_) => self.location.open_or_create()?,
             None => open(&self.location)?,
         };
         let taken = match self.shown {
             Stamp::Absent => None,
-            _ => Some(self.take(opened.at(), trash)?),
+            _ => Some(self.take(opened.at(), ready.saved, trash)?),
         };
         if let Some(held) = &self.held
-            && let Err(stop) = place(held, opened.at())
+            && let Err(stop) = place(ready.fresh.as_ref().unwrap_or(held), opened.at())
         {
-            return Err(match &taken {
-                Some(slot) => put_back(slot, opened.at(), stop, trash),
-                None => stop,
-            });
+            if let Some(slot) = taken
+                && put_back(&slot, opened.at()).is_err()
+            {
+                self.displaced = Some(trash.rescue(slot));
+                self.shown = Stamp::Absent;
+            }
+            return Err(stop);
         }
-        self.held = taken;
+        self.held = taken.or_else(|| self.displaced.take());
         self.shown = Stamp::read(opened.at());
         Ok(())
     }
 
-    fn take(&self, at: At, trash: &mut Trash) -> Result<Location, Stop> {
-        let slot = Location::own(&trash.slot(at.path)?);
-        let to = open(&slot)?;
-        match files::relocate(at, to.at(), at.path) {
-            // It may have been replaced since it was checked.
-            Ok(true) if Stamp::read(to.at()) != self.shown => {
-                Err(put_back(&slot, at, refused(at.path, CHANGED_SINCE), trash))
+    fn take(&self, at: At, saved: Option<Location>, trash: &mut Trash) -> Result<Location, Stop> {
+        let changed = |now: &Stamp| {
+            let changed = self.shown.find_change(now, at.path);
+            changed.map(|path| refused(&path, CHANGED_SINCE))
+        };
+        let slot = match saved {
+            Some(slot) => slot,
+            None => {
+                let slot = Location::own(&trash.slot(at.path)?);
+                let to = open(&slot)?;
+                match files::rename(at, to.at()) {
+                    // It may have been replaced since it was checked.
+                    Ok(()) => {
+                        let Some(stop) = changed(&Stamp::read(to.at())) else {
+                            return Ok(slot);
+                        };
+                        if put_back(&slot, at).is_err() {
+                            trash.rescue(slot);
+                        }
+                        return Err(stop);
+                    }
+                    Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+                        let mut syncs = Syncs::default();
+                        files::copy_plain(at, to.at(), &Task::default(), &mut syncs)
+                            .and_then(|()| syncs.finish())
+                            .inspect_err(|_| trash.discard(&slot))?;
+                    }
+                    Err(error) => {
+                        trash.discard(&slot);
+                        return Err(files::unmoved(at.path, &error));
+                    }
+                }
+                slot
             }
-            Ok(_) => Ok(slot),
-            Err(stop) => Err(rescue_after(stop, &slot, trash)),
+        };
+        // Copying takes time: what was saved there meanwhile is not in the copy.
+        if let Some(stop) = changed(&Stamp::read(at)) {
+            trash.discard(&slot);
+            return Err(stop);
+        }
+        if let Err(stop) = files::remove_known(at, &self.shown) {
+            match open(&slot).and_then(|copy| files::complete(copy.at(), at)) {
+                Ok(()) => trash.discard(&slot),
+                Err(_) => drop(trash.rescue(slot)),
+            }
+            return Err(stop);
+        }
+        Ok(slot)
+    }
+
+    // After it ran, and running it again to take it back failed.
+    fn stay_ahead(&mut self, trash: &mut Trash) {
+        self.held = self.held.take().map(|held| trash.rescue(held));
+        match self.displaced.take() {
+            Some(displaced) => self.displaced = self.held.replace(displaced),
+            None => self.is_ahead = true,
         }
     }
 }
 
-fn put_back(slot: &Location, at: At, stop: Stop, trash: &mut Trash) -> Stop {
-    let back = open(slot).and_then(|held| files::relocate(held.at(), at, at.path));
-    match back {
-        Ok(_) => stop,
-        Err(_) => rescue_after(stop, slot, trash),
-    }
-}
-
-fn rescue_after(stop: Stop, held: &Location, trash: &mut Trash) -> Stop {
-    if held.stamp() == Ok(Stamp::Absent) {
-        return stop;
-    }
-    let safe = trash.rescue(&held.path());
-    Stop::Failed(format!(
-        "{stop}. What was there is in {}",
-        text::name(safe.as_os_str())
-    ))
+fn put_back(slot: &Location, at: At) -> Result<(), Stop> {
+    files::give_back(open(slot)?.at(), at)
 }
 
 fn place(held: &Location, at: At) -> Result<(), Stop> {
@@ -488,37 +544,166 @@ fn place(held: &Location, at: At) -> Result<(), Stop> {
         };
         return Err(refused(at.path, why));
     }
-    files::relocate(open(held)?.at(), at, at.path).map(drop)
+    files::give_back(open(held)?.at(), at)
 }
 
-fn exchange_all(exchanges: &mut [Exchange], trash: &mut Trash) -> Result<(), Stop> {
-    for exchange in exchanges.iter() {
-        if exchange.location.stamp()? != exchange.shown {
-            return Err(refused(&exchange.location.path(), CHANGED_SINCE));
+fn exchange_all(
+    exchanges: &mut [Exchange],
+    trash: &mut Trash,
+    stagings: &Stagings,
+    task: &Task,
+) -> Result<(), Stop> {
+    let mut left: Vec<&mut Exchange> = exchanges
+        .iter_mut()
+        .filter(|exchange| !exchange.is_ahead)
+        .collect();
+    for exchange in &left {
+        if let Some(changed) = exchange
+            .shown
+            .find_change(&exchange.location.stamp()?, &exchange.location.path())
+        {
+            return Err(refused(&changed, CHANGED_SINCE));
         }
     }
     #[cfg(unix)]
-    refuse_unmovable(exchanges, trash)?;
-    for index in 0..exchanges.len() {
-        if let Err(mut stop) = exchanges[index].run(trash) {
+    refuse_unmovable(&left, trash)?;
+    trash.begin(left.iter().any(|exchange| exchange.shown != Stamp::Absent))?;
+    let result = run_all(&mut left, trash, stagings, task);
+    trash.end();
+    result.map_err(|stop| trash.explain(stop))?;
+    for exchange in exchanges {
+        exchange.is_ahead = false;
+    }
+    Ok(())
+}
+
+fn run_all(
+    exchanges: &mut [&mut Exchange],
+    trash: &mut Trash,
+    stagings: &Stagings,
+    task: &Task,
+) -> Result<(), Stop> {
+    let (ready, _staging) = prepare(exchanges, trash, stagings, task)?;
+    let mut spent = Vec::new();
+    let mut folders = Syncs::default();
+    let mut last_folder = None;
+    for (index, ready) in ready.into_iter().enumerate() {
+        let changes_disk = ready.saved.is_some() || ready.fresh.is_some();
+        if ready.fresh.is_some() {
+            spent.extend(exchanges[index].held.clone());
+        }
+        if let Err(stop) = exchanges[index].run(ready, trash) {
             for done in exchanges[..index].iter_mut().rev() {
-                if done.run(trash).is_err()
-                    && let Some(held) = done.held.take()
-                {
-                    stop = rescue_after(stop, &held, trash);
+                let taken_back = prepare(&[done], trash, stagings, &Task::default()).and_then(
+                    |(mut ready, _staging)| done.run(ready.pop().unwrap_or_default(), trash),
+                );
+                if taken_back.is_err() {
+                    done.stay_ahead(trash);
                 }
             }
             return Err(stop);
         }
+        let path = exchanges[index].location.path();
+        let folder = path.parent();
+        if changes_disk && folder != last_folder.as_deref() {
+            sync_folder(&exchanges[index].location, &mut folders);
+            last_folder = folder.map(Path::to_owned);
+        }
+    }
+    // Until the disk holds what came, what it came from stays.
+    if folders.finish().is_ok() {
+        spent.iter().for_each(|held| trash.discard(held));
     }
     Ok(())
+}
+
+fn sync_folder(location: &Location, syncs: &mut Syncs) {
+    if let Ok((folder, _)) = location.nearest()
+        && let Some(handle) = folder.handle()
+    {
+        let _ = syncs.add(handle, &location.path());
+    }
+}
+
+// The staging folder goes with the answer.
+fn prepare(
+    exchanges: &[&mut Exchange],
+    trash: &mut Trash,
+    stagings: &Stagings,
+    task: &Task,
+) -> Result<(Vec<Ready>, Option<Staging>), Stop> {
+    let mut ready: Vec<Ready> = Vec::with_capacity(exchanges.len());
+    let mut staging = None;
+    let mut fill = || {
+        let (mut in_trash, mut in_place) = (Syncs::default(), Syncs::default());
+        for (index, exchange) in exchanges.iter().enumerate() {
+            ready.push(Ready::default());
+            let path = exchange.location.path();
+            if exchange.shown != Stamp::Absent && is_apart(&path, trash) {
+                let slot = Location::own(&trash.slot(&path)?);
+                ready[index].saved = Some(slot.clone());
+                let from = open(&exchange.location)?;
+                files::copy_plain(from.at(), open(&slot)?.at(), task, &mut in_trash)?;
+            }
+            if let Some(held) = exchange.held.as_ref().filter(|held| trash.holds(held))
+                && is_apart(&path, trash)
+            {
+                if staging.is_none() {
+                    staging = Some(stagings.beside(&exchange.location)?);
+                }
+                if let Some(Some(staging)) = &staging {
+                    let fresh = staging.entry(index);
+                    let to = open(&fresh)?;
+                    let to = At {
+                        path: &path,
+                        ..to.at()
+                    };
+                    files::copy_plain(open(held)?.at(), to, task, &mut in_place)?;
+                    ready[index].fresh = Some(fresh);
+                }
+            }
+        }
+        if ready.iter().any(|ready| ready.saved.is_some()) {
+            trash.sync_mark(&mut in_trash)?;
+        }
+        in_trash.finish()?;
+        in_place.finish()
+    };
+    if let Err(stop) = fill() {
+        for saved in ready.iter().filter_map(|ready| ready.saved.as_ref()) {
+            trash.discard(saved);
+        }
+        return Err(stop);
+    }
+    Ok((ready, staging.flatten()))
+}
+
+// Whether going to the trash, or coming from it, is copying.
+#[cfg(unix)]
+fn is_apart(path: &Path, trash: &Trash) -> bool {
+    device(path.parent().unwrap_or(path)) != device(trash.root())
+}
+
+// Found out by trying.
+#[cfg(not(unix))]
+fn is_apart(_: &Path, _: &Trash) -> bool {
+    false
+}
+
+// The disk of a path that may not exist yet.
+#[cfg(unix)]
+fn device(path: &Path) -> Option<u64> {
+    let found = path
+        .ancestors()
+        .find_map(|folder| std::fs::metadata(folder).ok());
+    found.map(|found| found.dev())
 }
 
 // Moving to another disk is copying, which a socket or a pipe does not survive: found halfway,
 // what had moved would have to come back.
 #[cfg(unix)]
-fn refuse_unmovable(exchanges: &[Exchange], trash: &Trash) -> Result<(), Stop> {
-    let elsewhere = trash.device();
+fn refuse_unmovable(exchanges: &[&mut Exchange], trash: &Trash) -> Result<(), Stop> {
+    let elsewhere = device(trash.root());
     for exchange in exchanges {
         let path = exchange.location.path();
         let found = std::fs::symlink_metadata(&path);

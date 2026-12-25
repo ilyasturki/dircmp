@@ -152,6 +152,10 @@ impl Directory {
         fs::rename(from, to)
     }
 
+    pub fn handle(&self) -> Option<File> {
+        None
+    }
+
     pub fn finish(&self, modified: Option<SystemTime>, permissions: Permissions) {
         if self.walked.iter().any(|walked| walked.check().is_err()) {
             return;

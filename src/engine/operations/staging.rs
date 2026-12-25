@@ -40,7 +40,7 @@ pub(super) struct Stagings {
 }
 
 pub(super) struct Staging {
-    pub location: Location,
+    location: Location,
     opened: Opened,
     record: Option<PathBuf>,
 }
@@ -96,6 +96,24 @@ impl Stagings {
     }
 
     pub fn near(&self, target: &Location, trash: &mut Trash) -> Result<Staging, Stop> {
+        if let Some(staging) = self.beside(target)? {
+            return Ok(staging);
+        }
+        let slot = trash.slot(Path::new("staging"))?;
+        fs::create_dir(&slot).map_err(|error| failed(&slot, &error))?;
+        let location = Location::own(&slot);
+        let opened = location
+            .open()?
+            .ok_or_else(|| refused(&slot, "No longer there"))?;
+        Ok(Staging {
+            opened,
+            location,
+            record: None,
+        })
+    }
+
+    // None where no folder can be made.
+    pub fn beside(&self, target: &Location) -> Result<Option<Staging>, Stop> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
 
         let (folder, reached) = target.nearest()?;
@@ -114,11 +132,11 @@ impl Stagings {
                     relative: reached.join(&name),
                     ..target.clone()
                 };
-                return Ok(Staging {
+                return Ok(Some(Staging {
                     opened: location.within(folder),
                     location,
                     record: Some(record),
-                });
+                }));
             };
             let _ = fs::remove_file(&record);
             // Some access rules allow new files and no new folder.
@@ -129,17 +147,7 @@ impl Stagings {
                     .map_err(|error| failed(&path, &error))?;
             }
         }
-        let slot = trash.slot(Path::new("staging"))?;
-        fs::create_dir(&slot).map_err(|error| failed(&slot, &error))?;
-        let location = Location::own(&slot);
-        let opened = location
-            .open()?
-            .ok_or_else(|| refused(&slot, "No longer there"))?;
-        Ok(Staging {
-            opened,
-            location,
-            record: None,
-        })
+        Ok(None)
     }
 
     fn note(&self, record: &Path, folder: &Path, name: &OsStr) -> bool {
@@ -150,6 +158,15 @@ impl Stagings {
                 let _ = fs::remove_file(record);
             })
             .is_ok()
+    }
+}
+
+impl Staging {
+    pub fn entry(&self, index: usize) -> Location {
+        Location {
+            relative: self.location.relative.join(index.to_string()),
+            ..self.location.clone()
+        }
     }
 }
 

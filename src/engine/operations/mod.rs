@@ -5,11 +5,13 @@ mod location;
 mod operation;
 mod plan;
 mod staging;
+mod sync;
 mod trash;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
@@ -19,6 +21,7 @@ use trash::Trash;
 
 pub use operation::{Operation, Removal};
 pub(crate) use staging::is_staging;
+pub use trash::Kept;
 
 use super::{Matcher, Pair, Stop, Task};
 
@@ -54,6 +57,8 @@ pub struct Operations {
     requests: Option<Sender<Request>>,
     outcomes: Receiver<(Outcome, u32)>,
     pending: VecDeque<Task>,
+    kept: Receiver<Kept>,
+    is_open: Arc<AtomicBool>,
     swaps: u32,
     worker: Option<JoinHandle<()>>,
 }
@@ -63,9 +68,14 @@ impl Operations {
         let mut stagings = Stagings::open(data);
         let (requests, received) = channel();
         let (sender, outcomes) = channel();
+        let (keeper, kept) = channel();
+        let is_open = Arc::new(AtomicBool::new(false));
+        let opened = Arc::clone(&is_open);
         let worker = thread::spawn(move || {
+            let trash = Trash::open(&cache, keeper);
+            opened.store(true, Ordering::Release);
             stagings.remove_left_behind();
-            let mut history = History::new(Trash::open(&cache), stagings);
+            let mut history = History::new(trash, stagings);
             let mut swaps = 0;
             for request in received {
                 let effect = match request {
@@ -86,6 +96,8 @@ impl Operations {
         Self {
             requests: Some(requests),
             outcomes,
+            kept,
+            is_open,
             pending: VecDeque::new(),
             swaps: 0,
             worker: Some(worker),
@@ -115,6 +127,16 @@ impl Operations {
 
     pub fn are_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    // Until then, `poll_kept` may still have more to say of earlier sessions.
+    pub fn is_open(&self) -> bool {
+        self.is_open.load(Ordering::Acquire)
+    }
+
+    // What was left in the trash for the user to take back, each once.
+    pub fn poll_kept(&self) -> Option<Kept> {
+        self.kept.try_recv().ok()
     }
 
     pub fn poll(&mut self) -> Option<Outcome> {
@@ -152,14 +174,19 @@ impl Operations {
             let _ = requests.send(request);
         }
     }
-}
 
-impl Drop for Operations {
-    fn drop(&mut self) {
+    // Ends them, for `poll_kept` to have it all.
+    pub fn finish(&mut self) {
         self.cancel();
         self.requests = None;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+impl Drop for Operations {
+    fn drop(&mut self) {
+        self.finish();
     }
 }

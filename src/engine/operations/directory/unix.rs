@@ -131,8 +131,13 @@ impl Directory {
         }
     }
 
+    // To sync it.
+    pub fn handle(&self) -> Option<File> {
+        self.listable().ok().map(File::from)
+    }
+
     pub fn finish(&self, modified: Option<SystemTime>, permissions: Permissions) {
-        if let Ok(folder) = self.listable().map(File::from) {
+        if let Some(folder) = self.handle() {
             if let Some(modified) = modified {
                 let _ = folder.set_times(FileTimes::new().set_modified(modified));
             }
