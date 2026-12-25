@@ -13,7 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use self::load::{Content, Document, Loaded};
+use self::load::{Content, Document, Loaded, UNENDED};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widgets};
 use crate::command::{Command, Motion};
@@ -82,15 +82,30 @@ impl Breaks {
         &mut self,
         document: &Document,
         layout: &Layout,
-        columns: usize,
+        (wrap, columns): (bool, usize),
         row: usize,
     ) -> usize {
-        let Row::Lines { left, right, .. } = layout.row(&document.blocks, row) else {
+        let Row::Lines {
+            left,
+            right,
+            changed,
+        } = layout.row(&document.blocks, row)
+        else {
             return 1;
         };
+        let note = document.unended(left, right, changed, columns);
         [(Side::Left, left), (Side::Right, right)]
             .into_iter()
-            .filter_map(|(side, line)| Some(self.of(document, side, line?, columns).len()))
+            .filter_map(|(side, line)| {
+                let line = line?;
+                let own = if wrap {
+                    self.of(document, side, line, columns).len()
+                } else {
+                    1
+                };
+                let note = note.as_ref().filter(|note| note.0 == side);
+                Some(own + note.map_or(0, |note| note.1.len()))
+            })
             .max()
             .unwrap_or(1)
     }
@@ -214,14 +229,8 @@ impl FileScreen {
             return None;
         };
         let (layout, breaks) = (&self.layout, &mut self.breaks);
-        let (wrap, columns) = (self.wrap, self.columns);
-        let mut height = |row| {
-            if wrap {
-                breaks.height(document, layout, columns, row)
-            } else {
-                1
-            }
-        };
+        let shape = (self.wrap, self.columns);
+        let mut height = |row| breaks.height(document, layout, shape, row);
         Some(use_rows(&mut Rows {
             count: layout.len(),
             height: &mut height,
@@ -466,11 +475,16 @@ impl FileScreen {
                         }
                         _ => None,
                     };
-                    let rows = breaks
-                        .as_ref()
-                        .into_array()
+                    let note = document.unended(left, right, changed, self.columns);
+                    let own = Sides::from_fn(|side| {
+                        lines[side].map_or(0, |_| breaks[side].as_ref().map_or(1, |b| b.len()))
+                    });
+                    let rows = Side::ALL
                         .into_iter()
-                        .filter_map(|breaks| Some(breaks.as_ref()?.len()))
+                        .map(|side| {
+                            let note = note.as_ref().filter(|note| note.0 == side);
+                            own[side] + note.map_or(0, |note| note.1.len())
+                        })
                         .max()
                         .unwrap_or(1);
                     while sub < rows && screen < height {
@@ -482,26 +496,45 @@ impl FileScreen {
                                         *breaks.get(sub)?,
                                         breaks.get(sub + 1).copied().unwrap_or(text.len()),
                                     ),
-                                    None => (0, text.len()),
+                                    None => (sub == 0).then_some((0, text.len()))?,
                                 };
                                 Some((number, text, from, to))
                             });
-                            let color =
-                                line_color(side, changed, shown.is_some(), lines[side.other()]);
+                            let note = note.as_ref().filter(|note| note.0 == side);
+                            let note = note.and_then(|(_, breaks)| {
+                                let at = sub.checked_sub(own[side])?;
+                                let to = breaks.get(at + 1).copied().unwrap_or(UNENDED.len());
+                                Some(line::Piece {
+                                    line: UNENDED,
+                                    from: *breaks.get(at)?,
+                                    to,
+                                    changed: &[],
+                                    cut_mark: false,
+                                    skip: 0,
+                                })
+                            });
+                            let color = match note {
+                                Some(_) => Some(theme::DIM_TEXT),
+                                None => {
+                                    line_color(side, changed, shown.is_some(), lines[side.other()])
+                                }
+                            };
                             let changed = words.as_ref().map_or(&[][..], |words| match side {
                                 Side::Left => &words.left,
                                 Side::Right => &words.right,
                             });
                             let cell = Cell {
                                 number: shown.filter(|_| sub == 0).map(|shown| shown.0 + 1),
-                                piece: shown.map(|(_, text, from, to)| line::Piece {
-                                    line: text,
-                                    from,
-                                    to,
-                                    changed,
-                                    cut_mark: !self.wrap,
-                                    skip: self.scrolled,
-                                }),
+                                piece: shown
+                                    .map(|(_, text, from, to)| line::Piece {
+                                        line: text,
+                                        from,
+                                        to,
+                                        changed,
+                                        cut_mark: !self.wrap,
+                                        skip: self.scrolled,
+                                    })
+                                    .or(note),
                                 color,
                                 focused_side: side == focus,
                                 in_focus,

@@ -897,6 +897,23 @@ fn quitting_does_not_wait_long_for_a_clipboard_that_takes_nothing() {
     assert!(screen.wait_exit().success());
 }
 
+#[test]
+fn a_missing_last_newline_is_said_under_the_side_that_lacks_it() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "one\nlast", "one\nlast\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    let said = |shown: &vt100::Screen| {
+        let note = row(shown, 4);
+        note.matches("no newline at end of file").count() == 1
+            && note.find("no newline") < note.find("┃┃")
+    };
+    screen.wait_until("the note under the left line", said);
+    screen.press("w");
+    screen.wait_for("wrap (w)");
+    screen.wait_until("the note without wrapping", said);
+}
+
 #[cfg(unix)]
 #[test]
 fn y_copies_the_focused_lines_to_the_clipboard_as_they_are_in_the_file() {

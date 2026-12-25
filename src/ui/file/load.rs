@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use crate::diff::{self, Block, Words};
 use crate::engine::{Stop, Task};
+use crate::line;
 use crate::side::{Side, Sides};
 
 const MAX_SIZE: u64 = 200_000_000;
 // Word differences of longer lines are worked out here, off the screen thread.
 pub const LONG_LINE: usize = 4096;
 const MAX_WORDS_LINE: usize = 4_000_000;
+pub const UNENDED: &[u8] = b"no newline at end of file";
 
 pub struct Text {
     pub bytes: Arc<Vec<u8>>,
@@ -58,6 +60,24 @@ pub struct Document {
 }
 
 impl Document {
+    /// The side of two lines that only the newline it lacks sets apart, and where the note saying
+    /// so wraps.
+    pub fn unended(
+        &self,
+        left: Option<usize>,
+        right: Option<usize>,
+        changed: bool,
+        columns: usize,
+    ) -> Option<(Side, Vec<usize>)> {
+        let (left, right) = (left.filter(|_| changed)?, right?);
+        let side = Side::ALL.into_iter().find(|&side| {
+            let line = Sides::new(left, right)[side];
+            !self.texts[side].line(line).ends_with(b"\n")
+        })?;
+        (self.texts[Side::Left].shown(left) == self.texts[Side::Right].shown(right))
+            .then(|| (side, line::breaks(UNENDED, columns)))
+    }
+
     pub fn words(&self, left: usize, right: usize) -> Words {
         if let Some(words) = self.words.get(&(left, right)) {
             return words.clone();

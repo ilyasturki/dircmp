@@ -14,7 +14,7 @@ use crate::line::{self, Cell, header, line_color};
 use crate::model::{Comparison, NodeId, Status};
 use crate::side::{Side, Sides};
 use crate::theme::{self, BOLD, DIM, RESET};
-use crate::ui::file::{CONTEXT, load};
+use crate::ui::file::{CONTEXT, load, load::UNENDED};
 use crate::{format, text};
 
 const PIPE_WIDTH: usize = 160;
@@ -22,7 +22,6 @@ const PIPE_WIDTH: usize = 160;
 const PART: usize = 2048;
 const WIDTHS: std::ops::RangeInclusive<usize> = 20..=4096;
 const BETWEEN: &str = " │ ";
-const UNENDED: &[u8] = b"no newline at end of file";
 // Room kept beside a folder line's indent for the longest size and its space.
 const SIZE_ROOM: usize = 10;
 // "  M " before the two columns of a folder line.
@@ -122,17 +121,7 @@ pub(super) fn files(
                 let starts = shown
                     .as_ref()
                     .map(|line| line.map(|line| line::breaks(line, columns)));
-                // Two lines that look the same and differ only by the newline one of them lacks.
-                let unended = (changed && shown[Side::Left] == shown[Side::Right])
-                    .then(|| {
-                        Side::ALL.into_iter().find(|&side| {
-                            lines[side].is_some_and(|line| {
-                                !document.texts[side].line(line).ends_with(b"\n")
-                            })
-                        })
-                    })
-                    .flatten()
-                    .map(|side| (side, line::breaks(UNENDED, columns)));
+                let unended = document.unended(left, right, changed, columns);
                 let height = |side| {
                     let note = unended.as_ref().filter(|(unended, _)| *unended == side);
                     starts[side].as_ref().map_or(0, Vec::len) + note.map_or(0, |note| note.1.len())
