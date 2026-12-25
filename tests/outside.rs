@@ -205,7 +205,7 @@ fn a_file_replaced_by_a_link_is_not_written_behind_after_another_save() {
     assert_eq!(fs::read_to_string(&twin).unwrap(), before);
 
     screen.press("r");
-    save_until("Files are identical");
+    save_until(" identical");
     assert!(right.is_symlink());
 }
 
@@ -248,7 +248,7 @@ fn a_file_opened_through_a_link_is_written_behind_it() {
 
     screen.press(">");
 
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     assert_eq!(fs::read(&twin).unwrap(), fs::read(left).unwrap());
     assert!(right.is_symlink());
 }

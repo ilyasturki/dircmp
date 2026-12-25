@@ -263,6 +263,8 @@ Works everywhere.
 | `e`            | Open focused side in `$EDITOR`           |
 | `q` / `Esc`    | Close file diff view                     |
 
+Two identical files show their whole text: `j` / `k` and `G` / `gg` then move the view.
+
 ## Configuration
 
 ### Preferences

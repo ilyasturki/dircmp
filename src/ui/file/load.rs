@@ -108,14 +108,16 @@ fn compare(paths: &Sides<PathBuf>, task: &Task) -> Result<Content, Stop> {
     {
         return Ok(Content::Message("Binary file — cannot display diff".into()));
     }
-    Ok(match document(contents, task)? {
-        Some(document) => Content::Diff(document),
-        None => Content::Message("Files are identical".into()),
-    })
+    let document = document(contents, task)?;
+    Ok(
+        match document.blocks.is_empty() && document.texts[Side::Left].len() == 0 {
+            true => Content::Message("Files are identical".into()),
+            false => Content::Diff(document),
+        },
+    )
 }
 
-// None when the two are the same.
-pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Option<Document>, Stop> {
+pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop> {
     let texts = contents.map(Text::new);
     let mut lines = texts.as_ref().map(|text| {
         (0..text.len())
@@ -130,9 +132,6 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Option<Document
     }
     let [left, right] = lines.into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;
-    if blocks.is_empty() {
-        return Ok(None);
-    }
     let mut words = HashMap::new();
     for block in &blocks {
         for (left, right) in block.left.clone().zip(block.right.clone()) {
@@ -147,11 +146,11 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Option<Document
             }
         }
     }
-    Ok(Some(Document {
+    Ok(Document {
         texts,
         blocks,
         words,
-    }))
+    })
 }
 
 // A last line with no ending is the same line as one the other file goes on after, ending aside:

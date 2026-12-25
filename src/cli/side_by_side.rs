@@ -48,7 +48,8 @@ pub(super) fn files(
         writeln!(out, "Binary files differ")?;
         return Ok(ExitCode::SUCCESS);
     }
-    let Some(document) = load::document(contents, &Task::default())? else {
+    let document = load::document(contents, &Task::default())?;
+    if document.blocks.is_empty() {
         writeln!(out, "Files are identical")?;
         return Ok(ExitCode::SUCCESS);
     };

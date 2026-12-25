@@ -207,7 +207,7 @@ fn any_terminal_size_draws_the_file_screen_and_comes_back() {
 fn what_cannot_be_diffed_is_said_in_plain_words() {
     let sandbox = Sandbox::new();
     let screen = open_pair(&sandbox, "same\n", "same\n", 100, 12);
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
 
     sandbox.write("right/file.txt", b"a\0b");
     screen.press("r");
@@ -330,7 +330,7 @@ fn copying_a_hunk_keeps_every_other_byte_of_the_file() {
 
     screen.press(">");
     wait_bytes(&screen, &target, left);
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     screen.press("u");
     wait_bytes(&screen, &target, right);
     screen.wait_for("hunk 1 of 1");
@@ -354,11 +354,11 @@ fn each_key_copies_to_the_side_it_names() {
 
     screen.press("<");
     wait_bytes(&screen, &left, b"right\n");
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     undone();
     screen.press(" ");
     wait_bytes(&screen, &right, b"left\n");
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     undone();
     screen.press("\t ");
     wait_bytes(&screen, &left, b"right\n");
@@ -405,7 +405,7 @@ fn line_mode_copies_the_one_line_it_is_on() {
     screen.wait_for("LINE 1 of 1");
     screen.press(">");
     wait_bytes(&screen, &target, b"a\nB\nC\nd\n");
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     screen.press("uu");
     wait_bytes(&screen, &target, b"a\nb\nd\n");
 }
@@ -421,7 +421,7 @@ fn after_the_last_hunk_is_copied_the_one_before_it_is_focused() {
     screen.wait_for("hunk 1 of 1");
     wait_focused(&screen, "line 5");
     screen.press(">");
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     assert_eq!(
         std::fs::read_to_string(sandbox.path("right/file.txt")).unwrap(),
         left
@@ -473,7 +473,7 @@ fn a_copied_hunk_is_undone_from_the_folder_screen() {
     wait_bytes(&screen, &target, b"new\n");
     screen.press("q");
     screen.wait_until("the folder screen", |screen| {
-        !screen.contents().contains("Files are identical")
+        !screen.contents().contains("context ")
     });
     screen.press("u");
     wait_bytes(&screen, &target, b"old\n");
@@ -604,7 +604,7 @@ fn undo_and_redo_name_the_file_they_put_back() {
     screen.press("\r");
     screen.wait_for("hunk 1 of 1");
     screen.press(">");
-    screen.wait_for("Files are identical");
+    screen.wait_for(" identical");
     screen.press("qj\r");
     screen.wait_for("two");
     screen.press("u");
@@ -647,7 +647,7 @@ fn line_mode_copies_past_a_line_that_differs_only_by_its_final_newline() {
         });
         screen.press(&keys[1..]);
         wait_bytes(&screen, &sandbox.path(target), b"x\nsame");
-        screen.wait_for("Files are identical");
+        screen.wait_for(" identical");
     }
 }
 
@@ -712,7 +712,7 @@ fn a_message_too_long_for_its_row_keeps_the_name_of_the_file() {
         screen.wait_for("1│ saved");
         screen.press(">");
         wait_bytes(&screen, &target, b"saved\n");
-        screen.wait_for("Files are");
+        screen.wait_for(" identical");
         std::fs::write(&target, "saved again\n").unwrap();
         screen.press("u");
         footer_line(&screen, "Not und", &name);
@@ -738,6 +738,122 @@ fn a_file_pair_stops_loading_without_a_key_being_pressed() {
     let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
     screen.wait_for("hunk 1 of 1");
 }
+
+fn row(screen: &vt100::Screen, number: usize) -> String {
+    let columns = screen.size().1.get();
+    screen.rows(0, columns).nth(number).unwrap_or_default()
+}
+
+fn wait_row(screen: &Screen, number: usize, text: &str) {
+    screen.wait_until(&format!("row {number} to hold {text:?}"), |screen| {
+        row(screen, number).contains(text)
+    });
+}
+
+fn both_show(screen: &vt100::Screen, number: usize, text: &str) -> bool {
+    row(screen, number).matches(text).count() == 2
+}
+
+#[test]
+fn identical_files_show_their_whole_text_and_the_keys_move_the_view() {
+    let sandbox = Sandbox::new();
+    let text = numbered(60, &[]);
+    let mut screen = open_pair(&sandbox, &text, &text, 100, 14);
+    let top = |number: usize| {
+        let line = format!("{number:>2}│ line {number} ");
+        screen.wait_until(&format!("line {number} on top of both sides"), |screen| {
+            both_show(screen, 1, &line)
+        });
+    };
+
+    screen.wait_for(" identical");
+    top(1);
+    assert!(!screen.text().contains("unchanged"));
+    assert!(screen.read(focused).is_empty());
+    for (key, number) in [
+        ("j", 2),
+        ("\x1b[B", 3),
+        ("k", 2),
+        ("\x1b[A", 1),
+        ("\x05", 2),
+        ("\x19", 1),
+    ] {
+        screen.press(key);
+        top(number);
+    }
+    screen.press("G");
+    top(51);
+    wait_row(&screen, 10, "60│ line 60");
+    screen.press("j");
+    screen.press("gg");
+    top(1);
+
+    screen.press("><  a{}yj");
+    top(2);
+    let shown = screen.text();
+    assert!(
+        shown.contains(" identical") && shown.contains("context 3"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("LINE") && !shown.contains("Copied"),
+        "{shown}"
+    );
+    assert_eq!(read(&sandbox, "left/file.txt"), text);
+    assert_eq!(read(&sandbox, "right/file.txt"), text);
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+}
+
+#[test]
+fn two_empty_files_are_said_to_be_identical() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "", "", 100, 12);
+    screen.wait_for("Files are identical");
+    screen.press("jkGgg>ya");
+    screen.press("?");
+    screen.wait_for("Keybindings");
+}
+
+#[test]
+fn identical_files_open_on_their_text_from_the_folder_and_from_a_pair() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/same.txt", "kept as it was\n");
+    sandbox.write("right/same.txt", "kept as it was\n");
+    let screen = sandbox.open(100, 14);
+    screen.wait_for("same.txt");
+    screen.press("\r");
+    screen.wait_for(" identical");
+    wait_row(&screen, 1, "1│ kept as it was");
+
+    let sandbox = Sandbox::new();
+    sandbox.write("left/old.txt", "moved, not changed\n");
+    sandbox.write("right/new.txt", "moved, not changed\n");
+    let screen = sandbox.open(100, 14);
+    screen.wait_for("new.txt");
+    screen.press("m\tjm");
+    screen.wait_for(" identical");
+    wait_row(&screen, 1, "1│ moved, not changed");
+}
+
+#[test]
+fn copying_the_last_hunk_leaves_the_text_where_it_was() {
+    for keys in [">", "<"] {
+        let sandbox = Sandbox::new();
+        let (left, right) = (numbered(200, &[]), numbered(200, &[100, 101]));
+        let screen = open_pair(&sandbox, &left, &right, 100, 20);
+        screen.wait_for("hunk 1 of 1");
+        let changed = if keys == ">" { "line 100" } else { "new 100" };
+        screen.wait_for("new 100");
+        let at = screen.read(|screen| find(screen, "100│").unwrap().0);
+
+        screen.press(keys);
+        screen.wait_for(" identical");
+        wait_row(&screen, usize::from(at), &format!("100│ {changed}"));
+        wait_row(&screen, 1, &format!("{}│ ", 101 - usize::from(at)));
+    }
+}
+
 #[cfg(unix)]
 fn with_clipboard(sandbox: &mut Sandbox, body: &str) {
     for program in ["bin/wl-copy", "bin/pbcopy"] {

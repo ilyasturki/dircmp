@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use self::load::{Content, Document, Loaded};
 use self::scroll::{Position, Rows};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widgets};
-use crate::command::Command;
+use crate::command::{Command, Motion};
 use crate::diff::{Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
 use crate::model::NodeId;
@@ -48,6 +48,8 @@ pub struct FileScreen {
     layout: Layout,
     context: usize,
     wrap: bool,
+    // The side the last copy read from, whose line numbers it kept.
+    copied_from: Option<Side>,
     hunk: usize,
     line: Option<usize>,
     top: Position,
@@ -104,6 +106,7 @@ impl FileScreen {
             layout: Layout::default(),
             context: CONTEXT,
             wrap: false,
+            copied_from: None,
             hunk: 0,
             line: None,
             top: Position::default(),
@@ -121,6 +124,36 @@ impl FileScreen {
             Some(Content::Diff(document)) => Some(document),
             _ => None,
         }
+    }
+
+    fn identical(&self) -> bool {
+        self.document()
+            .is_some_and(|document| document.blocks.is_empty())
+    }
+
+    // The first line in view that the side has: where it is in the file, and on screen.
+    fn anchor(&mut self, side: Side) -> Option<(Position, usize)> {
+        let (top, window) = (self.top, self.height);
+        let (row, line) = {
+            let document = self.document()?;
+            let rows = top.row..self.layout.len().min(top.row.saturating_add(window));
+            rows.into_iter().find_map(|row| {
+                let Row::Lines { left, right, .. } = self.layout.row(&document.blocks, row) else {
+                    return None;
+                };
+                Some((row, Sides::new(left, right)[side]?))
+            })?
+        };
+        if row == top.row {
+            let place = Position {
+                row: line,
+                sub: top.sub,
+            };
+            return Some((place, 0));
+        }
+        let start = Position { row, sub: 0 };
+        let down = self.with_rows(|rows| rows.distance(top, start, window))?;
+        Some((Position { row: line, sub: 0 }, down))
     }
 
     fn relayout(&mut self) {
@@ -143,6 +176,9 @@ impl FileScreen {
     }
 
     fn set_context(&mut self, context: usize) {
+        if self.identical() {
+            return;
+        }
         self.context = context;
         // The old app scrolled once before its rows changed and once after.
         self.reveal = true;
@@ -151,7 +187,7 @@ impl FileScreen {
     }
 
     fn focused_rows(&self) -> Option<(usize, usize)> {
-        if self.layout.is_empty() {
+        if self.layout.is_empty() || self.identical() {
             return None;
         }
         Some(match self.line {
@@ -195,6 +231,7 @@ impl FileScreen {
         let top = self.with_rows(|rows| {
             let top = rows.clamp(top);
             match focused {
+                None => top.min(rows.bottom(window.max(1))),
                 Some((first, last)) if reveal => {
                     let last = rows.clamp(Position {
                         row: last,
@@ -203,7 +240,7 @@ impl FileScreen {
                     let first = Position { row: first, sub: 0 };
                     rows.reveal(top, first, last, window.max(1), context)
                 }
-                _ => top,
+                Some(_) => top,
             }
         });
         self.top = top.unwrap_or_default();
@@ -211,21 +248,29 @@ impl FileScreen {
 
     fn scroll(&mut self, key: char) {
         let (top, window) = (self.top, self.height.max(1));
-        let Some((first, _)) = self.focused_rows() else {
-            return;
-        };
-        let first = Position { row: first, sub: 0 };
-        let top = self.with_rows(|rows| match key {
-            'z' => rows.back(first, window / 2),
-            't' => first,
-            'b' => rows.back(first, window - 1),
-            'e' => rows.forward(top, 1).min(rows.bottom(window)),
-            _ => rows.back(top, 1),
+        let first = self.focused_rows().map(|(row, _)| Position { row, sub: 0 });
+        let top = self.with_rows(|rows| match (key, first) {
+            ('e', _) => rows.forward(top, 1).min(rows.bottom(window)),
+            ('y', _) => rows.back(top, 1),
+            ('g', _) => Position::default(),
+            ('G', _) => rows.bottom(window),
+            ('z', Some(first)) => rows.back(first, window / 2),
+            ('t', Some(first)) => first,
+            ('b', Some(first)) => rows.back(first, window - 1),
+            _ => top,
         });
         self.top = top.unwrap_or(self.top);
     }
 
-    fn go(&mut self, to: impl FnOnce(usize) -> usize) {
+    fn go(&mut self, motion: Motion) {
+        if self.identical() {
+            return self.scroll(match motion {
+                Motion::Up => 'y',
+                Motion::Down => 'e',
+                Motion::Top => 'g',
+                Motion::Bottom => 'G',
+            });
+        }
         let (current, count) = match self.line {
             Some(line) => (line, self.layout.changed_rows()),
             None => (
@@ -236,7 +281,13 @@ impl FileScreen {
         if count == 0 {
             return;
         }
-        let next = to(current).min(count - 1);
+        let next = match motion {
+            Motion::Up => current.saturating_sub(1),
+            Motion::Down => current + 1,
+            Motion::Top => 0,
+            Motion::Bottom => usize::MAX,
+        }
+        .min(count - 1);
         if next != current {
             match &mut self.line {
                 Some(line) => *line = next,
@@ -268,7 +319,7 @@ impl FileScreen {
     // The focused hunk's lines on each side, or in line mode the focused line's.
     fn focused_lines(&self) -> Option<Sides<Range<usize>>> {
         let document = self.document()?;
-        if self.layout.is_empty() {
+        if document.blocks.is_empty() {
             return None;
         }
         let (block, nth) = match self.line {
@@ -332,6 +383,7 @@ impl FileScreen {
         );
         if shared.operate(write, None) {
             self.awaiting = Some(shared.disk_version());
+            self.copied_from = Some(to.other());
         }
     }
 
@@ -428,9 +480,13 @@ impl FileScreen {
             (None, Some(document)) => Some(("hunk", self.hunk + 1, document.blocks.len())),
             _ => None,
         };
-        let (mut position, short) = position.map_or_else(Default::default, |(word, at, of)| {
-            (format!(" {word} {at} of {of}"), format!(" {at}/{of}"))
-        });
+        let (mut position, short) = if self.identical() {
+            (" identical".to_owned(), " identical".to_owned())
+        } else {
+            position.map_or_else(Default::default, |(word, at, of)| {
+                (format!(" {word} {at} of {of}"), format!(" {at}/{of}"))
+            })
+        };
         let keymap = &shared.keymap;
         let toast = shared.toast_beyond_scan().or(shared.activity());
         let right = match toast {
@@ -709,10 +765,12 @@ impl View for FileScreen {
             _ if control || key.modifiers.contains(KeyModifiers::ALT) => {}
             KeyCode::Char(char @ ('z' | 't' | 'b')) if pending == Some('z') => self.scroll(char),
             KeyCode::Char('z') => self.pending = Some('z'),
-            KeyCode::Char('j') | KeyCode::Down => self.go(|at| at + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.go(|at| at.saturating_sub(1)),
-            KeyCode::Char('G') => self.go(|_| usize::MAX),
-            KeyCode::Char('g') if self.line.is_some() || pending == Some('g') => self.go(|_| 0),
+            KeyCode::Char('j') | KeyCode::Down => self.go(Motion::Down),
+            KeyCode::Char('k') | KeyCode::Up => self.go(Motion::Up),
+            KeyCode::Char('G') => self.go(Motion::Bottom),
+            KeyCode::Char('g') if self.line.is_some() || pending == Some('g') => {
+                self.go(Motion::Top);
+            }
             KeyCode::Char('g') => self.pending = Some('g'),
             _ => {}
         }
@@ -738,6 +796,14 @@ impl View for FileScreen {
         self.job = None;
         if let Ok(Loaded { real, content }) = result {
             self.real.get_or_insert(real);
+            let from = self.copied_from.take().unwrap_or(Side::Left);
+            // What a copy leaves identical stays where the eye was.
+            let anchor = match &content {
+                Content::Diff(document) if document.blocks.is_empty() && !self.identical() => {
+                    self.anchor(from)
+                }
+                _ => None,
+            };
             self.content = Some(content);
             if self.read_at > self.awaiting {
                 self.awaiting = None;
@@ -745,6 +811,13 @@ impl View for FileScreen {
             self.breaks = Breaks::default();
             self.words.clear();
             self.relayout();
+            if let Some((place, down)) = anchor {
+                let top = self.with_rows(|rows| {
+                    let place = rows.clamp(place);
+                    rows.back(place, down)
+                });
+                self.top = top.unwrap_or_default();
+            }
         }
         true
     }

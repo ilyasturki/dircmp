@@ -40,6 +40,11 @@ pub struct Layout {
 impl Layout {
     pub fn new(blocks: &[Block], left_lines: usize, context: usize) -> Self {
         let mut layout = Layout::default();
+        // Identical files have no hunk to surround: all of the text is shown.
+        if blocks.is_empty() {
+            layout.push(Kind::Context { left: 0, right: 0 }, left_lines);
+            layout.last_line = left_lines;
+        }
         let mut hunk_end = 0;
         let mut next = 0;
         while next < blocks.len() {
