@@ -61,8 +61,7 @@ pub struct Document {
 }
 
 impl Document {
-    /// The side of two lines that only the newline it lacks sets apart, and where the note saying
-    /// so wraps.
+    /// Which of two lines differs only by its missing newline, and where the note saying so wraps.
     pub fn unended(
         &self,
         left: Option<usize>,
@@ -148,11 +147,16 @@ pub fn document(contents: Sides<Vec<u8>>, task: &Task) -> Result<Document, Stop>
             .map(|line| text.line(line))
             .collect::<Vec<_>>()
     });
+    let as_read = lines.clone();
     let ended = Sides::from_fn(|side| ended_last_line(&lines[side], &lines[side.other()]));
     for side in Side::ALL {
         if let (Some(last), Some(ended)) = (lines[side].last_mut(), ended[side]) {
             *last = ended;
         }
+    }
+    // Two different files are never matched into identical ones.
+    if lines[Side::Left] == lines[Side::Right] {
+        lines = as_read;
     }
     let [left, right] = lines.into_array();
     let blocks = diff::diff_lines(&left, &right, task)?;

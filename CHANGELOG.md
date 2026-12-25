@@ -31,6 +31,7 @@
 - A file changed on a server while dircmp is open is no longer overwritten without a word: the copy or undo is refused, and a refresh shows the new version
 - After a Ctrl+C typed in your editor, quitting still waits for files to reach the server. Files given up are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error
 - When a remote folder is no longer mounted, copies, deletes and undo are refused with a message, instead of writing in the empty folder left on your disk
+- Two files that differ only by the last newline are no longer called identical when their last line also stands higher up
 
 ## [1.6.0] - 2026-12-24
 

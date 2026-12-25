@@ -572,6 +572,17 @@ fn side_by_side_says_which_side_lacks_the_last_newline() {
             .out
             .contains("\x1b[90m no newline")
     );
+
+    // The unended line reads like one the other file ends further up.
+    sandbox.write("left/file", "}\n}");
+    sandbox.write("right/file", "}\n}\n");
+    assert_eq!(
+        lines(["left/file", "right/file"]),
+        [
+            "2│ }                               │ 2│ }",
+            " │ no newline at end of file       │  │",
+        ]
+    );
 }
 
 #[test]
