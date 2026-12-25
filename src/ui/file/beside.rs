@@ -17,7 +17,6 @@ pub enum ThirdFile {
     Failed(String),
 }
 
-/// What the margin says of the third file, line by line or as a whole.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Beside {
     Hunks { blocks: Vec<Block>, said: Vec<Said> },
@@ -31,7 +30,6 @@ pub struct Said {
     pub agreed: bool,
 }
 
-/// What the third is compared with: the text of both files, or none when it is not shown.
 pub type Shown = Option<(Sides<Text>, Vec<Block>)>;
 
 pub fn shown(content: &Content) -> Shown {

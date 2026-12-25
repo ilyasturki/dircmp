@@ -204,12 +204,6 @@ impl History {
         }
     }
 
-    pub fn forget_pairs(&mut self) {
-        for entries in [&mut self.done, &mut self.undone] {
-            entries.retain(|entry| !matches!(entry, Entry::Pair { .. }));
-        }
-    }
-
     fn record(&mut self, entry: Entry) -> Outcome {
         let outcome = Outcome::of(&entry, false, Ok(()));
         let undone = std::mem::take(&mut self.undone);

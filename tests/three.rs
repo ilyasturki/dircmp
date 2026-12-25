@@ -295,6 +295,43 @@ fn with_two_folders_o_says_that_there_is_no_other() {
 }
 
 #[test]
+fn with_three_folders_swapping_and_pairing_say_that_they_take_two() {
+    let sandbox = drifted();
+    let screen = open(&sandbox, 120);
+    for keys in ["zs", "m"] {
+        screen.press(keys);
+        screen.wait_for("Not with three folders: open two to do this");
+        screen.press("o");
+        screen.wait_for("┏ desktop ━");
+        screen.press("r");
+        screen.wait_for("Scanned in");
+        screen.press("o");
+        screen.wait_for("┏ server ━");
+        wait_said(&screen, "like-left", "= left");
+    }
+}
+
+#[test]
+fn comparing_dates_holds_for_the_third_folder_too() {
+    let sandbox = Sandbox::new();
+    write(&sandbox, "conf", [Some("1\n"); 3]);
+    for (name, seconds) in [("laptop", 0), ("desktop", 0), ("server", 9000)] {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + seconds);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(sandbox.path(name).join("conf"));
+        file.unwrap().set_modified(time).unwrap();
+    }
+    let screen = sandbox.open_with(&NAMES, 120, 14);
+    screen.wait_for("[0 diffs]");
+    screen.press("zd");
+    screen.wait_for("[1 diff]");
+    wait_said(&screen, "conf", "differs");
+    screen.press("zd");
+    screen.wait_for("[0 diffs]");
+}
+
+#[test]
 fn check_and_diff_say_that_they_take_two() {
     let sandbox = drifted();
     for command in ["check", "diff"] {

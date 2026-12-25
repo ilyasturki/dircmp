@@ -666,7 +666,6 @@ pub(super) const DEFAULTS: &[Default] = &[
     },
 ];
 
-// Shown only beside a third folder.
 pub const THIRD_HINTS: &[&str] = &["otherFolder", "fileDiffOtherFile"];
 
 pub const FOLDER_HINTS: &[&str] = &[

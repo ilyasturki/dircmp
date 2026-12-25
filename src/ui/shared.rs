@@ -60,7 +60,7 @@ pub struct Shared {
     yanking: Option<Job<Result<Option<String>, String>>>,
     pub(super) scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
-    pub(super) operations: Operations,
+    operations: Operations,
     // What each operation not yet answered is doing, oldest first.
     doing: VecDeque<Option<String>>,
     busy_since: Option<Instant>,
@@ -227,10 +227,14 @@ impl Shared {
         }
         if let Some(comparison) = &self.comparison {
             let linked: Vec<Sides<OsString>> = self
-                .linked()
-                .into_iter()
-                .filter(|(parent, _)| *parent == scope.parent)
-                .map(|(_, names)| names)
+                .pairs
+                .iter()
+                .filter_map(pair_scope)
+                .filter(|pair| pair.parent == scope.parent)
+                .filter_map(|pair| {
+                    let [left, right] = <[OsString; 2]>::try_from(pair.names).ok()?;
+                    Some(Sides::new(left, right))
+                })
                 .collect();
             comparison.widen(&mut scope, &linked);
         }
@@ -239,17 +243,6 @@ impl Shared {
             self.jobs
                 .start(move |task| engine::refresh(&request, scope, task)),
         );
-    }
-
-    pub(super) fn linked(&self) -> Vec<(Sides<PathBuf>, Sides<OsString>)> {
-        self.pairs
-            .iter()
-            .filter_map(pair_scope)
-            .filter_map(|pair| {
-                let [left, right] = <[OsString; 2]>::try_from(pair.names).ok()?;
-                Some((pair.parent, Sides::new(left, right)))
-            })
-            .collect()
     }
 
     /// `doing` is what the status bar says if it takes a while. False: the same one is not settled yet.
@@ -302,9 +295,6 @@ impl Shared {
     }
 
     pub fn swap_sides(&mut self) {
-        if self.swap_with_third() {
-            return;
-        }
         let restart = self.is_scanning() || !self.refresh.is_empty();
         self.roots.swap();
         self.pairs.iter_mut().for_each(Pair::swap);
@@ -318,22 +308,17 @@ impl Shared {
         }
     }
 
-    pub(super) fn forget_pairs(&mut self) {
-        self.pairs.clear();
-        self.operations.forget_pairs();
-    }
-
     /// False: it could not be written, which a message says.
     pub fn save_config(&mut self, change: impl FnOnce(&mut Config)) -> bool {
         let before = self.config.clone();
         change(&mut self.config);
         self.dates = DateFormat::new(self.config.date_locale.as_deref());
-        if before.compare_contents != self.config.compare_contents {
-            self.rescan();
-        } else if let Some(comparison) = &mut self.comparison
-            && before.compare_dates != self.config.compare_dates
-            && comparison.margin().is_none()
+        let redated = before.compare_dates != self.config.compare_dates;
+        if before.compare_contents != self.config.compare_contents
+            || redated && self.third.is_some()
         {
+            self.rescan();
+        } else if redated && let Some(comparison) = &mut self.comparison {
             Arc::make_mut(comparison).set_compare_dates(self.config.compare_dates);
         }
         self.edited = true;

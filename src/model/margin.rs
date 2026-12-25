@@ -6,7 +6,6 @@ use std::sync::Arc;
 use super::{Comparison, EntryId, Kind, NodeId, Place, Status, Tree};
 use crate::side::{Side, Sides};
 
-/// Where a third folder stands on a row of the two shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Standing {
     #[default]
@@ -18,7 +17,6 @@ pub enum Standing {
     Unreadable,
 }
 
-/// What the third folder's comparisons have not read again since it changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stale {
     All,
@@ -29,7 +27,6 @@ impl Stale {
     pub const NONE: Stale = Stale::Paths(BTreeSet::new());
 }
 
-/// A third folder beside a comparison, from two more: the third against each side.
 #[derive(Clone, Debug)]
 pub struct Margin {
     plain: Arc<Comparison>,
@@ -50,8 +47,7 @@ struct Row {
 struct Visit {
     id: NodeId,
     mates: Sides<Option<NodeId>>,
-    // The third's entry reached by each side's name, which a pair made by hand can tell apart.
-    thirds: Sides<Option<EntryId>>,
+    third: Option<EntryId>,
     unreadable: bool,
 }
 
@@ -74,14 +70,14 @@ impl Margin {
         let mut pending = vec![Visit {
             id: Comparison::ROOT,
             mates: Sides::from_fn(|_| Some(Comparison::ROOT)),
-            thirds: Sides::from_fn(|_| Some(Tree::ROOT)),
+            third: Some(Tree::ROOT),
             unreadable: false,
         }];
         while let Some(visit) = pending.pop() {
             let row = margin.row(&visit, &shown);
             margin.rows[visit.id.0 as usize] = row;
-            for entry in Side::ALL.into_iter().filter_map(|side| visit.thirds[side]) {
-                margin.nodes_by_entry[entry.index()].get_or_insert(visit.id);
+            if let Some(entry) = visit.third {
+                margin.nodes_by_entry[entry.index()] = Some(visit.id);
             }
             order.push(visit.id);
 
@@ -89,11 +85,11 @@ impl Margin {
             let mut claimed = HashSet::new();
             for &child in children {
                 let child = margin.visit(&visit, child, &shown);
-                claimed.extend(Side::ALL.into_iter().filter_map(|side| child.thirds[side]));
+                claimed.extend(child.third);
                 pending.push(child);
             }
             let has_errors = Side::ALL.map(|side| shown.error(visit.id, side).is_some());
-            let Some(folder) = row.entry.filter(|_| !has_errors.contains(&true)) else {
+            let Some(folder) = visit.third.filter(|_| !has_errors.contains(&true)) else {
                 continue;
             };
             let tree = margin.tree().clone();
@@ -114,7 +110,7 @@ impl Margin {
                 pending.push(Visit {
                     id,
                     mates: Sides::default(),
-                    thirds: Sides::new(Some(entry), None),
+                    third: Some(entry),
                     unreadable: false,
                 });
             }
@@ -155,28 +151,22 @@ impl Margin {
             let entry = apart.tree(Side::Left).child(above, name)?;
             apart.node_showing(Side::Left, entry)
         });
-        let thirds = Sides::from_fn(|side| {
-            let apart = &self.apart[side];
-            let entry = apart.entry(mates[side]?, Side::Right)?;
-            let name = apart.tree(Side::Right).name(entry);
-            self.tree().child(folder.thirds[side]?, name)
-        });
+        let third = folder
+            .third
+            .and_then(|above| self.tree().child(above, shown.name(id, Side::Left)));
         Visit {
             id,
             mates,
-            thirds,
-            unreadable: folder.unreadable || self.is_unreadable(folder.thirds),
+            third,
+            unreadable: folder.unreadable || self.is_unreadable(folder.third),
         }
     }
 
-    fn is_unreadable(&self, thirds: Sides<Option<EntryId>>) -> bool {
-        thirds
-            .iter()
-            .any(|(_, entry)| entry.is_some_and(|entry| self.tree().error(entry).is_some()))
+    fn is_unreadable(&self, third: Option<EntryId>) -> bool {
+        third.is_some_and(|entry| self.tree().error(entry).is_some())
     }
 
     fn row(&self, visit: &Visit, shown: &Comparison) -> Row {
-        let entry = visit.thirds.first().map(|(_, &entry)| entry);
         let present = shown.entries(visit.id).map(|entry| entry.is_some());
         let equals = Sides::from_fn(|side| {
             present[side]
@@ -189,8 +179,8 @@ impl Margin {
         let unknown = Side::ALL
             .iter()
             .any(|&side| present[side] && visit.mates[side].is_none());
-        let standing = match (entry, present.into_array()) {
-            _ if visit.unreadable || failed || self.is_unreadable(visit.thirds) => {
+        let standing = match (visit.third, present.into_array()) {
+            _ if visit.unreadable || failed || self.is_unreadable(visit.third) => {
                 Standing::Unreadable
             }
             (None, _) => Standing::Missing,
@@ -201,7 +191,7 @@ impl Margin {
             _ => Standing::Differs,
         };
         Row {
-            entry,
+            entry: visit.third,
             standing,
             pending: unknown && !visit.unreadable,
             apart: 0,
@@ -229,7 +219,6 @@ impl Comparison {
         self.entries(id).first().is_none()
     }
 
-    /// The differences between the two sides, and those that only the third makes.
     pub fn differences(&self, id: NodeId) -> u32 {
         let apart = self
             .margin()
@@ -262,7 +251,6 @@ impl Comparison {
         margin.nodes_by_entry[margin.tree().find(path)?.index()]
     }
 
-    // The folder in the margin and the one it takes the place of keep their paths, not their sides.
     pub(super) fn find_by_any_path(&self, place: &Place) -> Option<NodeId> {
         self.margin()?;
         let paths = place.sides.iter().filter_map(|(_, path)| path.as_ref());

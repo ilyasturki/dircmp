@@ -17,7 +17,7 @@ pub use ignore::Matcher;
 pub use operations::{Kept, Operation, Operations, Outcome, PairChange, Removal, Setting};
 pub use scan::{ScanOptions, scan, scan_names};
 pub use task::{Stop, Task};
-pub use third::{Beside, dated, exchange, read_third, redate, refresh_paths, swap};
+pub use third::{Beside, exchange, read_third, refresh_paths};
 pub use workers::for_each;
 
 pub(crate) use folder::Identity;

@@ -26,7 +26,6 @@ pub fn halves(area: Rect) -> [Rect; 2] {
 
 const LEAST_BESIDE_MARGIN: u16 = 45;
 
-/// The two panels, and the narrow column of a third folder when there is one and room for it.
 pub fn panels(area: Rect, third: bool) -> ([Rect; 2], Option<Rect>) {
     if !third || area.width < LEAST_BESIDE_MARGIN {
         return (halves(area), None);
@@ -44,7 +43,6 @@ pub fn panels(area: Rect, third: bool) -> ([Rect; 2], Option<Rect>) {
     (halves(shown), Some(margin))
 }
 
-/// Where the third stands, `None` while it is read again.
 pub fn standing(buffer: &mut Buffer, row: Rect, standing: Option<Standing>) {
     let plain = Style::new();
     let (word, style) = match standing {
@@ -60,7 +58,6 @@ pub fn standing(buffer: &mut Buffer, row: Rect, standing: Option<Standing>) {
     buffer.set_stringn(row.x, row.y, word, row.width.into(), style);
 }
 
-/// What the margin says in place of its words: that they are to come, or why there are none.
 pub fn margin_note(buffer: &mut Buffer, inner: Rect, to_come: &str, error: Option<&str>) {
     let (message, color) = match error {
         Some(error) => (text::escape(error), theme::ERROR_TEXT),

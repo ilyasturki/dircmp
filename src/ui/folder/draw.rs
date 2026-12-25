@@ -157,7 +157,6 @@ impl FolderScreen {
         }
     }
 
-    // In both panels, as neither has it: its name alone, between parentheses.
     fn draw_only_third(
         &self,
         buffer: &mut Buffer,

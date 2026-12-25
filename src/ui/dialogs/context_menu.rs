@@ -101,7 +101,7 @@ fn items(comparison: &Comparison, id: NodeId, side: Side) -> Vec<Item> {
             Command::ExchangeThird,
         );
     }
-    if one_sided && matches!(kind, Kind::File | Kind::Folder) {
+    if one_sided && comparison.margin().is_none() && matches!(kind, Kind::File | Kind::Folder) {
         let label = if kind == Kind::Folder {
             "Pair directory"
         } else {

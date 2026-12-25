@@ -144,7 +144,7 @@ The first two fill the panels. The last one is a narrow column on the right that
 
 In the file view the column says the same for each change, and `j` / `k` also stop where only the third differs.
 
-Directories paired by hand, and the pair's own ignore patterns, belong to the two folders shown: the pairs are forgotten on `o`. `dircmp diff` and `dircmp check` take two.
+Swapping the panels (`zs`), pairing by hand (`m`), `dircmp diff` and `dircmp check` take two folders, and say so when given three. The pair's own ignore patterns are those of the two folders shown.
 
 ### CLI subcommands
 

@@ -127,6 +127,9 @@ impl View for FolderScreen {
             return context.shared.show_toast(why);
         }
         let shared = &mut *context.shared;
+        if shared.third().is_some() && matches!(command, Command::SwapPanels | Command::MarkPair) {
+            return shared.show_toast("Not with three folders: open two to do this");
+        }
         match command {
             Command::Quit => context.push(Action::Quit),
             Command::FocusSide(side) => shared.focus = side,
@@ -403,7 +406,6 @@ impl FolderScreen {
     }
 }
 
-// No action reaches the folder in the margin: it takes a side first.
 fn needs_exchange(command: Command, id: NodeId, shared: &Shared) -> Option<String> {
     let comparison = shared.comparison.as_ref()?;
     let copies = matches!(command, Command::CopyTo(_) | Command::CopyFromFocused);

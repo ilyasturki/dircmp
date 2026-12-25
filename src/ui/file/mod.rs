@@ -119,7 +119,6 @@ impl Breaks {
     }
 }
 
-// Where the hunks are: between the two files shown, and where only the third differs.
 fn blocks_of<'a>(document: &'a Document, beside: Option<&'a Beside>) -> &'a [Block] {
     match beside {
         Some(Beside::Hunks { blocks, .. }) => blocks,
@@ -197,7 +196,6 @@ impl FileScreen {
         }
     }
 
-    // Lays out other hunks around the same text, with the focus at the same height on screen.
     fn rearrange(&mut self, change: impl FnOnce(&mut Self)) {
         let top = self.top;
         let window = self.height;
@@ -237,11 +235,7 @@ impl FileScreen {
 
     fn exchange(&mut self, shared: &mut Shared) {
         let Some(third) = &self.pair.third else {
-            let message = match shared.third() {
-                Some(_) => "These two files were paired by hand: there is no other one",
-                None => "There is no other file: dircmp takes a third one",
-            };
-            return shared.show_toast(message);
+            return shared.show_toast("There is no other file: dircmp takes a third one");
         };
         let name = shared.third().map(|root| shared.short_name(root));
         let name = name.unwrap_or_default();
@@ -267,19 +261,11 @@ impl FileScreen {
             }
         }
         self.next = Some(next);
-        if self.awaiting.is_none() {
-            self.read_at = None;
-        }
-    }
-
-    // A copy asked for before the exchange is read first: the margin takes what it wrote.
-    fn coming(&self) -> Option<&Sides<PathBuf>> {
-        let (paths, _) = self.next.as_ref().filter(|_| self.awaiting.is_none())?;
-        Some(paths)
+        self.read_at = None;
     }
 
     fn third_text(&self) -> Option<Text> {
-        match (self.coming(), &self.third) {
+        match (&self.next, &self.third) {
             (Some(_), _) => Some(self.document()?.texts[Side::Right].clone()),
             (None, Some(ThirdFile::Text(text))) => Some(text.clone()),
             _ => None,
@@ -287,7 +273,8 @@ impl FileScreen {
     }
 
     fn start(&mut self, shared: &Shared) {
-        let paths = self.coming().unwrap_or(&self.pair.paths).clone();
+        let next = self.next.as_ref().map(|(paths, _)| paths);
+        let paths = next.unwrap_or(&self.pair.paths).clone();
         let third = self.third_text();
         self.third_job = None;
         let jobs = &shared.jobs;
@@ -321,12 +308,11 @@ impl FileScreen {
     fn show(&mut self, loaded: Loaded) {
         let third = self.third_text().map(ThirdFile::Text);
         let Loaded {
-            paths,
             real,
             content,
             beside,
         } = loaded;
-        let exchanged = self.next.take_if(|(next, _)| *next == paths);
+        let exchanged = self.next.take();
         let is_exchanged = exchanged.is_some();
         if let Some((paths, right)) = exchanged {
             self.pair.paths = paths;
@@ -636,7 +622,7 @@ impl FileScreen {
 
     // Copies the focused hunk, or in line mode the focused line, to that side.
     fn copy(&mut self, to: Side, shared: &mut Shared) {
-        if self.awaiting.is_some() || self.next.is_some() {
+        if self.awaiting.is_some() {
             return;
         }
         if self.focused_said().is_some_and(|said| said.agreed)
@@ -1089,16 +1075,14 @@ impl View for FileScreen {
             if self.read_at > self.awaiting {
                 self.awaiting = None;
             }
-            if self.coming().is_some() {
-                self.read_at = None;
-            }
             self.start_third(context.shared);
         }
         true
     }
 
     fn holds_keys(&self) -> bool {
-        self.next.is_some()
+        // The margin takes what a copy wrote, so the copy is read before an exchange.
+        self.next.is_some() || self.pair.third.is_some() && self.awaiting.is_some()
     }
 
     fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {

@@ -104,6 +104,30 @@ fn a_remote_folder_is_compared_and_its_mount_goes() {
 }
 
 #[test]
+fn a_remote_third_folder_is_compared_shown_on_the_right_and_copied_to() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = remote();
+    sandbox.write("third/p/changed", "1\n3\n");
+    let mut screen = sandbox.open_with(&["left", "right", "x:third"], 120, 20);
+    screen.wait_for("= right");
+    screen.press("\rjo");
+    screen.wait_for("┏ right ━");
+    screen.wait_for("= right");
+    screen.press(" ");
+    screen.wait_for("differs");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert_eq!(
+        fs::read(sandbox.path("third/p/changed")).unwrap(),
+        b"1\n2\n"
+    );
+    assert_eq!(leftovers(&sandbox), [""; 0]);
+}
+
+#[test]
 fn a_remote_opens_on_screen_and_its_mount_goes_on_quit() {
     if !can_mount() {
         return;

@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, VecDeque};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,7 +10,6 @@ use crate::settings::{IgnorePatterns, PairFile};
 use crate::side::{Side, Sides};
 use crate::text;
 
-/// The folder in the margin, and the work that keeps its words true.
 pub(super) struct Third {
     root: Arc<Root>,
     error: Option<String>,
@@ -29,8 +27,6 @@ enum Step {
     Refresh(BTreeSet<PathBuf>),
     Adopt(Beside, BTreeSet<PathBuf>),
     Exchange,
-    Swap,
-    Redate,
 }
 
 impl Third {
@@ -45,8 +41,7 @@ impl Third {
         }
     }
 
-    // Puts `step` before the refreshes, one already running included.
-    fn hurry(&mut self, step: Step) {
+    fn exchange_first(&mut self) {
         self.reading = None;
         if let Some((interrupted, _)) = self.running.take() {
             self.steps.push_front(interrupted);
@@ -56,7 +51,7 @@ impl Third {
             .iter()
             .position(|step| matches!(step, Step::Refresh(_)))
             .unwrap_or(self.steps.len());
-        self.steps.insert(first, step);
+        self.steps.insert(first, Step::Exchange);
     }
 
     fn queued(&self) -> BTreeSet<PathBuf> {
@@ -77,7 +72,6 @@ impl Shared {
         self.third.as_ref()?.error.as_deref()
     }
 
-    /// Shows the folder in the margin on the right, and the right one in the margin.
     pub fn exchange(&mut self) {
         let has_margin = self
             .comparison
@@ -88,7 +82,7 @@ impl Shared {
         };
         if has_margin && third.error.is_none() {
             third.scans_after |= self.scan.take().is_some();
-            return third.hurry(Step::Exchange);
+            return third.exchange_first();
         }
         let message = match (&third.error, third.root.clone()) {
             (Some(error), _) => format!("{error} (r to read it again)"),
@@ -103,7 +97,6 @@ impl Shared {
         }
     }
 
-    /// Why nothing is copied where only the folder or file in the margin differs.
     pub fn only_third_differs(&self, key: &str) -> Option<String> {
         let third = self.short_name(self.third()?);
         let key = self.keymap.help_key(key);
@@ -112,7 +105,6 @@ impl Shared {
         ))
     }
 
-    /// A folder's own name, with the one above it when another of the three has the same.
     pub fn short_name(&self, root: &Root) -> String {
         if let Some(label) = &root.label {
             return text::escape(label).into_owned();
@@ -141,7 +133,7 @@ impl Shared {
             let running = third.running.iter().map(|(step, _)| step);
             running
                 .chain(&third.steps)
-                .any(|step| matches!(step, Step::Exchange | Step::Swap))
+                .any(|step| matches!(step, Step::Exchange))
         })
     }
 
@@ -159,39 +151,6 @@ impl Shared {
         third.running = None;
         third.steps.clear();
         Some(self.comparison.as_ref()?.margin()?.apart().clone())
-    }
-
-    pub(super) fn swap_with_third(&mut self) -> bool {
-        let has_margin = self
-            .comparison
-            .as_ref()
-            .is_some_and(|comparison| comparison.margin().is_some());
-        let Some(third) = &mut self.third else {
-            return false;
-        };
-        if has_margin {
-            third.scans_after |= self.scan.take().is_some();
-            third.hurry(Step::Swap);
-            return true;
-        }
-        if self.is_scanning() || self.is_working_on_third() {
-            self.swap_roots();
-            if let Some(comparison) = &mut self.comparison {
-                Arc::make_mut(comparison).swap_sides();
-            }
-            self.rescan();
-            return true;
-        }
-        if let Some(third) = &mut self.third {
-            third.reading = None;
-        }
-        false
-    }
-
-    fn swap_roots(&mut self) {
-        self.roots.swap();
-        self.pairs.iter_mut().for_each(Sides::swap);
-        self.operations.swap_sides();
     }
 
     pub(super) fn refresh_with_third(&mut self, scope: Scope) {
@@ -256,13 +215,7 @@ impl Shared {
         let previous = self.comparison.replace(Arc::new(comparison));
         match step {
             Step::Exchange => self.exchanged(),
-            Step::Swap => {
-                self.swap_roots();
-                if self.scans_after() {
-                    self.scan_again(false);
-                }
-            }
-            Step::Refresh(_) | Step::Adopt(..) | Step::Redate => {}
+            Step::Refresh(_) | Step::Adopt(..) => {}
         }
         Some(Change::Scanned(previous))
     }
@@ -274,21 +227,15 @@ impl Shared {
         let names = self.roots.as_ref().map(|root| root.lasting_name());
         self.pair_file = PairFile::new(&self.paths, names);
         let ignore = IgnorePatterns::load(&self.paths, &self.pair_file);
-        let reads_differently = !self.pairs.is_empty() || self.ignore_on && ignore != self.ignore;
+        let reads_differently = self.ignore_on && ignore != self.ignore;
         self.ignore = ignore;
-        if !self.pairs.is_empty() {
-            self.show_toast("Pairs made by hand do not follow to another folder");
-        }
-        self.forget_pairs();
-        if self.scans_after() || reads_differently {
+        let scans_after = self
+            .third
+            .as_mut()
+            .is_some_and(|third| std::mem::take(&mut third.scans_after));
+        if scans_after || reads_differently {
             self.scan_again(false);
         }
-    }
-
-    fn scans_after(&mut self) -> bool {
-        self.third
-            .as_mut()
-            .is_some_and(|third| std::mem::take(&mut third.scans_after))
     }
 
     fn poll_reading(&mut self) -> Option<Change> {
@@ -324,9 +271,6 @@ impl Shared {
         if self.scan.is_some() || third.running.is_some() {
             return;
         }
-        if shown.options().dates != self.config.compare_dates {
-            third.steps.push_front(Step::Redate);
-        }
         let step = third.steps.pop_front();
         let is_late = shown
             .margin()
@@ -337,12 +281,11 @@ impl Shared {
         let (root, queued) = (third.root.clone(), third.queued());
         let shown = shown.clone();
         let request = self.request();
-        let linked = self.linked();
         let running = step.map(|step| {
             let work = step.clone();
             let job = self.jobs.start({
                 let (shown, request) = (shown.clone(), request.clone());
-                move |task| work.run(&shown, &request, &linked, &queued, task)
+                move |task| work.run(&shown, &request, &queued, task)
             });
             (step, job)
         });
@@ -365,21 +308,16 @@ impl Step {
         self,
         shown: &Comparison,
         request: &Request,
-        linked: &[(Sides<PathBuf>, Sides<OsString>)],
         queued: &BTreeSet<PathBuf>,
         task: &Task,
     ) -> Result<Comparison, Stop> {
-        let dates = request.compare.dates;
         match (self, shown.margin()) {
-            (Step::Refresh(paths), _) => {
-                engine::refresh_paths(shown, request, &paths, linked, task)
-            }
+            (Step::Refresh(paths), _) => engine::refresh_paths(shown, request, &paths, task),
             (Step::Adopt(beside, late), margin) => {
                 let plain = match margin {
                     Some(margin) => margin.plain().clone(),
                     None => Arc::new(shown.clone()),
                 };
-                let beside = engine::dated(&beside, dates);
                 Ok(Margin::around(plain, beside, Stale::Paths(late)))
             }
             (Step::Exchange, Some(margin)) => {
@@ -389,14 +327,7 @@ impl Step {
                 };
                 Ok(engine::exchange(margin, stale))
             }
-            (Step::Swap, Some(margin)) => Ok(engine::swap(margin)),
-            (Step::Redate, Some(margin)) => Ok(engine::redate(margin, dates)),
-            (Step::Redate, None) => {
-                let mut comparison = shown.clone();
-                comparison.set_compare_dates(dates);
-                Ok(comparison)
-            }
-            (Step::Exchange | Step::Swap, None) => Err(Stop::Cancelled),
+            (Step::Exchange, None) => Err(Stop::Cancelled),
         }
     }
 }

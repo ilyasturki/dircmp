@@ -109,11 +109,9 @@ pub enum Content {
 }
 
 pub struct Loaded {
-    pub paths: Sides<PathBuf>,
     // Where each file really was before it was read, links followed.
     pub real: Sides<PathBuf>,
     pub content: Content,
-    // Against the third file as it was last read.
     pub beside: Option<Beside>,
 }
 
@@ -133,7 +131,6 @@ pub fn load(paths: &Sides<PathBuf>, third: Option<&Text>, task: &Task) -> Result
         _ => None,
     };
     Ok(Loaded {
-        paths: paths.clone(),
         real,
         content,
         beside,

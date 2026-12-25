@@ -4,7 +4,6 @@ use super::Block;
 use crate::model::Standing;
 use crate::side::Side;
 
-/// A place where the third text stands somewhere, or where only it changes what the two agree on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub block: Block,
@@ -12,7 +11,6 @@ pub struct Hunk {
     pub agreed: bool,
 }
 
-/// The blocks between two texts as they are, and between them those that only the third makes.
 pub fn beside([left, right, third]: [&[&[u8]]; 3], shown: &[Block], apart: &[Block]) -> Vec<Hunk> {
     let mut explained = vec![false; apart.len()];
     let mut hunks: Vec<Hunk> = shown
@@ -80,7 +78,6 @@ fn is_balanced(block: &Block) -> bool {
     block.left.len() == block.right.len()
 }
 
-// The blocks that `lines` overlaps or touches.
 fn near(blocks: &[Block], lines: &Range<usize>) -> Range<usize> {
     let first = blocks.partition_point(|block| block.left.end < lines.start);
     let end = blocks.partition_point(|block| block.left.start <= lines.end);
@@ -135,7 +132,6 @@ fn position(blocks: &[Block], at: usize, after: bool) -> usize {
     }
 }
 
-// What of `lines` no block covers, cut where one inserts.
 fn outside(lines: &Range<usize>, blocks: &[Block]) -> Vec<Range<usize>> {
     if lines.is_empty() {
         let at = lines.start;
