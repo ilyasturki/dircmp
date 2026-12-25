@@ -319,7 +319,7 @@ impl Shared {
                 }
                 Kept::Rescued(path) => {
                     let name = text::name(path.as_os_str());
-                    let message = format!("Could not be put back, kept in: {name}");
+                    let message = format!("Kept from an operation that failed: {name}");
                     self.kept.push((message, Some(path)));
                 }
             }
