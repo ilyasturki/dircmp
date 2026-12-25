@@ -28,8 +28,8 @@ impl Glyph<'_> {
 }
 
 fn glyphs(line: &[u8], from: usize) -> impl Iterator<Item = Glyph<'_>> {
-    // Printable ASCII, most of any source file, needs no segmentation.
-    let plain = is_plain(&line[from..]);
+    // Printable ASCII needs no segmentation; looking for it in a huge line would cost its length.
+    let plain = line.len() - from <= 4096 && is_plain(&line[from..]);
     let ascii = plain.then(|| {
         (from..line.len()).map(move |at| Glyph {
             at,
