@@ -78,6 +78,12 @@ impl ConfirmDelete {
         context.push(Action::Close);
     }
 
+    fn paired_note(&self) -> Option<String> {
+        let paired = self.operation.removes()?.paired.as_ref()?;
+        let name = text::escape(&paired.to_string_lossy()).into_owned();
+        Some(format!("It is paired with {name}, not with this line"))
+    }
+
     fn ignored_note(&self) -> Option<String> {
         if self.ignored.is_empty() {
             return self.slow.then(|| "Looking for ignored files…".to_owned());
@@ -115,7 +121,17 @@ impl ConfirmDelete {
             count => format!("{count} files"),
         };
         let folder = removal.kind == Kind::Folder;
-        let (question, note) = if self.asking == Asking::Merge {
+        let (question, note) = if self.asking == Asking::Merge && removal.other_line {
+            let spans = vec![
+                "Copy over ".into(),
+                name,
+                " on ".into(),
+                side,
+                " panel?".into(),
+            ];
+            let note = (removal.files > 0).then(|| format!("{files} only in it will be deleted"));
+            (spans, note)
+        } else if self.asking == Asking::Merge {
             let lost = Span::styled(files, name.style);
             let name = Span::styled(name.content, Style::new().add_modifier(Modifier::BOLD));
             let spans = vec![
@@ -173,7 +189,9 @@ impl View for ConfirmDelete {
         let columns = usize::from(room.width.saturating_sub(2)).max(1);
         let mut header = widgets::wrap(&question, columns, "");
         header.extend(
-            note.into_iter()
+            self.paired_note()
+                .into_iter()
+                .chain(note)
                 .chain(self.ignored_note())
                 .flat_map(|note| widgets::wrap(&[note.into()], columns, "")),
         );
@@ -198,13 +216,17 @@ impl View for ConfirmDelete {
             body.push(Line::from(Span::styled(label, style)).centered());
         }
         let behind = canvas.buffer.clone();
-        let mut shown = sheet(header, body, self.offset).draw(canvas, &mut self.offset);
+        let title = match self.operation.removes() {
+            Some(removal) if self.asking == Asking::Merge && removal.other_line => "Copy",
+            _ => "Delete",
+        };
+        let mut shown = sheet(title, header, body, self.offset).draw(canvas, &mut self.offset);
         self.asked = shown.whole_header;
         if !self.asked {
             *canvas.buffer = behind;
             self.offset = 0;
             let body = widgets::wrap(&["Terminal too small".into()], columns, "");
-            shown = sheet(Vec::new(), body, 0).draw(canvas, &mut self.offset);
+            shown = sheet(title, Vec::new(), body, 0).draw(canvas, &mut self.offset);
         }
         self.more_below = shown.below;
         self.buttons_shown = self.asked && !shown.below && shown.rows.height >= 2;
@@ -240,9 +262,14 @@ impl View for ConfirmDelete {
     }
 }
 
-fn sheet(header: Vec<Line<'static>>, body: Vec<Line<'static>>, offset: usize) -> Sheet {
+fn sheet(
+    title: &str,
+    header: Vec<Line<'static>>,
+    body: Vec<Line<'static>>,
+    offset: usize,
+) -> Sheet {
     Sheet {
-        title: "Delete".to_owned(),
+        title: title.to_owned(),
         width: None,
         header,
         focus: offset.min(body.len() - 1)..0,

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,6 +31,9 @@ pub struct Removal {
     pub path: PathBuf,
     pub kind: Kind,
     pub files: u32,
+    // What is written over is not the line copied from, and may be paired under another name.
+    pub other_line: bool,
+    pub paired: Option<OsString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,10 +95,11 @@ impl Operation {
         let removes = replaced.and_then(|replaced| {
             let kind = comparison.kind(replaced);
             let files = lost_files(comparison, replaced, to);
+            let other_line = replaced != id;
             let asks = match (comparison.is_folder(id), kind == Kind::Folder) {
                 (true, true) => files > 0,
                 (merges, replaces) => merges || replaces,
-            };
+            } || other_line;
             asks.then(|| Removal {
                 path: comparison.absolute_path(replaced, to),
                 kind: match comparison.entry(replaced, to) {
@@ -104,6 +109,10 @@ impl Operation {
                     _ => kind,
                 },
                 files,
+                other_line,
+                paired: comparison
+                    .is_paired(replaced)
+                    .then(|| comparison.name(replaced, to.other()).to_owned()),
             })
         });
         Some(Self {
@@ -127,6 +136,8 @@ impl Operation {
                 path: spot.path(),
                 kind: removed_kind(tree, entry),
                 files,
+                other_line: false,
+                paired: None,
             }),
             work: Work::Delete(spot, side),
             shown: Some(comparison.shared_trees()),

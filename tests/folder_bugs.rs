@@ -923,3 +923,45 @@ fn deleting_a_file_named_like_a_paired_folder_s_partner_keeps_the_pair() {
         find(shown, "old/").is_some() && find(shown, "new/").is_some()
     });
 }
+
+#[test]
+fn copying_over_a_folder_paired_with_another_asks_first() {
+    let sandbox = Sandbox::new();
+    let screen = paired(&sandbox, 120);
+    sandbox.write("left/new/f.txt", "from the folder beside it\n");
+    rescan(&screen);
+    screen.press("gg");
+    screen.wait_for("only in left");
+
+    screen.press(">");
+    screen.wait_for("Copy over new on right panel?");
+    screen.wait_for("It is paired with old");
+    screen.press("n");
+    wait_gone(&screen, "Confirm (y)");
+    assert_eq!(read(&sandbox, "right/new/f.txt"), "from new, longer\n");
+
+    screen.press(">");
+    screen.wait_for("Confirm (y)");
+    screen.press("y");
+    wait_gone(&screen, "Confirm (y)");
+    screen.wait_on("the copy", || {
+        read(&sandbox, "right/new/f.txt") == "from the folder beside it\n"
+    });
+}
+
+#[test]
+fn copying_a_file_over_a_link_of_the_same_name_asks_first() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/x", "a file\n");
+    sandbox.write("right/kept", "kept\n");
+    std::os::unix::fs::symlink("kept", sandbox.path("right/x")).unwrap();
+    let screen = sandbox.open(120, 24);
+    screen.wait_for("x");
+    screen.press("j");
+    screen.wait_for("only in left");
+
+    screen.press(">");
+
+    screen.wait_for("Delete x from right panel?");
+    assert!(sandbox.path("right/x").is_symlink());
+}
