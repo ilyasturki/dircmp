@@ -12,7 +12,7 @@ use super::location::Location;
 use super::sync::Syncs;
 use crate::engine::Stop;
 use crate::engine::reason::failed;
-use crate::text;
+use crate::remote;
 
 // The empty file that tells a later start what to do with a session that died: what an operation was
 // moving is kept, and so is what a message said to find there.
@@ -249,10 +249,10 @@ impl Trash {
             .filter(|folder| rescued.iter().all(|path| path.starts_with(folder)));
         let places = match (rescued.as_slice(), folder) {
             ([], _) => return stop,
-            ([_, _, ..], Some(folder)) => text::name(folder.as_os_str()),
+            ([_, _, ..], Some(folder)) => remote::name(folder),
             (paths, _) => paths
                 .iter()
-                .map(|path| text::name(path.as_os_str()))
+                .map(|path| remote::name(path))
                 .collect::<Vec<_>>()
                 .join(", "),
         };
@@ -270,7 +270,7 @@ impl Drop for Trash {
     }
 }
 
-pub(super) fn create_private(folder: &Path) -> io::Result<()> {
+pub(crate) fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

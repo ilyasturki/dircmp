@@ -4,12 +4,12 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use dircmp::settings::{Edit, PairFile, Paths};
 use dircmp::side::Sides;
 
-use crate::support::{Answer, BINARY, Sandbox, finish};
+use crate::support::{Answer, BINARY, Sandbox, Screen, finish};
 
 // Each mount is a heavy program: two tests at a time.
 static TURNS: [Mutex<()>; 2] = [const { Mutex::new(()) }; 2];
@@ -467,6 +467,202 @@ fn assert_changes_on_the_server_are_seen(sandbox: &Sandbox, server: &str) {
     assert!(holds(sandbox, "right/p/changed", "9\n9\n"), "{server}");
 }
 
+// Only this process and its children know of it.
+struct Served(std::process::Child);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const SERVERS: [&str; 3] = ["sftp", "webdav", "webdav without dates"];
+
+// `s:right` is then the sandbox's own folder, on a real server.
+fn serve(sandbox: &mut Sandbox, server: &str) -> Option<Served> {
+    let root = sandbox.path("");
+    sandbox.set("RCLONE_CONFIG", "/dev/null");
+    if server == "sftp" {
+        // Served by rclone too, whose cache would hide what a test changes there.
+        let serve = format!(
+            "exec rclone serve sftp --stdio --dir-cache-time 1ms '{}'",
+            root.display()
+        );
+        let ssh = sandbox.script("ssh", &serve);
+        sandbox.set("RCLONE_CONFIG_S_TYPE", "sftp");
+        sandbox.set("RCLONE_CONFIG_S_SSH", ssh.to_str().unwrap());
+        sandbox.set("RCLONE_CONFIG_S_SHELL_TYPE", "unix");
+        return None;
+    }
+    let log = sandbox.path("served");
+    let served = Served(
+        sandbox
+            .command("rclone")
+            .args(["serve", "webdav", "--addr", "127.0.0.1:0"])
+            .args(["--dir-cache-time", "1ms"])
+            .arg(&root)
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let address = loop {
+        let said = fs::read_to_string(&log).unwrap();
+        let address = said.split_once("http://127.0.0.1:");
+        if let Some((port, _)) = address.and_then(|(_, rest)| rest.split_once('/')) {
+            break format!("http://127.0.0.1:{port}");
+        }
+        assert!(std::time::Instant::now() < deadline, "{said}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let keeps_dates = server == "webdav";
+    sandbox.set("RCLONE_CONFIG_S_TYPE", "webdav");
+    sandbox.set("RCLONE_CONFIG_S_URL", &address);
+    let vendor = if keeps_dates { "rclone" } else { "other" };
+    sandbox.set("RCLONE_CONFIG_S_VENDOR", vendor);
+    Some(served)
+}
+
+const REFUSED: &str = "It changed on the server, look at it again first: s:right/p/changed";
+
+fn kept_version(said: &str) -> &str {
+    let (_, kept) = said
+        .split_once("Not sent to s:right/p/changed, your version is in ")
+        .unwrap_or_else(|| panic!("{said}"));
+    kept.lines().next().unwrap()
+}
+
+#[test]
+fn an_editor_opens_what_is_on_the_server_now() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for server in SERVERS {
+        let mut sandbox = remote();
+        let _served = serve(&mut sandbox, server);
+        let editor = sandbox.script("editor", "cat \"$1\" > seen; echo mine >> \"$1\"");
+        sandbox.set("EDITOR", editor.to_str().unwrap());
+        let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+        screen.wait_for("[1 diff]");
+        sandbox.write("right/p/changed", "newer and longer\n");
+        screen.press("\te");
+        screen.wait_for(REFUSED);
+        assert!(!sandbox.path("seen").exists(), "{server}");
+        screen.wait_for("17 B");
+
+        screen.press("e");
+        screen.wait_on("the upload", || {
+            holds(&sandbox, "right/p/changed", "newer and longer\nmine\n")
+        });
+        assert!(holds(&sandbox, "seen", "newer and longer\n"), "{server}");
+        screen.press("q");
+        assert!(screen.wait_exit().success(), "{server}");
+        assert!(!screen.text().contains("Not sent"), "{server}");
+        assert_eq!(edited_copies(&sandbox), 0, "{server}");
+    }
+}
+
+fn edited_copies(sandbox: &Sandbox) -> usize {
+    fs::read_dir(sandbox.path("cache/dircmp/edited"))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn a_file_saved_on_the_server_during_an_edit_stays_and_the_edited_one_is_kept() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for (server, keys) in [
+        ("sftp", "\te"),
+        ("webdav without dates", "\te"),
+        ("webdav", "\te"),
+        ("sftp", "\r"),
+    ] {
+        let mut sandbox = remote();
+        let _served = serve(&mut sandbox, server);
+        let editor = sandbox.script(
+            "editor",
+            "echo newer and longer > right/p/changed; echo mine >> \"$1\"",
+        );
+        sandbox.set("EDITOR", editor.to_str().unwrap());
+        let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+        screen.wait_for("[1 diff]");
+        screen.press(keys);
+        if keys == "\r" {
+            screen.wait_for("hunk 1 of 1");
+            screen.press("\te");
+        }
+        screen.wait_for("Not sent, your version is in");
+        screen.press("qq");
+        screen.wait_exit();
+        assert!(
+            holds(&sandbox, "right/p/changed", "newer and longer\n"),
+            "{server}"
+        );
+        let said = screen.text();
+        let kept = fs::read_to_string(kept_version(&said)).unwrap();
+        assert_eq!(kept, "1\n3\nmine\n", "{server}");
+    }
+}
+
+#[test]
+fn a_file_saved_after_its_editor_gave_the_screen_back_is_named_on_quit() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    serve(&mut sandbox, "sftp");
+    let editor = sandbox.script("editor", "echo \"$1\" > opened");
+    sandbox.set("EDITOR", editor.to_str().unwrap());
+    let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press("\te");
+    screen.wait_on("the editor", || {
+        fs::read_to_string(sandbox.path("opened")).is_ok_and(|path| path.ends_with('\n'))
+    });
+    let opened = fs::read_to_string(sandbox.path("opened")).unwrap();
+    screen.wait_until("the app's screen again", |screen| {
+        screen.alternate_screen() && screen.contents().contains("[1 diff]")
+    });
+    fs::write(opened.trim_end(), "mine, later\n").unwrap();
+    screen.press("q");
+    screen.wait_exit();
+    assert_eq!(kept_version(&screen.text()), opened.trim_end());
+    assert!(holds(&sandbox, "right/p/changed", "1\n3\n"));
+}
+
+#[test]
+fn an_external_diff_shows_what_is_on_the_server_now() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    serve(&mut sandbox, "sftp");
+    let diff = sandbox.script("tool", "cat \"$1\" \"$2\" > seen");
+    let command = format!("{{\"diffCommand\": \"{}\"}}", diff.display());
+    sandbox.write("config/dircmp/config.json", command);
+    let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+    screen.wait_for("[1 diff]");
+    sandbox.write("right/p/changed", "newer and longer\n");
+    screen.press("\r");
+    screen.wait_for(REFUSED);
+    assert!(!sandbox.path("seen").exists());
+    screen.wait_for("17 B");
+    screen.press("\r");
+    screen.wait_on("the diff", || {
+        holds(&sandbox, "seen", "1\n2\nnewer and longer\n")
+    });
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert_eq!(edited_copies(&sandbox), 0);
+}
+
 #[test]
 fn a_file_changed_on_the_server_is_never_overwritten() {
     if !can_mount() {
@@ -477,6 +673,39 @@ fn a_file_changed_on_the_server_is_never_overwritten() {
     let mut sandbox = remote();
     refuse_control_socket(&mut sandbox);
     assert_changes_on_the_server_are_seen(&sandbox, "without a control socket");
+}
+
+#[test]
+fn what_is_on_a_server_is_named_as_it_was_typed() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = remote();
+    let mut screen = sandbox.open_with(&["left/p", "x:right/p/"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press("\r");
+    screen.wait_for("x:right/p/changed");
+    screen.press("q");
+    screen.wait_for("[1 diff]");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("u");
+    screen.wait_for("Undone: x:right/p/changed");
+    screen.wait_for("[1 diff]");
+    screen.press("\t");
+    screen.press("d");
+    screen.wait_for("from right panel?");
+    screen.wait_for("┃  x:right/p/changed");
+    screen.press("\x1b");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+
+    let unreadable = sandbox.path("right/p/changed");
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let output = sandbox.run(&["check", "left/p", "x:right/p"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("x:right/p/changed: "), "{said}");
 }
 
 #[test]
@@ -607,6 +836,199 @@ fn files_not_sent_are_named_when_the_uploads_are_given_up() {
     assert!(kept == vec![7; 5 << 19]);
     let caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
     assert_eq!(caches.count(), 1, "only the files not sent are kept");
+}
+
+fn start_upload(sandbox: &mut Sandbox, server: &str) -> (Option<Served>, Screen) {
+    let served = serve(sandbox, server);
+    sandbox.set("RCLONE_BWLIMIT", "200k");
+    let screen = sandbox.open_with(&["left", "s:right"], 200, 24);
+    screen.wait_for("only in left");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    screen.wait_on("the upload to be under way", || {
+        let found = fs::read_dir(sandbox.path("right")).unwrap().flatten();
+        found.into_iter().any(|file| {
+            file.file_name().to_string_lossy().starts_with("big")
+                && file.metadata().is_ok_and(|found| found.len() > 0)
+        })
+    });
+    (served, screen)
+}
+
+fn assert_named_and_kept(screen: &mut Screen, server: &str) {
+    assert_eq!(screen.wait_exit().exit_code(), 1, "{server}");
+    let said = screen.text();
+    let (_, kept) = said
+        .split_once("Not sent to s:right, kept in ")
+        .unwrap_or_else(|| panic!("{server}: {said}"));
+    let (folder, names) = kept.split_once(":\n").unwrap();
+    assert_eq!(names.trim_end(), "  big", "{server}");
+    let kept = fs::read(Path::new(folder).join("big")).unwrap();
+    assert!(kept == vec![7; 5 << 19], "{server}");
+}
+
+#[test]
+fn an_upload_given_up_half_way_is_named_and_kept() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for server in SERVERS {
+        let mut sandbox = long_upload("off");
+        let (_served, mut screen) = start_upload(&mut sandbox, server);
+        screen.send("\x03");
+        assert_named_and_kept(&mut screen, server);
+        assert_eq!(leftovers(&sandbox), [""; 0], "{server}");
+    }
+}
+
+#[test]
+fn an_upload_whose_server_stops_is_named_and_kept() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("off");
+    let (served, mut screen) = start_upload(&mut sandbox, "webdav");
+    drop(served);
+    assert_named_and_kept(&mut screen, "webdav");
+}
+
+#[test]
+fn an_upload_whose_terminal_closes_is_kept() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("off");
+    let (_served, mut screen) = start_upload(&mut sandbox, "sftp");
+    screen.hang_up();
+    assert!(!screen.wait_exit().success());
+    let mut caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
+    let kept = caches.next().unwrap().unwrap().path().join("unsent/big");
+    assert!(fs::read(kept).unwrap() == vec![7; 5 << 19]);
+}
+
+#[test]
+fn a_change_of_the_same_size_a_second_later_is_seen() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for server in ["sftp", "webdav"] {
+        let mut sandbox = remote();
+        let _served = serve(&mut sandbox, server);
+        let written = sandbox.path("right/p/changed");
+        let date = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let set_date = |seconds| {
+            let file = fs::File::options().write(true).open(&written).unwrap();
+            file.set_modified(date(seconds)).unwrap();
+        };
+        set_date(1_700_000_000);
+        let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+        screen.wait_for("[1 diff]");
+        fs::write(&written, "8\n8\n").unwrap();
+        set_date(1_700_000_001);
+        screen.press(">");
+        screen.wait_for("Not copied. It changed since the comparison, refresh first");
+        screen.press("q");
+        screen.wait_exit();
+        assert!(holds(&sandbox, "right/p/changed", "8\n8\n"), "{server}");
+    }
+}
+
+#[test]
+fn a_file_just_sent_is_not_taken_for_a_change() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = remote();
+    serve(&mut sandbox, "sftp");
+    let file = fs::File::options()
+        .write(true)
+        .open(sandbox.path("left/p/changed"))
+        .unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_900))
+        .unwrap();
+    let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.wait_on("the upload", || {
+        holds(&sandbox, "right/p/changed", "1\n2\n")
+    });
+    screen.press("\td");
+    screen.wait_for("Cancel (n)");
+    screen.press("y");
+    screen.wait_for("only in left");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(!sandbox.path("right/p/changed").exists());
+}
+
+#[test]
+fn a_file_that_grew_on_the_server_never_holds_the_app() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for server in SERVERS {
+        let mut sandbox = remote();
+        let _served = serve(&mut sandbox, server);
+        sandbox.write("left/p/a", "1\n");
+        sandbox.write("right/p/a", "2\n");
+        let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+        screen.wait_for("[2 diffs]");
+        sandbox.write("right/p/changed", "newer and longer\n");
+        // The status bar then counts its lines.
+        screen.press("j");
+        screen.wait_until("the count to end", |screen| {
+            let text = screen.contents();
+            text.contains("4 B") && !text.contains("... ·")
+        });
+        let asked = Instant::now();
+        screen.press("r");
+        screen.wait_for("17 B");
+        screen.press("q");
+        assert!(screen.wait_exit().success(), "{server}");
+        let taken = asked.elapsed();
+        assert!(taken < Duration::from_secs(10), "{server}: {taken:?}");
+    }
+}
+
+#[test]
+fn an_rclone_that_no_longer_answers_does_not_hold_the_app() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for keys in ["q", ">qq"] {
+        let mut sandbox = remote();
+        fake_rclone(
+            &mut sandbox,
+            r#"[ "$1" = mount ] && echo $$ > mounting; PATH=${PATH#*:} exec rclone "$@""#,
+        );
+        let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+        screen.wait_for("1 different file");
+        let rclone = fs::read_to_string(sandbox.path("mounting")).unwrap();
+        let stopped = Command::new("kill").args(["-STOP", rclone.trim()]).status();
+        assert!(stopped.unwrap().success());
+        let asked = Instant::now();
+        screen.press(keys);
+        let ended = screen.wait_exit();
+        let taken = asked.elapsed();
+        assert!(taken < Duration::from_secs(20), "{keys}: {taken:?}");
+        let said = screen.text();
+        let unfinished = said.contains("The last file operation was not finished");
+        assert_eq!(
+            (unfinished, ended.success()),
+            (keys != "q", keys == "q"),
+            "{said}"
+        );
+        assert_eq!(leftovers(&sandbox), [""; 0]);
+    }
 }
 
 #[test]

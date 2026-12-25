@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::Stop;
-use crate::text;
+use crate::remote;
 
 pub(crate) fn reason(error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::PermissionDenied {
@@ -36,5 +36,5 @@ pub(crate) fn failed(path: &Path, error: &io::Error) -> Stop {
 }
 
 pub(crate) fn refused(path: &Path, why: &str) -> Stop {
-    Stop::Failed(format!("{why}: {}", text::name(path.as_os_str())))
+    Stop::Failed(format!("{why}: {}", remote::name(path)))
 }

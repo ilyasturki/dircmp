@@ -395,8 +395,7 @@ impl FolderScreen {
             let inside = inside.unwrap_or_else(|| comparison.relative_path(id, Side::Left));
             root.path.join(inside)
         });
-        let files = [paths[Side::Left].as_path(), paths[Side::Right].as_path()];
-        if !actions::diff(files, Some(id), context) {
+        if !actions::diff(id, context) {
             context.push(Action::Open(Box::new(FileScreen::new(FilePair {
                 paths,
                 third,

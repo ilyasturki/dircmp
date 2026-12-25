@@ -17,12 +17,14 @@ use ratatui::text::{Line, Span};
 use self::beside::{Beside, Said, ThirdFile};
 use self::load::{Content, Document, Loaded, Text, UNENDED};
 use self::scroll::{Position, Rows};
+use super::programs::{Opened, Shown};
 use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widgets};
 use crate::command::{Command, Motion};
 use crate::diff::{Block, Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
 use crate::line::{self, Cell, header, line_color};
 use crate::model::NodeId;
+use crate::remote;
 use crate::settings::{FILE_HINTS, Mode};
 use crate::side::{Side, Sides};
 use crate::{text, theme};
@@ -566,11 +568,18 @@ impl FileScreen {
     fn edit(&mut self, context: &mut Context) {
         let side = context.shared.focus;
         let path = &self.pair.paths[side];
-        if !path.exists() {
+        if !remote::is_remote(path) && !path.exists() {
             let other = side.other().label();
             return context.shared.show_toast(format!("Only exists on {other}"));
         }
-        if programs::edit(path, None, context) {
+        let shown = self.document().map_or(Shown::Nothing, |document| {
+            Shown::Read(Arc::clone(&document.texts[side].bytes))
+        });
+        let file = Opened {
+            path: path.clone(),
+            shown,
+        };
+        if programs::edit(file, None, context) {
             self.edited = true;
         }
     }
@@ -897,7 +906,7 @@ impl View for FileScreen {
         let inner = {
             let [left, right] = halves;
             let inner = [(Side::Left, left), (Side::Right, right)].map(|(side, panel)| {
-                let title = text::escape(&self.pair.paths[side].to_string_lossy()).into_owned();
+                let title = remote::name(&self.pair.paths[side]);
                 let title = text::keep_end(&title, usize::from(panel.width.saturating_sub(5)));
                 let color = theme::border(shared.focus == side);
                 widgets::panel(canvas.buffer, panel, &title, color)

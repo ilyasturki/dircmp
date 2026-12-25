@@ -17,6 +17,7 @@ pub mod widgets;
 
 pub use app::{Exit, run};
 pub use jobs::{Job, Jobs};
+pub use programs::Opened;
 pub use shared::{Launch, Shared};
 pub use terminal::Terminal;
 pub use view::{Action, Canvas, Context, View};

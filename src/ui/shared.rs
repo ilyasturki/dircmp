@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::programs::{self, Copy};
 use super::third::Third;
-use super::{Job, Jobs, programs};
+use super::{Job, Jobs};
 use crate::engine::{
     self, Kept, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
 };
 use crate::format::{self, DateFormat};
 use crate::model::{Comparison, Filter, Kind, Margin, NodeId, Patch, Root, Scope, Sort, Stale};
+use crate::remote;
 use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
 use crate::side::{Side, Sides};
 use crate::text;
@@ -66,6 +68,8 @@ pub struct Shared {
     busy_since: Option<Instant>,
     slow: bool,
     unsettled: Vec<Operation>,
+    // Of remote files, until the app quits.
+    copies: Vec<Copy>,
     disk_version: u64,
 }
 
@@ -110,6 +114,7 @@ impl Shared {
             busy_since: None,
             slow: false,
             unsettled: Vec::new(),
+            copies: Vec::new(),
             disk_version: 0,
             paths,
             config,
@@ -360,7 +365,7 @@ impl Shared {
                     self.kept.push((message, None));
                 }
                 Kept::Rescued(path) => {
-                    let name = text::name(path.as_os_str());
+                    let name = remote::name(&path);
                     let message = format!("Kept from an operation that failed: {name}");
                     self.kept.push((message, Some(path)));
                 }
@@ -383,15 +388,30 @@ impl Shared {
         !self.operations.is_open()
     }
 
-    /// What the trash keeps for the user, that a message on screen was too short to say.
-    pub(super) fn finish_operations(&mut self) -> Vec<String> {
-        self.operations.finish();
+    /// What the trash keeps for the user, that a message on screen was too short to say, then what
+    /// was not sent to a remote.
+    pub(super) fn finish_operations(&mut self) -> (Vec<String>, Vec<String>) {
+        let unfinished = (!self.operations.finish())
+            .then(|| "The last file operation was not finished, the server did not answer".into());
         self.poll_kept();
-        self.kept
-            .drain(..)
+        let kept = (self.kept.drain(..))
             .filter(|(_, rescued)| !rescued.as_deref().is_some_and(is_given_back))
             .map(|(message, _)| message)
-            .collect()
+            .collect();
+        let copies = self.copies.drain(..).filter_map(Copy::finish);
+        (kept, copies.chain(unfinished).collect())
+    }
+
+    // False: nothing was saved.
+    pub(super) fn send_edited(&mut self, copies: Vec<Copy>) -> bool {
+        let mut sent = false;
+        for copy in copies {
+            if let Some(operation) = copy.send() {
+                sent |= self.operate(operation, Some("Sending what was edited…".to_owned()));
+            }
+            self.copies.push(copy);
+        }
+        sent
     }
 
     pub(super) fn cancel_operations(&self) {

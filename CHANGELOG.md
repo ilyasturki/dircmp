@@ -34,8 +34,11 @@
 - A write error that a network disk only reports at the end stops a copy before it replaces the old file
 - Files being moved when dircmp or the machine stops are kept: the next start says where, instead of emptying the trash
 - An undo or a redo that failed halfway, tried again, handles only what is left instead of removing what it had put back
-- A file changed on a server while dircmp is open is no longer overwritten without a word: the copy or undo is refused, and a refresh shows the new version
-- After a Ctrl+C typed in your editor, quitting still waits for files to reach the server. Files given up are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error
+- A copy or an undo over a file that changed on a server since the comparison is refused, and a refresh shows the new version. On a server that keeps no dates, only a change of size is sure to be seen
+- Your editor and `diffCommand` open a remote file as it is on the server now, and say so when it is no longer the one on screen. If it changes on the server while you edit it, it stays as it is and the message says where your version is
+- After a Ctrl+C typed in your editor, quitting still waits for files to reach the server
+- Quitting no longer hangs on a server that stopped, stopped answering, or holds a file that grew. Files that were not sent are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error. A file whose sending stopped halfway is one of them
+- Messages name a remote file as you typed its folder, not by its temporary mount folder
 - When a remote folder is no longer mounted, copies, deletes and undo are refused with a message, instead of writing in the empty folder left on your disk
 - The last line is compared truthfully: a difference in the last newline is no longer hidden or called identical, and identical last lines are no longer shown as different
 - On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do

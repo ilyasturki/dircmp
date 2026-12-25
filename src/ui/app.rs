@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::shared::Change;
+use super::programs::{Copy, Opened};
+use super::shared::{Change, SLOW};
 use super::{Action, Canvas, Context, Shared, Terminal, View, pasted};
+use crate::engine::UNANSWERED;
+use crate::remote;
 use crate::settings::ShortcutReader;
 
 const COPY_ON_QUIT: Duration = Duration::from_secs(2);
@@ -24,6 +27,7 @@ struct App {
     shortcuts: ShortcutReader,
     actions: Vec<Action>,
     quit: bool,
+    cancelled: Option<Instant>,
     resized: bool,
     input: Input,
     held: VecDeque<Event>,
@@ -72,7 +76,7 @@ fn read(wait: Duration) -> io::Result<Option<Event>> {
 }
 
 pub enum Exit {
-    Done,
+    Done { all_sent: bool },
     Signal(i32),
 }
 
@@ -87,6 +91,7 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         shortcuts: ShortcutReader::default(),
         actions: Vec::new(),
         quit: false,
+        cancelled: None,
         resized: false,
         input: Input {
             gathered: VecDeque::new(),
@@ -101,27 +106,39 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
     // Given back first: the screen does not stay up, frozen, while a copy ends.
     drop(terminal);
     app.shared.finish_yank(COPY_ON_QUIT);
-    for kept in app.shared.finish_operations() {
-        let _ = writeln!(io::stderr(), "{kept}");
+    let (kept, not_sent) = app.shared.finish_operations();
+    for message in kept.iter().chain(&not_sent) {
+        let _ = writeln!(io::stderr(), "{message}");
     }
     // It can be closed during that wait too.
-    lost.or_else(|| app.signals.hangup())
-        .map_or(ended, |hangup| Ok(Exit::Signal(hangup)))
+    let signal = match lost.or_else(|| app.signals.hangup()) {
+        Some(hangup) => Some(hangup),
+        None => ended?,
+    };
+    Ok(signal.map_or_else(
+        || Exit::Done {
+            all_sent: not_sent.is_empty(),
+        },
+        Exit::Signal,
+    ))
 }
 
 impl App {
-    fn drive(&mut self, terminal: &mut Terminal) -> io::Result<Exit> {
+    // The answer is the signal that ended it, if one did.
+    fn drive(&mut self, terminal: &mut Terminal) -> io::Result<Option<i32>> {
         let mut changed = true;
         loop {
             let finished = self.shared.jobs.finished();
             let opening = self.shared.is_opening_trash();
             changed |= self.poll();
             self.settle(terminal)?;
-            if self.quit && !self.shared.is_operating() {
-                return Ok(Exit::Done);
+            let given_up = (self.cancelled).is_some_and(|since| since.elapsed() > UNANSWERED)
+                && remote::is_any_open();
+            if self.quit && (!self.shared.is_operating() || given_up) {
+                return Ok(None);
             }
             if let Some(signal) = self.signals.received() {
-                return Ok(Exit::Signal(signal));
+                return Ok(Some(signal));
             }
             if std::mem::take(&mut changed) {
                 self.draw(terminal)?;
@@ -331,14 +348,16 @@ impl App {
                 }
             }
             Action::Run(mut program) => {
-                self.run(&mut program, terminal)?;
+                self.run(&mut program, Vec::new(), terminal)?;
             }
             Action::Edit {
                 mut program,
+                files,
                 node,
                 report,
             } => {
-                if let Some(status) = self.run(&mut program, terminal)?
+                let (status, copies) = self.run(&mut program, files, terminal)?;
+                if let Some(status) = status
                     && report
                     && !status.success()
                 {
@@ -346,7 +365,9 @@ impl App {
                     self.shared
                         .show_toast(format!("The editor {program} failed ({status})"));
                 }
-                if let Some(node) = node {
+                if !self.shared.send_edited(copies)
+                    && let Some(node) = node
+                {
                     self.shared.refresh(node);
                 }
             }
@@ -357,6 +378,7 @@ impl App {
     fn leave(&mut self) {
         if std::mem::replace(&mut self.quit, true) {
             self.shared.cancel_operations();
+            self.cancelled.get_or_insert_with(Instant::now);
         } else if self.shared.is_operating() {
             self.shared
                 .show_toast("Finishing the file operation, quit again to cancel it");
@@ -366,18 +388,52 @@ impl App {
     fn run(
         &mut self,
         program: &mut Program,
+        files: Vec<Opened>,
         terminal: &mut Terminal,
-    ) -> io::Result<Option<ExitStatus>> {
-        let result = terminal.suspend(|| program.status())?;
-        self.signals.forget_interrupt();
-        Ok(result
-            .inspect_err(|error| {
-                self.shared.show_toast(format!(
-                    "Failed to run: {} ({error})",
-                    program.get_program().display()
-                ));
+    ) -> io::Result<(Option<ExitStatus>, Vec<Copy>)> {
+        let mut copies = Vec::new();
+        let result = terminal.suspend(|| {
+            for file in files {
+                if remote::is_remote(&file.path) {
+                    let copy = self.fetch(file)?;
+                    program.arg(&copy.path);
+                    copies.push(copy);
+                } else {
+                    program.arg(&file.path);
+                }
+            }
+            program.status().map_err(|error| {
+                let program = program.get_program().display();
+                format!("Failed to run: {program} ({error})")
             })
-            .ok())
+        })?;
+        self.signals.forget_interrupt();
+        let status = result
+            .inspect_err(|message| self.shared.show_toast(message))
+            .ok();
+        Ok((status, copies))
+    }
+
+    // Off this thread: a server may never answer, and Ctrl+C gives up.
+    fn fetch(&self, file: Opened) -> Result<Copy, String> {
+        let name = remote::name(&file.path);
+        let cache = self.shared.paths.cache.clone();
+        let job = self.shared.jobs.start(move |_| file.fetch(&cache));
+        let slow = Instant::now() + SLOW;
+        let mut told = false;
+        loop {
+            if let Some(fetched) = job.poll() {
+                return fetched.map_err(|stop| stop.to_string());
+            }
+            if self.signals.received().is_some() {
+                return Err(format!("Not opened: {name}"));
+            }
+            if !told && Instant::now() > slow {
+                let _ = writeln!(io::stderr(), "Reading {name} (Ctrl+C to give up)...");
+                told = true;
+            }
+            std::thread::sleep(JOB_POLL);
+        }
     }
 
     fn draw(&mut self, terminal: &mut Terminal) -> io::Result<()> {

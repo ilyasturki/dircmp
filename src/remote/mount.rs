@@ -62,12 +62,14 @@ mod unix {
 
     use super::super::connection::{Connection, Server};
     use super::super::listing;
-    use super::super::uploads::Uploads;
+    use super::super::uploads::{State, Uploads};
     use super::super::{Remote, Report, Unsent, cause, refusal, report};
     use crate::settings::Paths;
 
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
+    const INTERRUPTED_LIMIT: Duration = Duration::from_secs(5);
+    const STALLED_LIMIT: Duration = Duration::from_secs(10);
     const END_LIMIT: Duration = Duration::from_millis(500);
     const QUIET_UPLOAD: Duration = Duration::from_secs(1);
     const POLL: Duration = Duration::from_millis(10);
@@ -283,7 +285,9 @@ mod unix {
             command.args(["mount", "--vfs-cache-mode"]);
             command.arg(if way.keeps_reads { "full" } else { "writes" });
             // Otherwise the system goes on showing a file as it was for a second.
-            command.args(["--attr-timeout", "0s", "--cache-dir"]);
+            command.args(["--attr-timeout", "0s"]);
+            // Each retry slows the whole remote, up to 2 s a request: a file that grew cost 20 s.
+            command.args(["--low-level-retries", "3", "--cache-dir"]);
             command.arg(&cache);
             match &uploads {
                 Some(uploads) => command.args(uploads.options()),
@@ -351,29 +355,35 @@ mod unix {
         }
 
         fn end(mut self) -> Option<Unsent> {
-            self.end_rclone();
+            let files = self.finish();
+            self.stop();
+            self.is_settled = files.as_ref().is_some_and(Vec::is_empty);
             if self.is_settled {
                 return None;
             }
             let connection = self.connection.as_ref()?;
-            let files = connection.server().unsent(&self.cache);
-            if files.as_ref().is_some_and(Vec::is_empty) {
-                self.is_settled = true;
-                return None;
-            }
-            let kept_in = files
-                .as_ref()
-                .and_then(|files| self.set_aside(files, connection.server()).ok());
-            Some(Unsent {
-                label: connection.label().to_owned(),
-                files,
-                kept_in: kept_in.unwrap_or_else(|| self.cache.clone()),
+            let label = connection.label().to_owned();
+            let aside = files.and_then(|files| {
+                let aside = self.set_aside(&files, connection.server()).ok()?;
+                Some((files, aside))
+            });
+            Some(match aside {
+                Some((files, kept_in)) => Unsent {
+                    label,
+                    files: Some(files),
+                    kept_in,
+                },
+                None => Unsent {
+                    label,
+                    files: None,
+                    kept_in: self.cache.clone(),
+                },
             })
         }
 
         // Out of what rclone only read.
         fn set_aside(&self, files: &[PathBuf], server: &Server) -> io::Result<PathBuf> {
-            let held = server.held(&self.cache, "vfs");
+            let held = server.held(&self.cache);
             let aside = self.cache.join("unsent");
             for file in files {
                 let kept = aside.join(file);
@@ -386,79 +396,73 @@ mod unix {
             Ok(aside)
         }
 
-        fn end_rclone(&mut self) {
-            if matches!(self.rclone.try_wait(), Ok(None)) && !self.finish() {
-                self.stop();
-            }
-        }
-
         fn abandon(mut self) {
             self.is_settled = true;
             self.stop();
         }
 
-        fn finish(&mut self) -> bool {
-            if !is_mounted(&self.point) {
-                return false;
-            }
+        // Waits for the uploads. The answer is the files left to send, None when there is no telling.
+        fn finish(&mut self) -> Option<Vec<PathBuf>> {
+            let connection = self.connection.clone()?;
+            let left = match self.rclone.try_wait() {
+                Ok(None) if self.uploads.is_some() => self.finish_uploads(),
+                Ok(None) => self.finish_unasked(),
+                Ok(Some(_)) | Err(_) => None,
+            };
+            left.or_else(|| (!connection.has_sent()).then(Vec::new))
+        }
+
+        fn finish_uploads(&self) -> Option<Vec<PathBuf>> {
+            let uploads = self.uploads.as_ref()?;
             self.catch_up();
             let mut wait = Wait::new(&self.interrupted);
-            if let Some(uploads) = &self.uploads {
-                // A file just closed may not be in the queue yet.
-                let mut empty = 0;
-                while empty < 2 {
-                    match uploads.pending() {
-                        Some(0) => empty += 1,
-                        Some(_) => {
-                            empty = 0;
-                            uploads.hurry();
-                        }
-                        None => break,
-                    }
-                    if !wait.goes_on() {
-                        return false;
-                    }
+            // A file just closed may not be in the queue yet.
+            let mut empty = 0;
+            loop {
+                let state = uploads.state()?;
+                if state.pending == 0 {
+                    empty += 1;
+                } else {
+                    empty = 0;
+                    uploads.hurry();
                 }
-                self.is_settled = empty == 2;
+                if empty == 2 {
+                    return Some(Vec::new());
+                }
+                if !wait.goes_on(Some(state)) {
+                    return uploads.queued();
+                }
             }
-            // Unmounted first, rclone finishes what it is writing, then ends by itself.
-            if !unmount(&self.point, false) {
-                return false;
+        }
+
+        // Unmounted first, rclone finishes what it is writing, then ends by itself.
+        fn finish_unasked(&mut self) -> Option<Vec<PathBuf>> {
+            let point = self.point.clone();
+            if within(UNMOUNT_LIMIT, move || unmount(&point, false)) != Some(true) {
+                return None;
             }
+            let mut wait = Wait::new(&self.interrupted);
             while matches!(self.rclone.try_wait(), Ok(None)) {
-                if !wait.goes_on() {
-                    return false;
+                if !wait.goes_on(None) {
+                    return None;
                 }
             }
-            // Without a control socket, only rclone's notes tell whether all was sent.
-            if self.uploads.is_none()
-                && let Some(connection) = &self.connection
-            {
-                let unsent = connection.server().unsent(&self.cache);
-                self.is_settled = unsent.is_some_and(|files| files.is_empty());
-            }
-            true
+            Server::has_sent_all(&self.cache).then(Vec::new)
         }
 
         // Requests are read in turn: once this one is answered, rclone knows of every file closed.
         fn catch_up(&self) {
-            let (answered, answer) = mpsc::channel();
             let point = self.point.clone();
-            thread::spawn(move || {
-                let _ = fs::File::open(point);
-                let _ = answered.send(());
-            });
-            let _ = answer.recv_timeout(END_LIMIT);
+            within(END_LIMIT, move || drop(fs::File::open(point)));
         }
 
         // Its end frees the reads it has not answered, which nothing else interrupts.
         fn stop(&mut self) {
+            if self.has_ended(Duration::ZERO) {
+                return;
+            }
             let _ = kill_process(Pid::from_child(&self.rclone), Signal::TERM);
-            let limit = match self.is_settled {
-                true => END_LIMIT,
-                false => UNMOUNT_LIMIT,
-            };
-            if !self.has_ended(limit) {
+            if !self.has_ended(END_LIMIT) {
                 let _ = self.rclone.kill();
                 let _ = self.rclone.wait();
             }
@@ -481,12 +485,14 @@ mod unix {
             if let Some(connection) = &self.connection {
                 connection.close();
             }
-            self.end_rclone();
+            self.stop();
             if is_mounted(&self.point) {
                 unmount(&self.point, true);
             }
             // Otherwise it may hold the only copy of a file.
-            if self.is_settled || self.connection.is_none() {
+            let has_sent =
+                (self.connection.as_ref()).is_some_and(|connection| connection.has_sent());
+            if self.is_settled || !has_sent {
                 let _ = fs::remove_dir_all(&self.cache);
             }
             // Never recursive: a folder still mounted is the remote itself.
@@ -500,6 +506,7 @@ mod unix {
         interrupted: &'a AtomicBool,
         since: Option<Instant>,
         started: Instant,
+        last: Option<(State, Instant)>,
         told: bool,
     }
 
@@ -509,23 +516,46 @@ mod unix {
                 interrupted,
                 since: None,
                 started: Instant::now(),
+                last: None,
                 told: false,
             }
         }
 
-        fn goes_on(&mut self) -> bool {
+        // `state` is None when rclone does not tell how far it is.
+        fn goes_on(&mut self, state: Option<State>) -> bool {
             if self.interrupted.load(Ordering::Relaxed)
-                && self.since.get_or_insert_with(Instant::now).elapsed() > UNMOUNT_LIMIT
+                && self.since.get_or_insert_with(Instant::now).elapsed() > INTERRUPTED_LIMIT
             {
                 return false;
             }
-            if !self.told && self.started.elapsed() > QUIET_UPLOAD {
+            match (state, self.last) {
+                (Some(now), Some((last, since))) if now == last => {
+                    if since.elapsed() > STALLED_LIMIT {
+                        return false;
+                    }
+                }
+                (now, _) => self.last = now.map(|now| (now, Instant::now())),
+            }
+            if !self.told
+                && state.is_none_or(|state| state.pending > 0)
+                && self.started.elapsed() > QUIET_UPLOAD
+            {
                 eprintln!("Waiting for rclone to finish uploading (Ctrl+C to give up)...");
                 self.told = true;
             }
             thread::sleep(POLL);
             true
         }
+    }
+
+    // For what a stuck mount may never answer, the start of a program included.
+    fn within<T: Send + 'static>(
+        limit: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (sender, answer) = mpsc::channel();
+        thread::spawn(move || sender.send(work()));
+        answer.recv_timeout(limit).ok()
     }
 
     fn create_folder(parent: &Path) -> io::Result<PathBuf> {

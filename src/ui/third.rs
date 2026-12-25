@@ -6,6 +6,7 @@ use super::Job;
 use super::shared::{Change, Shared};
 use crate::engine::{self, Beside, Request, Stop, Task};
 use crate::model::{Comparison, Margin, Root, Scope, Stale};
+use crate::remote;
 use crate::settings::{IgnorePatterns, PairFile};
 use crate::side::{Side, Sides};
 use crate::text;
@@ -196,7 +197,7 @@ impl Shared {
                 self.short_name(root),
                 text::name(inside.as_os_str())
             ),
-            None => format!("{done}: {}", text::name(path.as_os_str())),
+            None => format!("{done}: {}", remote::name(path)),
         }
     }
 

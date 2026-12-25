@@ -16,7 +16,7 @@ use target::Target;
 
 use crate::engine::{self, Matcher, Request, ScanOptions, Stop, Task};
 use crate::model::{CompareOptions, Comparison, Root, Status};
-use crate::remote::{Mounts, Unsent};
+use crate::remote::{self, Mounts, Unsent};
 use crate::settings::{IgnorePatterns, PairFile, Paths};
 use crate::side::Sides;
 use crate::text;
@@ -114,8 +114,8 @@ fn run() -> Result<ExitCode, Failure> {
         let all_sent = report_unsent(&mounts.finish(hurried));
         return Ok(match ended? {
             Exit::Signal(signal) => ExitCode::from(128 + u8::try_from(signal).unwrap_or_default()),
-            Exit::Done if all_sent => ExitCode::SUCCESS,
-            Exit::Done => ExitCode::FAILURE,
+            Exit::Done { all_sent: true } if all_sent => ExitCode::SUCCESS,
+            Exit::Done { .. } => ExitCode::FAILURE,
         });
     }
     // Held back: an interrupted command prints no result.
@@ -231,11 +231,7 @@ fn compare(roots: &Sides<Root>, args: &Args, mounts: &Mounts) -> Result<Comparis
     mounts.settle();
     let comparison = comparison?;
     for (path, error) in comparison.errors() {
-        report(&format!(
-            "{}: {}",
-            text::name(path.as_os_str()),
-            text::escape(error)
-        ));
+        report(&format!("{}: {}", remote::name(&path), text::escape(error)));
     }
     Ok(comparison)
 }

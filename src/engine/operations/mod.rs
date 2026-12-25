@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use history::History;
 use staging::Stagings;
@@ -22,8 +23,13 @@ use trash::Trash;
 pub use operation::{Operation, Removal};
 pub(crate) use staging::is_staging;
 pub use trash::Kept;
+pub(crate) use trash::create_private;
 
 use super::{Matcher, Pair, Stop, Task};
+use crate::remote;
+
+pub(crate) const UNANSWERED: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Debug)]
 pub struct Setting {
@@ -175,13 +181,23 @@ impl Operations {
         }
     }
 
-    // Ends them, for `poll_kept` to have it all.
-    pub fn finish(&mut self) {
+    // Ends them, for `poll_kept` to have it all. False: one waits for a remote that does not answer,
+    // until its rclone is ended.
+    pub fn finish(&mut self) -> bool {
         self.cancel();
         self.requests = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let Some(worker) = self.worker.take() else {
+            return true;
+        };
+        let started = Instant::now();
+        while remote::is_any_open() && !worker.is_finished() {
+            if started.elapsed() > UNANSWERED {
+                return false;
+            }
+            thread::sleep(POLL);
         }
+        let _ = worker.join();
+        true
     }
 }
 

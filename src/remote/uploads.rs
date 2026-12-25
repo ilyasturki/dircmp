@@ -15,6 +15,13 @@ pub(super) struct Uploads {
     socket: PathBuf,
 }
 
+// The same twice: nothing moves.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct State {
+    pub pending: u64,
+    bytes: u64,
+}
+
 impl Uploads {
     // The socket is beside the mount point.
     pub fn beside(point: &Path) -> Self {
@@ -35,18 +42,21 @@ impl Uploads {
         ]
     }
 
-    pub fn pending(&self) -> Option<u64> {
+    pub fn state(&self) -> Option<State> {
         let stats = self.ask("vfs/stats", &json!({})).ok()?;
         let cache = &stats["diskCache"];
-        Some(cache["uploadsInProgress"].as_u64()? + cache["uploadsQueued"].as_u64()?)
+        Some(State {
+            pending: cache["uploadsInProgress"].as_u64()? + cache["uploadsQueued"].as_u64()?,
+            bytes: self.ask("core/stats", &json!({})).ok()?["bytes"].as_u64()?,
+        })
     }
 
-    // An rclone from before 1.69 does not say which.
-    pub fn queued(&self) -> Vec<String> {
-        let queue = self.ask("vfs/queue", &json!({})).unwrap_or_default();
-        let files = queue["queue"].as_array().into_iter().flatten();
+    // None: rclone does not answer, or is from before 1.69 and does not say which.
+    pub fn queued(&self) -> Option<Vec<PathBuf>> {
+        let queue = self.ask("vfs/queue", &json!({})).ok()?;
+        let files = queue["queue"].as_array()?.iter();
         files
-            .filter_map(|file| Some(file["name"].as_str()?.to_owned()))
+            .map(|file| file["name"].as_str().map(PathBuf::from))
             .collect()
     }
 

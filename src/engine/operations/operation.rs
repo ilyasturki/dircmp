@@ -51,6 +51,12 @@ pub(super) enum Work {
         expected: Arc<Vec<u8>>,
         splice: Splice,
     },
+    Send {
+        path: PathBuf,
+        real: PathBuf,
+        copy: PathBuf,
+        expected: Arc<Vec<u8>>,
+    },
     Pair(Pair),
     Unpair(Pair),
 }
@@ -171,6 +177,16 @@ impl Operation {
                 splice,
             })
         }
+    }
+
+    /// Replaces a remote file by the copy of it that was edited, alone in its folder, which then goes.
+    pub fn send(path: PathBuf, real: PathBuf, copy: PathBuf, expected: Arc<Vec<u8>>) -> Self {
+        Self::quiet(Work::Send {
+            path,
+            real,
+            copy,
+            expected,
+        })
     }
 
     pub fn pair(pair: Pair) -> Self {

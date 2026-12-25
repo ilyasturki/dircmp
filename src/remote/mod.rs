@@ -15,7 +15,9 @@ use std::process::Child;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-pub(crate) use connection::{mark_sent, renew, renew_if_old, same_date};
+pub(crate) use connection::{
+    is_any_open, is_remote, mark_sent, name, renew, renew_if_old, same_date,
+};
 pub use mount::Mounts;
 
 use listing::Listing;

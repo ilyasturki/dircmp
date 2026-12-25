@@ -6,6 +6,7 @@ use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 
 use super::Shared;
+use super::programs::Opened;
 use crate::command::Command;
 use crate::model::NodeId;
 use crate::settings::Mode;
@@ -23,8 +24,10 @@ pub enum Action {
         offered: bool,
     },
     Run(Program),
+    // `program` is given the files.
     Edit {
         program: Program,
+        files: Vec<Opened>,
         node: Option<NodeId>,
         report: bool,
     },

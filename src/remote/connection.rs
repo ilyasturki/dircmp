@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,8 +28,8 @@ static OPEN: Mutex<Vec<Arc<Connection>>> = Mutex::new(Vec::new());
 // What rclone says of the server.
 #[derive(Default)]
 pub(super) struct Server {
-    // None: a file gets the date it was sent at, or none at all.
-    precision_ms: Option<u64>,
+    // Otherwise a file gets the date it was sent at, or none at all.
+    keeps_dates: bool,
     has_hashes: bool,
     name: String,
     root: String,
@@ -53,10 +54,8 @@ impl Server {
         const NOT_KEPT: u64 = 100 * 365 * 24 * 3_600 * 1_000_000_000;
         let text = |name: &str| answer[name].as_str().unwrap_or_default().to_owned();
         Self {
-            precision_ms: answer["Precision"]
-                .as_u64()
-                .filter(|&precision| precision < NOT_KEPT)
-                .map(|precision| precision.div_ceil(1_000_000)),
+            keeps_dates: (answer["Precision"].as_u64())
+                .is_some_and(|precision| precision < NOT_KEPT),
             has_hashes: (answer["Hashes"].as_array()).is_some_and(|hashes| !hashes.is_empty()),
             name: text("Name"),
             root: text("Root"),
@@ -65,40 +64,36 @@ impl Server {
 
     // Otherwise rclone takes what it read of a file for its content as long as the size is the same.
     pub fn shows_changes(&self) -> bool {
-        self.precision_ms.is_some() || self.has_hashes
+        self.keeps_dates || self.has_hashes
     }
 
-    // The files a dead rclone still holds. None: there is no telling.
-    pub fn unsent(&self, cache: &Path) -> Option<Vec<PathBuf>> {
-        if self.name.is_empty() {
-            return None;
-        }
-        let notes = self.held(cache, "vfsMeta");
-        let mut unsent = Vec::new();
-        // All of them: rclone does not always name the remote's folder as expected.
+    // Only once rclone ended by itself: during an upload its notes may say that all was sent.
+    pub fn has_sent_all(cache: &Path) -> bool {
         let mut folders = vec![cache.join("vfsMeta")];
         while let Some(folder) = folders.pop() {
             let items = match fs::read_dir(&folder) {
                 Ok(items) => items,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
+                Err(_) => return false,
             };
             for item in items {
-                let path = item.ok()?.path();
-                if fs::symlink_metadata(&path).ok()?.is_dir() {
+                let Ok(item) = item else {
+                    return false;
+                };
+                let path = item.path();
+                if item.file_type().is_ok_and(|kind| kind.is_dir()) {
                     folders.push(path);
-                } else if is_dirty(&path)? {
-                    unsent.push(path.strip_prefix(&notes).ok()?.to_owned());
+                } else if is_dirty(&path) != Some(false) {
+                    return false;
                 }
             }
         }
-        unsent.sort();
-        Some(unsent)
+        true
     }
 
-    // Where rclone keeps the files of this remote, or its notes on each of them.
-    pub fn held(&self, cache: &Path, what: &str) -> PathBuf {
-        let remote = cache.join(what).join(&self.name);
+    // Where rclone keeps the files of this remote.
+    pub fn held(&self, cache: &Path) -> PathBuf {
+        let remote = cache.join("vfs").join(&self.name);
         remote.join(self.root.trim_start_matches('/'))
     }
 }
@@ -149,6 +144,10 @@ impl Connection {
         &self.label
     }
 
+    pub fn has_sent(&self) -> bool {
+        !lock(&self.sent).is_empty()
+    }
+
     fn refuse_unmounted(&self) -> Result<(), Stop> {
         // Not even that is answered once rclone died.
         let answers = fs::metadata(&self.point).is_ok();
@@ -176,7 +175,7 @@ impl Connection {
         let mut files = serde_json::Map::new();
         {
             let mut sent = lock(&self.sent);
-            sent.extend(queued.into_iter().map(PathBuf::from));
+            sent.extend(queued.unwrap_or_default());
             let below = asked.iter().filter_map(|path| self.below(path));
             let folders: BTreeSet<&Path> = sent
                 .iter()
@@ -225,6 +224,32 @@ pub(crate) fn renew_if_old(path: &Path) -> Result<bool, Stop> {
     connection.renew(&[path]).map(|()| true)
 }
 
+// Only a remote can leave a file operation without an answer.
+pub(crate) fn is_any_open() -> bool {
+    !lock(&OPEN).is_empty()
+}
+
+pub(crate) fn is_remote(path: &Path) -> bool {
+    find(path).is_some()
+}
+
+// To show: as the user typed the remote, not where it is mounted.
+pub(crate) fn name(path: &Path) -> String {
+    let Some(connection) = find(path) else {
+        return text::name(path.as_os_str());
+    };
+    let mut typed = OsString::from(&connection.label);
+    if let Some(below) = connection.below(path)
+        && !below.as_os_str().is_empty()
+    {
+        if !connection.label.ends_with([':', '/']) {
+            typed.push("/");
+        }
+        typed.push(below);
+    }
+    text::name(&typed)
+}
+
 pub(crate) fn mark_sent(path: &Path) {
     if let Some(connection) = find(path)
         && let Some(below) = connection.below(path)
@@ -241,18 +266,17 @@ pub(crate) fn same_date(path: &Path, shown: i64, now: i64) -> bool {
     let Some(connection) = find(path) else {
         return false;
     };
-    match connection.server.precision_ms {
-        Some(precision) => shown.abs_diff(now) <= precision,
-        None => {
-            // rclone lists these to the second only.
-            shown == now - now.rem_euclid(1_000)
-                || connection.has_floating_dates.load(Ordering::Relaxed)
-                || connection.below(path).is_some_and(|below| {
-                    let sent = lock(&connection.sent);
-                    below.ancestors().any(|above| sent.contains(above))
-                })
-        }
+    // rclone rounds the date of a file it sends to what the server keeps, before showing it.
+    if connection.server.keeps_dates {
+        return false;
     }
+    // rclone lists these to the second only.
+    shown == now - now.rem_euclid(1_000)
+        || connection.has_floating_dates.load(Ordering::Relaxed)
+        || connection.below(path).is_some_and(|below| {
+            let sent = lock(&connection.sent);
+            below.ancestors().any(|above| sent.contains(above))
+        })
 }
 
 // rclone gives the present time to a file whose date the server does not say.

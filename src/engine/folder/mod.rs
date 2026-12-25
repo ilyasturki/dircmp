@@ -35,7 +35,7 @@ impl FileType {
     }
 }
 
-pub(super) fn milliseconds(time: SystemTime) -> i64 {
+pub(crate) fn milliseconds(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_millis() as i64,
         Err(before) => -(before.duration().as_nanos().div_ceil(1_000_000) as i64),

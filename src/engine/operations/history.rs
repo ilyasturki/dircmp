@@ -18,6 +18,7 @@ use crate::engine::reason::{failed, refused};
 use crate::engine::{Pair, Stop, Task};
 use crate::remote;
 use crate::side::{Side, Sides};
+use crate::text;
 
 const LIMIT: usize = 50;
 
@@ -104,6 +105,7 @@ impl History {
     pub fn run(&mut self, operation: Operation, setting: &Setting, task: &Task) -> Outcome {
         let announced = operation.files;
         let shown = operation.shown.map(|shown| shown.map(Scanned::new));
+        let kept_in: String;
         let (target, exchanges, what) = match operation.work {
             Work::Pair(pair) => return self.record(Entry::Pair { pair, added: true }),
             Work::Unpair(pair) => return self.record(Entry::Pair { pair, added: false }),
@@ -147,6 +149,29 @@ impl History {
                         self.write(path, &real, &expected, &splice.apply(&expected), task)
                     });
                 (path.clone(), result, "Not saved")
+            }
+            Work::Send {
+                path,
+                real,
+                copy,
+                expected,
+            } => {
+                let result = renew(std::slice::from_ref(&path))
+                    .and_then(|()| std::fs::read(&copy).map_err(|error| failed(&copy, &error)))
+                    .and_then(|content| match content == *expected {
+                        true => Ok(Vec::new()),
+                        false => self.write(&path, &real, &expected, &content, task),
+                    });
+                if result.is_ok()
+                    && let Some(folder) = copy.parent()
+                {
+                    files::remove_own(folder);
+                }
+                kept_in = format!(
+                    "Not sent, your version is in {}",
+                    text::name(copy.as_os_str())
+                );
+                (path, result, kept_in.as_str())
             }
         };
         match exchanges {
