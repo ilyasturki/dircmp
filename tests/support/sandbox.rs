@@ -81,7 +81,10 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new() -> Self {
-        let folder = TempDir::new().unwrap();
+        Self::within(TempDir::new().unwrap())
+    }
+
+    pub fn within(folder: TempDir) -> Self {
         // macOS puts its temp folder behind a symlink.
         let root = if cfg!(windows) {
             folder.path().to_owned()

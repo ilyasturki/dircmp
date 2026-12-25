@@ -24,7 +24,10 @@ pub struct Desk {
 
 impl Desk {
     pub fn new() -> Self {
-        let sandbox = Sandbox::new();
+        Self::on(Sandbox::new())
+    }
+
+    pub fn on(sandbox: Sandbox) -> Self {
         let cache = sandbox.path("cache/dircmp");
         Self::with_cache(sandbox, &cache)
     }

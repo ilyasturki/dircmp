@@ -631,7 +631,12 @@ fn a_folder_swapped_for_a_link_during_the_copies_never_lets_them_out() {
 
     use rustix::fs::{CWD, RenameFlags, renameat_with};
 
-    let mut desk = Desk::new();
+    // In memory on Linux: a disk that syncs each copy holds the renames back too.
+    let folder = match cfg!(target_os = "linux") {
+        true => tempfile::tempdir_in("/dev/shm"),
+        false => tempfile::tempdir(),
+    };
+    let mut desk = Desk::on(Sandbox::within(folder.unwrap()));
     desk.sandbox.write("left/sub/g", "new");
     desk.sandbox.write("right/sub/g", "old");
     let precious = desk.sandbox.write("outside/g", "old");
@@ -652,7 +657,7 @@ fn a_folder_swapped_for_a_link_during_the_copies_never_lets_them_out() {
                 }
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while Instant::now() < deadline {
             let ran = desk.run(copy.clone());
             if ran.is_err() {
