@@ -503,6 +503,7 @@ fn a_low_terminal_shows_all_of_a_long_field_before_and_after_a_refusal() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn escape_typed_fast_before_a_key_closes_a_dialog_and_runs_nothing() {
     let sandbox = Sandbox::new();
@@ -538,6 +539,7 @@ fn escape_typed_fast_before_a_key_closes_a_dialog_and_runs_nothing() {
     assert_eq!(right, "on the right\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn escape_typed_fast_before_enter_in_a_field_saves_nothing() {
     let sandbox = Sandbox::new();
