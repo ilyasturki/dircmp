@@ -323,6 +323,28 @@ fn a_default_given_to_another_action_is_not_listed_even_after_a_reset() {
 }
 
 #[test]
+fn keys_saved_as_they_were_shown_keep_the_one_that_works_in_one_view() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/keybindings.json", r#"{ "swapPanels": "%" }"#);
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/switch panel\r");
+    screen.wait_until("the action, its taken key unlisted", |shown| {
+        chosen(shown, "Tab  Switch panel focus")
+    });
+    screen.press("e");
+    screen.wait_for("Switch panel focus:");
+    screen.press("\r");
+
+    screen.wait_until("the field closed, the action unmarked", |shown| {
+        find(shown, "Switch panel focus:").is_none() && chosen(shown, "Tab  Switch panel focus")
+    });
+    let saved = std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json")).unwrap();
+    assert!(!saved.contains("switchPanel"), "{saved}");
+}
+
+#[test]
 fn a_key_that_cannot_be_read_is_refused_with_the_reason() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(100, 30);
