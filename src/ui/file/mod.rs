@@ -660,7 +660,7 @@ impl View for FileScreen {
             ),
             None => {
                 self.settle_scroll();
-                if resized && self.scrolled > 0 {
+                if self.scrolled > 0 {
                     let widest = self.widest(self.scrolled + self.columns);
                     self.scrolled = self.scrolled.min(widest.saturating_sub(self.columns));
                 }

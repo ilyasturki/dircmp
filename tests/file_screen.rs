@@ -998,6 +998,24 @@ fn wrapping_brings_back_the_first_column_and_stops_h_and_l() {
 }
 
 #[test]
+fn a_move_to_shorter_lines_brings_the_view_back_to_their_text() {
+    let sandbox = Sandbox::new();
+    let same = "x\n".repeat(20);
+    let text = |long: &str, short| format!("{long}abcdefghijklmnopqrstuvwxyz\n{same}{short}\n");
+    let screen = open_pair(&sandbox, &text("1", "left"), &text("2", "right"), 40, 10);
+    screen.wait_for("hunk 1 of 2");
+
+    screen.press("lll");
+    let scrolled = "┃ 1│ ‹nopqrstuvwxyz┃".repeat(2);
+    screen.wait_until("the long line scrolled", |shown| row(shown, 2) == scrolled);
+    screen.press("j");
+    screen.wait_for("hunk 2 of 2");
+    screen.wait_until("the short lines", |shown| {
+        row(shown, 6).contains("22│ left ") && row(shown, 6).contains("22│ right ")
+    });
+}
+
+#[test]
 fn what_is_cut_at_the_left_edge_stays_aligned() {
     let sandbox = Sandbox::new();
     let text = "\tabcdefghijklmnopqrstuvwxyz\n\
