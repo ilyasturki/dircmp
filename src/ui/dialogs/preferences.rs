@@ -16,16 +16,18 @@ enum Field {
     DateLocale,
     ShowHints,
     NerdFont,
+    ShowDates,
     CompareDates,
     CompareContents,
     FoldersFirst,
     DiffCommand,
 }
 
-const FIELDS: [Field; 7] = [
+const FIELDS: [Field; 8] = [
     Field::DateLocale,
     Field::ShowHints,
     Field::NerdFont,
+    Field::ShowDates,
     Field::CompareDates,
     Field::CompareContents,
     Field::FoldersFirst,
@@ -38,6 +40,7 @@ impl Field {
             Field::DateLocale => "Date locale",
             Field::ShowHints => "Show help hints",
             Field::NerdFont => "Nerd Font icons",
+            Field::ShowDates => "Show dates",
             Field::CompareDates => "Compare dates",
             Field::CompareContents => "Compare contents",
             Field::FoldersFirst => "Directories first",
@@ -58,6 +61,7 @@ impl Field {
         match self {
             Field::ShowHints => Some(&mut config.show_hints),
             Field::NerdFont => Some(&mut config.nerd_font),
+            Field::ShowDates => Some(&mut config.show_dates),
             Field::CompareDates => Some(&mut config.compare_dates),
             Field::CompareContents => Some(&mut config.compare_contents),
             Field::FoldersFirst => Some(&mut config.folders_first),

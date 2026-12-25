@@ -417,7 +417,7 @@ impl Details {
         // Every date pattern pads its numbers: all dates are as wide.
         let date = text::width(&shared.dates.format(0));
         let names = columns.saturating_sub(ICON + SIZE + 1);
-        if names >= NAMES_BESIDE_DATE + 2 + date {
+        if shared.config.show_dates && names >= NAMES_BESIDE_DATE + 2 + date {
             Self::Date(date)
         } else if names >= NAMES_BESIDE_SIZE {
             Self::Size

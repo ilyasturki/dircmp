@@ -11,6 +11,7 @@ const FILE: &str = "config.json";
 pub struct Config {
     pub date_locale: Option<String>,
     pub show_hints: bool,
+    pub show_dates: bool,
     pub compare_dates: bool,
     pub compare_contents: bool,
     pub diff_command: Option<String>,
@@ -23,6 +24,7 @@ impl Default for Config {
         Self {
             date_locale: None,
             show_hints: true,
+            show_dates: true,
             compare_dates: false,
             compare_contents: true,
             diff_command: None,
@@ -43,6 +45,7 @@ impl Config {
         Self {
             date_locale: text("dateLocale"),
             show_hints: flag("showHints", default.show_hints),
+            show_dates: flag("showDates", default.show_dates),
             compare_dates: flag("compareDates", default.compare_dates),
             compare_contents: flag("compareContents", default.compare_contents),
             diff_command: text("diffCommand"),
@@ -57,6 +60,10 @@ impl Config {
             file.insert("dateLocale".into(), locale.as_str().into());
         }
         file.insert("showHints".into(), self.show_hints.into());
+        // Written only when off: a file of an earlier version is saved back as it was.
+        if !self.show_dates {
+            file.insert("showDates".into(), false.into());
+        }
         file.insert("compareDates".into(), self.compare_dates.into());
         file.insert("compareContents".into(), self.compare_contents.into());
         if let Some(command) = &self.diff_command {

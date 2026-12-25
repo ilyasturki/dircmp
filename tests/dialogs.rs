@@ -87,6 +87,40 @@ fn a_preference_applies_at_once_and_outlives_the_app() {
 }
 
 #[test]
+fn show_dates_in_the_preferences_hides_the_date_column_and_outlives_the_app() {
+    let sandbox = Sandbox::new();
+    two_files(&sandbox);
+    let dated = |shown: &vt100::Screen| {
+        let rows = shown.contents();
+        rows.lines()
+            .any(|line| line.starts_with('┃') && line.contains("kept.txt") && line.contains(':'))
+    };
+    let mut screen = sandbox.open(100, 30);
+    screen.wait_until("the dates", dated);
+
+    screen.press(",");
+    screen.wait_for("Show dates");
+    screen.press("jjj\r");
+    screen.wait_until("dates off", |shown| {
+        shown
+            .contents()
+            .lines()
+            .any(|line| line.contains("* Show dates") && line.contains("no"))
+    });
+    screen.press("q");
+    screen.wait_until("the date column gone", |shown| {
+        find(shown, "Preferences").is_none() && find(shown, "kept.txt").is_some() && !dated(shown)
+    });
+    screen.press("q");
+    screen.wait_exit();
+
+    let screen = sandbox.open(100, 30);
+    screen.wait_until("still no date column", |shown| {
+        find(shown, "kept.txt").is_some() && !dated(shown)
+    });
+}
+
+#[test]
 fn a_rebound_key_acts_at_once_and_outlives_the_app() {
     let sandbox = Sandbox::new();
     two_files(&sandbox);

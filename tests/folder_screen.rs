@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::time::{Duration, UNIX_EPOCH};
+
 use crate::support::{Sandbox, find};
 
 #[test]
@@ -426,4 +429,62 @@ fn a_refused_undo_keeps_the_name_of_the_file_in_sight() {
         let text = shown.contents();
         text.contains("Not undone. It changed since:") && text.contains(&file)
     });
+}
+
+#[test]
+fn z_shift_d_hides_the_date_column_until_it_is_pressed_again() {
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/config.json", r#"{"compareDates": true}"#);
+    let long = "report-for-the-finance-team-2001.pdf";
+    for (side, days) in [("left", 0), ("right", 400)] {
+        let at = UNIX_EPOCH + Duration::from_secs(981_201_600 + days * 86_400);
+        for name in ["dated.txt", long] {
+            let written = sandbox.write(&format!("{side}/{name}"), "same\n");
+            let file = File::options().write(true).open(written).unwrap();
+            let day = if name == long {
+                UNIX_EPOCH + Duration::from_secs(981_201_600)
+            } else {
+                at
+            };
+            file.set_modified(day).unwrap();
+        }
+    }
+    let saved = || std::fs::read_to_string(sandbox.path("config/dircmp/config.json")).unwrap();
+    // The status bar, under the panels, keeps its two dates.
+    let rows_dated = |shown: &vt100::Screen| {
+        let text = shown.contents();
+        text.lines()
+            .any(|line| line.starts_with('┃') && line.contains("02/03/01"))
+    };
+    let status_dated = |shown: &vt100::Screen| {
+        shown.contents().lines().any(|line| {
+            line.starts_with("[all") && line.contains("02/03/01") && line.contains("03/10/02")
+        })
+    };
+
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_until("the date column", |shown| {
+        rows_dated(shown) && status_dated(shown) && find(shown, long).is_none()
+    });
+    screen.press("zD");
+    screen.wait_until("no date column", |shown| {
+        !rows_dated(shown)
+            && status_dated(shown)
+            && find(shown, long).is_some()
+            && find(shown, "5 B").is_some()
+            && find(shown, "Show dates: off").is_some()
+    });
+    assert!(saved().contains("\"showDates\": false"), "{}", saved());
+    screen.press("q");
+    screen.wait_exit();
+
+    let screen = sandbox.open(100, 24);
+    screen.wait_until("the column still hidden", |shown| {
+        find(shown, long).is_some() && !rows_dated(shown)
+    });
+    screen.press("zD");
+    screen.wait_until("the date column back", |shown| {
+        rows_dated(shown) && find(shown, "Show dates: on").is_some()
+    });
+    assert!(!saved().contains("\"showDates\": false"), "{}", saved());
 }

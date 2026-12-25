@@ -58,6 +58,7 @@ pub enum Command {
     ClearPairMark,
     ToggleIgnore,
     ToggleCompareDates,
+    ToggleShowDates,
     ToggleSortDirection,
     OpenSearch,
     OpenFilter,

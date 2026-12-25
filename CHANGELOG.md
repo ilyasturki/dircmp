@@ -5,6 +5,7 @@
 ### Added
 
 - `dircmp diff --side-by-side` prints two folders or two files in two columns
+- `zD` in the directory view, and "Show dates" in the preferences, show or hide the date column
 
 ### Changed
 

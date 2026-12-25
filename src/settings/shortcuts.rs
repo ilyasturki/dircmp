@@ -555,6 +555,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         command: Command::ToggleCompareDates,
     },
     Default {
+        id: "toggleShowDates",
+        mode: Mode::Folder,
+        label: "",
+        description: "toggle show dates",
+        help: "Show or hide modification dates",
+        keys: &["zD"],
+        help_key: "zD",
+        command: Command::ToggleShowDates,
+    },
+    Default {
         id: "sortMenu",
         mode: Mode::Folder,
         label: "s",

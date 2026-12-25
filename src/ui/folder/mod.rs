@@ -148,6 +148,15 @@ impl View for FolderScreen {
                 };
                 shared.show_toast(format!("Compare dates: {state}"));
             }
+            Command::ToggleShowDates => {
+                shared.save_config(|config| config.show_dates = !config.show_dates);
+                let state = if shared.config.show_dates {
+                    "on"
+                } else {
+                    "off"
+                };
+                shared.show_toast(format!("Show dates: {state}"));
+            }
             Command::ToggleSortDirection => {
                 shared.sort.direction = match shared.sort.direction {
                     Direction::Ascending => Direction::Descending,

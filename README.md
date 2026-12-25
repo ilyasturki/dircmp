@@ -239,6 +239,7 @@ Works everywhere.
 | `I`  | Manage ignore patterns    |
 | `zi` | Toggle ignore filtering   |
 | `zd` | Toggle date comparison    |
+| `zD` | Show or hide dates        |
 | `.`  | Open actions menu         |
 | `q`  | Quit                      |
 
@@ -271,6 +272,7 @@ Stored in `$XDG_CONFIG_HOME/dircmp/config.json` (defaults to `~/.config/dircmp/c
 {
     "dateLocale": "en-US",
     "showHints": true,
+    "showDates": true,
     "compareDates": true,
     "compareContents": true,
     "nerdFont": true,
@@ -283,6 +285,7 @@ Stored in `$XDG_CONFIG_HOME/dircmp/config.json` (defaults to `~/.config/dircmp/c
 | ----------------- | ------------------------------------------------ |
 | `dateLocale`      | Locale for date formatting                       |
 | `showHints`       | Show keyboard hints in the status bar            |
+| `showDates`       | Show the date column in the directory view       |
 | `compareDates`    | Include modification dates in file comparison    |
 | `compareContents` | Compare file contents byte by byte               |
 | `nerdFont`        | Use Nerd Font icons (falls back to ASCII)        |
