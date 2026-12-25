@@ -906,3 +906,20 @@ fn an_ignored_file_the_question_did_not_name_stops_the_deletion() {
     assert_eq!(read(&sandbox, "left/proj/node_modules/index.js"), "new\n");
     assert_eq!(read(&sandbox, "left/proj/main.rs"), "x\n");
 }
+
+#[test]
+fn deleting_a_file_named_like_a_paired_folder_s_partner_keeps_the_pair() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/new", "a file, not the folder\n");
+    let screen = paired(&sandbox, 120);
+    screen.press("G");
+    screen.wait_for("only in left");
+    screen.press("d");
+    screen.wait_for("Confirm (y)");
+    screen.press("y");
+    screen.wait_for("[1 diff]");
+
+    screen.wait_until("the pair still listed", |shown| {
+        find(shown, "old/").is_some() && find(shown, "new/").is_some()
+    });
+}

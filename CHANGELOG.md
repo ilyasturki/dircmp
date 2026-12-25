@@ -42,6 +42,7 @@
 - The actions menu acts on the entry in its title, even if the list changed while it was open, and says so if that entry has left the list
 - Escape then `y` or Enter typed fast, and Ctrl+Y, no longer confirm a deletion, a replacement or a menu action
 - Deleting a folder says which ignored files go with it (`.git`, `node_modules`), and stops if the folder holds ignored files the question did not name
+- A folder paired by hand no longer disappears after an action on a file named like its partner, which left the partner to be deleted by the next `>`
 
 ## [1.6.0] - 2026-12-24
 

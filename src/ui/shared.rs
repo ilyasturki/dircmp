@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -210,7 +210,20 @@ impl Shared {
         self.refresh_scope(scope);
     }
 
-    fn refresh_scope(&mut self, scope: Scope) {
+    fn refresh_scope(&mut self, mut scope: Scope) {
+        if let Some(comparison) = &self.comparison {
+            let linked: Vec<Sides<OsString>> = self
+                .pairs
+                .iter()
+                .filter_map(pair_scope)
+                .filter(|pair| pair.parent == scope.parent)
+                .filter_map(|pair| {
+                    let [left, right] = <[OsString; 2]>::try_from(pair.names).ok()?;
+                    Some(Sides::new(left, right))
+                })
+                .collect();
+            comparison.widen(&mut scope, &linked);
+        }
         let request = self.request();
         self.refresh.push_back(
             self.jobs

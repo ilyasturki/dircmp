@@ -372,6 +372,46 @@ impl Comparison {
         }
     }
 
+    /// A refresh replaces whole rows: `scope` has to read both names of each row it touches, and
+    /// of each pair, in `linked`, that may make a row of them.
+    pub fn widen(&self, scope: &mut Scope, linked: &[Sides<OsString>]) {
+        let Some(folder) = self.find(&Place(scope.parent.clone().map(Some))) else {
+            return;
+        };
+        let rows: Vec<Vec<&OsStr>> = self
+            .children(folder)
+            .iter()
+            .map(|&child| {
+                Side::ALL
+                    .into_iter()
+                    .filter_map(|side| Some(self.trees[side].name(self.entry(child, side)?)))
+                    .collect()
+            })
+            .chain(linked.iter().map(|names| {
+                let [left, right] = Side::ALL.map(|side| names[side].as_os_str());
+                vec![left, right]
+            }))
+            .collect();
+        loop {
+            let before = scope.names.len();
+            for row in &rows {
+                if row
+                    .iter()
+                    .any(|&held| scope.names.iter().any(|name| name == held))
+                {
+                    for &held in row {
+                        if !scope.names.iter().any(|name| name == held) {
+                            scope.names.push(held.to_owned());
+                        }
+                    }
+                }
+            }
+            if scope.names.len() == before {
+                return;
+            }
+        }
+    }
+
     pub fn apply(&mut self, patch: Patch) -> Option<NodeId> {
         let Patch { scope, comparison } = patch;
         let folder = self.find(&Place(scope.parent.clone().map(Some)))?;
