@@ -83,6 +83,21 @@ impl Stamp {
         more.map(|(name, _)| path.join(name))
     }
 
+    // The first entry at `path` or below that is no longer there.
+    pub fn find_missing(&self, now: &Self, path: &Path) -> Option<PathBuf> {
+        if *now == Self::Absent && *self != Self::Absent {
+            return Some(path.to_owned());
+        }
+        let (Self::Folder(before), Self::Folder(after)) = (self, now) else {
+            return None;
+        };
+        before.iter().find_map(|(name, before)| {
+            let now = after.iter().find(|(other, _)| other == name);
+            let now = now.map_or(&Self::Absent, |(_, now)| now);
+            before.find_missing(now, &path.join(name))
+        })
+    }
+
     fn is_same(&self, now: &Self, path: &Path) -> bool {
         let dates = match (self, now) {
             (

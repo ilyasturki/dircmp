@@ -367,8 +367,9 @@ fn a_failed_undo_is_forgotten_once_undoing_again_succeeds() {
 #[test]
 #[ignore = "run by a_failed_undo_is_forgotten_once_undoing_again_succeeds"]
 fn a_failed_undo_then_done_again() {
-    // In doubt, what was set aside stays: the file already put back was saved over since.
-    for is_saved_over in [false, true] {
+    // In doubt, what was set aside stays: the file already put back was saved over since, or what
+    // was set aside was edited where it is kept.
+    for [is_saved_over, is_edited] in [[false, false], [true, false], [false, true]] {
         let sandbox = Sandbox::new();
         sandbox.write("left/d/a", "n".repeat(2_000_000));
         sandbox.write("left/d/b", "new b");
@@ -387,10 +388,16 @@ fn a_failed_undo_then_done_again() {
         pin(&second);
         screen.press("u");
         screen.wait_for("What was there is in ");
-        assert_eq!(recovered(&trash).len(), 1);
+        let kept = recovered(&trash);
+        assert_eq!(kept.len(), 1);
+        let kept = fs::read_dir(&kept[0]).unwrap().next().unwrap().unwrap();
+        let kept = kept.path().join("a");
         succeeds(Command::new("umount").arg(&second));
         if is_saved_over {
             fs::write(&first, "saved over").unwrap();
+        }
+        if is_edited {
+            fs::write(&kept, "my edit").unwrap();
         }
         screen.press("\r");
 
@@ -401,9 +408,54 @@ fn a_failed_undo_then_done_again() {
         screen.wait_exit();
 
         let said = screen.text().contains("Kept from an operation that failed");
-        assert_eq!(said, is_saved_over, "{}", screen.text());
-        assert_eq!(recovered(&trash).len(), usize::from(is_saved_over));
+        let stays = is_saved_over || is_edited;
+        assert_eq!(said, stays, "{}", screen.text());
+        assert_eq!(recovered(&trash).len(), usize::from(stays));
+        if is_edited {
+            assert_eq!(read(&kept), "my edit");
+        }
     }
+}
+
+#[test]
+fn undoing_again_names_what_a_failed_undo_left_missing() {
+    if can_mount() {
+        passes_as_its_own_root("trash::a_failed_undo_with_files_gone_since");
+    }
+}
+
+#[test]
+#[ignore = "run by undoing_again_names_what_a_failed_undo_left_missing"]
+fn a_failed_undo_with_files_gone_since() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/d/a", "n".repeat(2_000_000));
+    sandbox.write("left/d/b", "new b");
+    fs::create_dir_all(sandbox.path("right")).unwrap();
+    mount_small_disk(&sandbox.path("right"));
+    sandbox.write("right/d/a/k", "k");
+    let missing = sandbox.write("right/d/a/sub/m", "m");
+    let second = sandbox.write("right/d/b", "old b");
+    let screen = sandbox.open(200, 24);
+    screen.wait_for("d/");
+    screen.press(">");
+    screen.wait_for("Confirm (y)");
+    screen.press("y");
+    screen.wait_for("0 diffs");
+    // Undone, the folder is back, and leaves no room to copy the file over it again.
+    fs::hard_link(sandbox.path("right/d/a"), sandbox.path("right/link")).unwrap();
+    sandbox.write("right/filling", vec![0; 1_000_000]);
+    pin(&second);
+    screen.press("u");
+    screen.wait_for("What was there is in ");
+    succeeds(Command::new("umount").arg(&second));
+    // As a folder partly removed would leave it.
+    fs::remove_file(&missing).unwrap();
+    screen.press("\r");
+
+    screen.press("u");
+    screen.wait_for("Not undone. No longer there: ");
+    screen.wait_for("right/d/a/sub/m");
+    assert!(!screen.text().contains("Undone"));
 }
 
 #[test]

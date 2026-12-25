@@ -38,6 +38,8 @@ pub(super) struct Trash {
     slots: u64,
     operations: u64,
     rescued: Vec<PathBuf>,
+    // What is in the recovered folders, as it got there.
+    as_rescued: Vec<(PathBuf, Stamp)>,
     kept: Sender<Kept>,
 }
 
@@ -73,6 +75,7 @@ impl Trash {
             slots: 0,
             operations: 0,
             rescued: Vec::new(),
+            as_rescued: Vec::new(),
             kept,
         }
     }
@@ -174,11 +177,19 @@ impl Trash {
 
     // Moves it where quitting leaves it, for `explain` to name.
     pub fn rescue(&mut self, held: Location) -> Location {
-        if held.stamp() == Ok(Stamp::Absent) {
+        let stamp = held.stamp();
+        if stamp == Ok(Stamp::Absent) {
             return held;
         }
         let path = held.path();
-        let safe = self.keep(&path).unwrap_or(path);
+        let safe = match self.keep(&path) {
+            Some(safe) => {
+                self.as_rescued
+                    .extend(stamp.ok().map(|stamp| (safe.clone(), stamp)));
+                safe
+            }
+            None => path,
+        };
         let _ = self.kept.send(Kept::Rescued(safe.clone()));
         self.rescued.push(safe.clone());
         Location::own(&safe)
@@ -207,11 +218,22 @@ impl Trash {
         self.recovered().filter(|folder| folder.is_dir())
     }
 
+    fn is_as_rescued(&self, held: &Location) -> bool {
+        let path = held.path();
+        let rescued = self.as_rescued.iter().find(|(rescued, _)| *rescued == path);
+        rescued
+            .zip(held.stamp().ok())
+            .is_some_and(|((_, rescued), now)| rescued.find_change(&now, &path).is_none())
+    }
+
     // After a successful retry, `held` is plain history again, unless the folder has anything else.
     pub fn release(&mut self, folder: &Path, held: &mut [&mut Location]) {
         let is_held = |path: PathBuf| held.iter().any(|held| held.path() == path);
         let mut slots = names(folder).map(|slot| folder.join(slot));
-        if !slots.all(|slot| names(&slot).all(|name| is_held(slot.join(name)))) {
+        let is_edited = held
+            .iter()
+            .any(|held| held.path().starts_with(folder) && !self.is_as_rescued(held));
+        if is_edited || !slots.all(|slot| names(&slot).all(|name| is_held(slot.join(name)))) {
             return;
         }
         for held in held {

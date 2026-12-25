@@ -630,6 +630,14 @@ fn exchange_all(
     task: &Task,
     set_aside: &mut Vec<PathBuf>,
 ) -> Result<(), Stop> {
+    // What is ahead is not run again, so what it put there has to be there still.
+    for done in exchanges.iter().filter(|exchange| exchange.is_ahead) {
+        let path = done.location.path();
+        remote::renew_if_old(&path)?;
+        if let Some(missing) = done.shown.find_missing(&done.location.stamp()?, &path) {
+            return Err(refused(&missing, "No longer there"));
+        }
+    }
     let mut left: Vec<&mut Exchange> = exchanges
         .iter_mut()
         .filter(|exchange| !exchange.is_ahead)
