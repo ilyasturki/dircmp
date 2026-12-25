@@ -1,3 +1,4 @@
+use std::io;
 use std::ops::Range;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -12,7 +13,7 @@ use crate::{text, theme};
 const WIDTH: u16 = 34;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     #[default]
     Pair,
     Global,
@@ -40,7 +41,7 @@ fn patterns(shared: &Shared, section: Section) -> &[String] {
 }
 
 /// Writes `section` as `change` leaves it, then compares again.
-fn save(shared: &mut Shared, section: Section, change: impl FnOnce(&mut Vec<String>)) {
+pub(super) fn save(shared: &mut Shared, section: Section, change: impl FnOnce(&mut Vec<String>)) {
     let mut ignore = shared.ignore.clone();
     change(match section {
         Section::Pair => &mut ignore.pair,
@@ -50,6 +51,10 @@ fn save(shared: &mut Shared, section: Section, change: impl FnOnce(&mut Vec<Stri
         Section::Pair => ignore.save_pair(shared.pair_file()),
         Section::Global => ignore.save_global(&shared.paths),
     };
+    report(shared, saved);
+}
+
+pub(super) fn report(shared: &mut Shared, saved: io::Result<()>) {
     match saved {
         Ok(()) => shared.rescan(),
         Err(error) => shared.show_toast(format!("Failed to save the pattern: {error}")),

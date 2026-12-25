@@ -5,6 +5,7 @@ use std::path::Path;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 
+use super::ignore::{self, Section};
 use super::sheet::{self, Sheet};
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
@@ -102,17 +103,14 @@ impl QuickIgnore {
         if exists(shared, &choice.pattern) {
             return;
         }
-        let saved = match choice.scope {
-            Scope::Pair => shared.pair_file().append(&choice.pattern),
-            Scope::Global => {
-                let mut patterns = shared.ignore.clone();
-                patterns.global.push(choice.pattern.clone());
-                patterns.save_global(&shared.paths)
+        match choice.scope {
+            Scope::Pair => {
+                let saved = shared.pair_file().append(&choice.pattern);
+                ignore::report(shared, saved);
             }
-        };
-        match saved {
-            Ok(()) => shared.rescan(),
-            Err(error) => shared.show_toast(format!("Failed to save the pattern: {error}")),
+            Scope::Global => ignore::save(shared, Section::Global, |list| {
+                list.push(choice.pattern.clone());
+            }),
         }
     }
 }

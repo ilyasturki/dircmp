@@ -4,13 +4,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::directory::Directory;
+use super::directory::{Directory, THROUGH_LINK};
 use super::files::Stamp;
 use crate::engine::folder::{FileType, Identity};
 use crate::engine::reason::{failed, refused};
 use crate::engine::{Stop, Task};
-
-const THROUGH_LINK: &str = "It goes through a link";
 
 // The links the scan followed, by path below the root, and what each led to.
 pub(super) type Links = Arc<HashMap<PathBuf, Identity>>;

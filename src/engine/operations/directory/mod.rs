@@ -15,7 +15,6 @@ use std::time::SystemTime;
 use crate::engine::folder::FileType;
 
 pub(super) const CHANGED: &str = "It changed since the comparison, refresh first";
-#[cfg(not(unix))]
 pub(super) const THROUGH_LINK: &str = "It goes through a link";
 
 pub(super) struct Details {
