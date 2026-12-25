@@ -232,6 +232,28 @@ fn a_write_error_told_late_leaves_the_file_that_was_to_be_replaced() {
 }
 
 #[test]
+fn a_write_error_told_late_stops_a_copy_of_many_files() {
+    let mut sandbox = Sandbox::new();
+    let names: Vec<String> = (0..40).map(|file| format!("d/{file:02}")).collect();
+    for name in &names {
+        sandbox.write(&format!("left/{name}"), "newer\n");
+        sandbox.write(&format!("right/{name}"), "old\n");
+    }
+    intercept(&mut sandbox);
+    sandbox.set("SYNC_ERROR", EIO);
+    let screen = sandbox.open(200, 24);
+    screen.wait_for("40 diffs");
+
+    screen.press(">");
+
+    screen.wait_for("Not copied. ");
+    screen.wait_for("nput/output error");
+    for name in &names {
+        assert_eq!(read(&sandbox.path(&format!("right/{name}"))), "old\n");
+    }
+}
+
+#[test]
 fn a_disk_that_cannot_sync_still_gets_its_copies() {
     let mut sandbox = Sandbox::new();
     sandbox.write("left/a", "new\n");
