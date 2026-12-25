@@ -502,3 +502,77 @@ fn a_low_terminal_shows_all_of_a_long_field_before_and_after_a_refusal() {
             && find(shown, "with other keys").is_some()
     });
 }
+
+#[test]
+fn escape_typed_fast_before_a_key_closes_a_dialog_and_runs_nothing() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/a.txt", "from the left\n");
+    sandbox.write("right/a.txt", "on the right\n");
+    let screen = sandbox.open(120, 40);
+    screen.wait_for("[1 diff]");
+
+    for (open, shown, typed) in [
+        ("?/copy entry to right\r", "<enter>: run", "\r"),
+        ("i", "<enter>: select", "\r"),
+        ("i", "<enter>: select", "1"),
+        ("sj", "r: reverse", "\r"),
+        ("fj", "<space>: apply", "\r"),
+        (",", "Show help hints", "\r"),
+        ("I", "No patterns defined", "\r"),
+    ] {
+        screen.press(open);
+        screen.wait_for(shown);
+        screen.send(&format!("{ESCAPE}{typed}"));
+        screen.wait_until(&format!("{shown:?} closed"), |now| {
+            find(now, shown).is_none()
+        });
+        let text = screen.text();
+        assert!(!text.contains("Add:"), "{text}");
+    }
+
+    let text = screen.text();
+    for kept in ["a.txt", "[all (f)]", "[name ↑ (s/S)]", "[1 diff]"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    let right = std::fs::read_to_string(sandbox.path("right/a.txt")).unwrap();
+    assert_eq!(right, "on the right\n");
+}
+
+#[test]
+fn escape_typed_fast_before_enter_in_a_field_saves_nothing() {
+    let sandbox = Sandbox::new();
+    two_files(&sandbox);
+    let screen = sandbox.open(100, 40);
+    screen.wait_for("kept.log");
+    let dropped = |field: &str, typed: &str| {
+        screen.wait_for(field);
+        screen.press(typed);
+        screen.wait_for(typed);
+        screen.send(&format!("{ESCAPE}\r"));
+        screen.wait_until(&format!("{field:?} closed"), |now| {
+            find(now, field).is_none()
+        });
+    };
+
+    screen.press("Ia");
+    dropped("Add:", "kept.log");
+    screen.press("q");
+    screen.wait_until("the list closed", |now| find(now, "No patterns").is_none());
+
+    screen.press(",G\r");
+    dropped("Diff command:", "vimdiff");
+    screen.press("q");
+    screen.wait_until("the preferences closed", |now| {
+        find(now, "Show help").is_none()
+    });
+
+    screen.press(&format!("?/switch panel\re{CLEAR}"));
+    dropped("Switch panel focus:", "%");
+    screen.press("q");
+    screen.wait_until("the keys closed", |now| find(now, "<enter>: run").is_none());
+
+    assert!(screen.text().contains("kept.log"));
+    assert!(!sandbox.path("config/dircmp/config.json").exists());
+    assert!(!sandbox.path("config/dircmp/keybindings.json").exists());
+    assert!(!sandbox.path("data/dircmp/ignore").exists());
+}

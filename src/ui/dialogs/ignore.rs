@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
-use crate::settings::{self as patterns, IgnorePatterns};
+use crate::settings::{self as patterns, IgnorePatterns, held_ctrl};
 use crate::ui::input::TextInput;
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
@@ -247,14 +247,17 @@ impl View for IgnoreDialog {
         let shared = &mut *context.shared;
         if let Some(edit) = &mut self.edit {
             match key.code {
-                KeyCode::Esc => self.edit = None,
-                KeyCode::Enter => self.submit(shared),
+                KeyCode::Enter if held_ctrl(key).is_some() => self.submit(shared),
+                KeyCode::Esc | KeyCode::Enter => self.edit = None,
                 _ => {
                     edit.input.key(key);
                     edit.error = None;
                 }
             }
             return;
+        }
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
         }
         let empty = patterns(shared, self.section).is_empty();
         match key.code {

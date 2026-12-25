@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
 use crate::model::{Direction, SortMode};
+use crate::settings::held_ctrl;
 use crate::theme;
 use crate::ui::{Action, Canvas, Context, Shared, View};
 
@@ -102,6 +103,9 @@ impl View for SortDialog {
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
+        }
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             self.cursor = sheet::moved(self.cursor, MODES.len() + 1, motion, MODES.len() + 1);
             return;

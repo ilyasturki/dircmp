@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
 use crate::command::Command;
-use crate::settings::{Binding, Keymap, Mode, Overrides, validate};
+use crate::settings::{Binding, Keymap, Mode, Overrides, held_ctrl, validate};
 use crate::ui::input::TextInput;
 use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
@@ -417,8 +417,8 @@ impl View for Keybindings {
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         if let Some(input) = &mut self.edit {
             match key.code {
-                KeyCode::Esc => (self.edit, self.error) = (None, None),
-                KeyCode::Enter => self.submit(context),
+                KeyCode::Enter if held_ctrl(key).is_some() => self.submit(context),
+                KeyCode::Esc | KeyCode::Enter => (self.edit, self.error) = (None, None),
                 _ => {
                     input.key(key);
                     self.error = None;
@@ -428,8 +428,8 @@ impl View for Keybindings {
         }
         if let Some(input) = &mut self.search {
             match key.code {
-                KeyCode::Enter => self.search = None,
-                KeyCode::Esc => {
+                KeyCode::Enter if held_ctrl(key).is_some() => self.search = None,
+                KeyCode::Esc | KeyCode::Enter => {
                     self.search = None;
                     self.filter(String::new(), &context.shared.keymap);
                 }
@@ -443,6 +443,9 @@ impl View for Keybindings {
             return;
         }
         self.error = None;
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
+        }
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             self.cursor = sheet::moved(self.cursor, self.found.len(), motion, self.page);
             return;

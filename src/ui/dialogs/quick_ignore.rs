@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 
 use super::ignore::{self, Section};
 use super::sheet::{self, Sheet};
-use crate::settings::Edit;
+use crate::settings::{Edit, held_ctrl};
 use crate::ui::{Action, Canvas, Context, Shared, View, widgets};
 use crate::{text, theme};
 
@@ -176,6 +176,9 @@ impl View for QuickIgnore {
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
+        }
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             let count = self.choices.len();
             self.cursor = sheet::moved(self.cursor, count, motion, count);

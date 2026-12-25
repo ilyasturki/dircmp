@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
 use crate::model::Filter;
+use crate::settings::held_ctrl;
 use crate::side::Side;
 use crate::theme;
 use crate::ui::{Action, Canvas, Context, View};
@@ -70,6 +71,9 @@ impl View for FilterDialog {
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
+        }
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             self.cursor = sheet::moved(self.cursor, Filter::ALL.len(), motion, Filter::ALL.len());
             return;

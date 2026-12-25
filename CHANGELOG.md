@@ -45,7 +45,7 @@
 - On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do
 - Under a filter, a copied file that leaves the list no longer sends the cursor to its parent folder, where the next `>` copied the whole folder
 - The actions menu acts on the entry in its title, even if the list changed while it was open, and says so if that entry has left the list
-- Escape then `y` or Enter typed fast, and Ctrl+Y, no longer confirm a deletion, a replacement or a menu action
+- Escape then `y` or Enter typed fast, and Ctrl+Y, no longer confirm a deletion or a replacement. In the other dialogs, Escape then Enter typed fast runs, applies and saves nothing
 - Deleting a folder says which ignored files go with it (`.git`, `node_modules`), and stops if the folder holds ignored files the question did not name
 - A folder paired by hand no longer disappears after an action on a file named like its partner, which left the partner to be deleted by the next `>`
 - Copying over something other than the line shown, such as a folder of the same name paired with another, asks first and says how many files go, instead of overwriting them without asking or refusing

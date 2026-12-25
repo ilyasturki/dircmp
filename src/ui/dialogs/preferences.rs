@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::sheet::{self, Sheet};
-use crate::settings::Config;
+use crate::settings::{Config, held_ctrl};
 use crate::ui::input::TextInput;
 use crate::ui::{Action, Canvas, Context, View};
 use crate::{text, theme};
@@ -219,14 +219,17 @@ impl View for Preferences {
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
         if let Some(input) = &mut self.edit {
             match key.code {
-                KeyCode::Esc => (self.edit, self.error) = (None, None),
-                KeyCode::Enter => self.submit(context),
+                KeyCode::Enter if held_ctrl(key).is_some() => self.submit(context),
+                KeyCode::Esc | KeyCode::Enter => (self.edit, self.error) = (None, None),
                 _ => {
                     input.key(key);
                     self.error = None;
                 }
             }
             return;
+        }
+        if held_ctrl(key).is_none() {
+            return context.push(Action::Close);
         }
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             self.cursor = sheet::moved(self.cursor, FIELDS.len(), motion, FIELDS.len());
@@ -235,10 +238,7 @@ impl View for Preferences {
         let Some(field) = FIELDS.get(self.cursor).copied() else {
             return;
         };
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
             return;
         }
         let shared = &mut *context.shared;
