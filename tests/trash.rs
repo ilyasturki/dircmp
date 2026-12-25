@@ -310,3 +310,34 @@ fn kill(screen: &mut Screen) {
     succeeds(Command::new("kill").args(["-KILL", &id]));
     screen.wait_gone(Duration::from_secs(20));
 }
+
+#[test]
+fn an_undo_stopped_by_a_full_disk_can_be_tried_again() {
+    if can_mount() {
+        passes_as_its_own_root("trash::an_undo_stopped_by_a_full_disk");
+    }
+}
+
+#[test]
+#[ignore = "run by an_undo_stopped_by_a_full_disk_can_be_tried_again"]
+fn an_undo_stopped_by_a_full_disk() {
+    let sandbox = Sandbox::new();
+    // Where its records go: copies then go straight to their place.
+    sandbox.write("data/dircmp/staging", "in the way");
+    let cache = sandbox.path("cache/dircmp");
+    let mut desk = Desk::with_cache(sandbox, &cache);
+    mount_small_disk(&desk.sandbox.path("left"));
+    desk.sandbox.write("left/d/a", "a");
+    desk.sandbox.write("left/d/z", "z".repeat(3_000_000));
+    let before = desk.listing("left");
+    desk.run(desk.delete(Side::Left, "d")).unwrap();
+    let filling = desk.sandbox.write("left/filling", vec![0; 2_000_000]);
+
+    let refused = message(desk.undo());
+    assert!(refused.contains("No space left"), "{refused}");
+    fs::remove_file(filling).unwrap();
+    assert_eq!(desk.listing("left"), [""; 0]);
+
+    desk.undo().unwrap();
+    assert_eq!(desk.listing("left"), before);
+}

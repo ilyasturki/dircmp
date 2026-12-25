@@ -291,10 +291,71 @@ pub(super) fn give_back(from: At, to: At) -> Result<(), Stop> {
     copy_plain(from, to, &Task::default(), &mut syncs)
         .and_then(|()| syncs.finish())
         .inspect_err(|_| {
-            let _ = remove_known(to, &Stamp::read(from));
+            let _ = take_back(to, from);
         })?;
     let _ = remove(from);
     Ok(())
+}
+
+// Removes of `copy` what `source` holds too, byte for byte: a disk may not keep dates as given.
+fn take_back(copy: At, source: At) -> io::Result<()> {
+    let made = copy.folder.find(copy.name)?;
+    if made.file_type != source.folder.find(source.name)?.file_type {
+        return Ok(());
+    }
+    match made.file_type {
+        FileType::Folder => {
+            if made.is_locked() {
+                copy.folder.unlock(copy.name);
+            }
+            let inside = copy.folder.inside(copy.name)?;
+            let held = source.folder.inside(source.name)?;
+            for name in inside.names()? {
+                let paths = (copy.path.join(&name), source.path.join(&name));
+                let child = At {
+                    folder: &inside,
+                    name: &name,
+                    path: &paths.0,
+                };
+                let from = At {
+                    folder: &held,
+                    name: &name,
+                    path: &paths.1,
+                };
+                // What stays keeps its folders, and the rest still goes.
+                let _ = take_back(child, from);
+            }
+            copy.folder.remove_folder(copy.name)
+        }
+        FileType::File => {
+            let one = copy.folder.read(copy.name, None)?;
+            let other = source.folder.read(source.name, None)?;
+            match same_bytes(one, other)? {
+                true => copy.folder.remove_file(copy.name),
+                false => Ok(()),
+            }
+        }
+        FileType::Symlink => {
+            match copy.folder.read_link(copy.name)? == source.folder.read_link(source.name)? {
+                true => copy.folder.remove_file(copy.name),
+                false => Ok(()),
+            }
+        }
+        FileType::Special => Ok(()),
+    }
+}
+
+fn same_bytes(mut one: File, mut other: File) -> io::Result<bool> {
+    let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+    loop {
+        mine.clear();
+        theirs.clear();
+        (&mut one).take(CHUNK).read_to_end(&mut mine)?;
+        (&mut other).take(CHUNK).read_to_end(&mut theirs)?;
+        if mine != theirs || mine.is_empty() {
+            return Ok(mine == theirs);
+        }
+    }
 }
 
 // Puts back what `remove_known` had time to remove of `to`: what is still there stays.

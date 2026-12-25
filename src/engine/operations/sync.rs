@@ -11,7 +11,7 @@ const TOGETHER: usize = 32;
 // A sync cannot be interrupted: a slow disk is never given more than this to write at once.
 const MOST_UNSYNCED: u64 = 256 * 1024 * 1024;
 
-// What was written to one disk, which may only say when asked that it could not hold it.
+// What was written, to a disk that may only say when asked that it could not hold it.
 #[derive(Default)]
 pub(super) struct Syncs {
     written: Vec<(File, PathBuf)>,
@@ -31,7 +31,9 @@ impl Syncs {
     }
 
     pub fn add(&mut self, file: File, path: &Path) -> Result<(), Stop> {
-        if self.disk.is_some() {
+        if let Some((disk, _)) = &self.disk
+            && is_same_disk(disk, &file)
+        {
             return Ok(());
         }
         self.written.push((file, path.to_owned()));
@@ -39,7 +41,14 @@ impl Syncs {
             return Ok(());
         }
         // The errors it reports are those since this file was opened, before all the others.
-        if is_synced_whole(&self.written[0].0) {
+        let first = &self.written[0].0;
+        if self.disk.is_none()
+            && is_synced_whole(first)
+            && self
+                .written
+                .iter()
+                .all(|(file, _)| is_same_disk(first, file))
+        {
             self.disk = self.written.drain(..).next();
             return Ok(());
         }
@@ -50,7 +59,7 @@ impl Syncs {
         self.unsynced = 0;
         if let Some((disk, path)) = &self.disk {
             let folder = path.parent().unwrap_or(path);
-            return sync_disk(disk).map_err(|error| failed(folder, &error));
+            sync_disk(disk).map_err(|error| failed(folder, &error))?;
         }
         let written = std::mem::take(&mut self.written);
         thread::scope(|threads| {
@@ -132,6 +141,19 @@ fn is_synced_whole(file: &File) -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn is_synced_whole(_: &File) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn is_same_disk(one: &File, other: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let disk = |file: &File| file.metadata().map(|found| found.dev()).ok();
+    disk(one).is_some_and(|one| disk(other) == Some(one))
+}
+
+#[cfg(not(unix))]
+fn is_same_disk(_: &File, _: &File) -> bool {
     false
 }
 

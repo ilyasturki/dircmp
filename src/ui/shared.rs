@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,8 @@ pub struct Shared {
     edited: bool,
     // Shown one after the other, once the first scan is done.
     notices: VecDeque<String>,
-    kept: Vec<String>,
+    // What to print when the app quits, with what was rescued, which a retry may give back.
+    kept: Vec<(String, Option<PathBuf>)>,
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
     // Answers with what to say once the clipboard has it.
@@ -313,12 +315,12 @@ impl Shared {
                     let path = text::name(path.as_os_str());
                     let message = format!("Recovered from an interrupted session: {path}");
                     self.notices.push_back(message.clone());
-                    self.kept.push(message);
+                    self.kept.push((message, None));
                 }
                 Kept::Rescued(path) => {
-                    let path = text::name(path.as_os_str());
-                    self.kept
-                        .push(format!("Could not be put back, kept in: {path}"));
+                    let name = text::name(path.as_os_str());
+                    let message = format!("Could not be put back, kept in: {name}");
+                    self.kept.push((message, Some(path)));
                 }
             }
         }
@@ -334,10 +336,14 @@ impl Shared {
     }
 
     /// What the trash keeps for the user, that a message on screen was too short to say.
-    pub(super) fn finish_operations(&mut self) -> &[String] {
+    pub(super) fn finish_operations(&mut self) -> Vec<String> {
         self.operations.finish();
         self.poll_kept();
-        &self.kept
+        self.kept
+            .drain(..)
+            .filter(|(_, rescued)| !rescued.as_deref().is_some_and(is_given_back))
+            .map(|(message, _)| message)
+            .collect()
     }
 
     pub(super) fn cancel_operations(&self) {
@@ -457,6 +463,12 @@ impl Shared {
             compare: self.config.compare_options(),
         }
     }
+}
+
+// Gone from a folder still there: an unplugged disk takes both.
+fn is_given_back(rescued: &Path) -> bool {
+    matches!(rescued.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+        && rescued.parent().is_some_and(Path::is_dir)
 }
 
 fn pair_scope(pair: &Pair) -> Option<Scope> {
