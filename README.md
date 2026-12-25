@@ -245,6 +245,8 @@ Works everywhere.
 
 ### File diff view
 
+![In the file view, > copies a changed block from left to right, a switches to line mode, > copies a single line, and u undoes that copy.](assets/hunks.gif)
+
 | Key            | Action                                   |
 | -------------- | ---------------------------------------- |
 | `j` / `↓`      | Next change (or line in line mode)       |
@@ -309,6 +311,8 @@ Default ignored: `.git`, `node_modules`, `.DS_Store`.
 ## Manual pairing
 
 When a directory or file has been renamed on one side, it shows up as two unmatched entries (one left-only, one right-only) instead of being compared together. Manual pairing lets you tell dircmp that two differently-named entries are logically the same, so they diff against each other.
+
+![A renamed folder, services/ on the left and providers/ on the right, shows as two unmatched entries. Pressing m on one, Tab, then m on the other pairs them, and opening the pair shows that only auth.ts and email.ts differ.](assets/pairing.gif)
 
 1. Navigate to the entry on one side and press `m` — a magenta `[m]` indicator appears next to the name.
 2. Switch to the other panel (`Tab`) and navigate to the corresponding renamed entry.
