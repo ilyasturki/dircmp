@@ -8,6 +8,7 @@ mod icons;
 pub mod input;
 mod jobs;
 mod pasted;
+mod programs;
 mod shared;
 mod terminal;
 mod view;

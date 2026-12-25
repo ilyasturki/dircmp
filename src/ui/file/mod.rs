@@ -3,9 +3,7 @@ pub(crate) mod load;
 mod scroll;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::Command as Program;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,7 +15,7 @@ use ratatui::text::{Line, Span};
 
 use self::load::{Content, Document, Loaded};
 use self::scroll::{Position, Rows};
-use super::{Action, Canvas, Context, Job, Shared, View, dialogs, widgets};
+use super::{Action, Canvas, Context, Job, Shared, View, dialogs, programs, widgets};
 use crate::command::Command;
 use crate::diff::{Layout, Row, Splice, Words};
 use crate::engine::{Operation, Stop};
@@ -261,26 +259,9 @@ impl FileScreen {
             let other = side.other().label();
             return context.shared.show_toast(format!("Only exists on {other}"));
         }
-        let editor = ["EDITOR", "VISUAL"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(|value| value.to_string_lossy().into_owned())
-            .find(|value| !value.trim().is_empty())
-            .unwrap_or_default();
-        let mut words = editor.split_whitespace().map(OsString::from);
-        let Some(program) = words.next() else {
-            return context
-                .shared
-                .show_toast("No editor set: $EDITOR and $VISUAL are empty");
-        };
-        let mut program = Program::new(program);
-        program.args(words).arg(path);
-        context.push(Action::Edit {
-            program,
-            node: None,
-            report: true,
-        });
-        self.edited = true;
+        if programs::edit(path, None, context) {
+            self.edited = true;
+        }
     }
 
     // Copies the focused hunk, or in line mode the focused line, to that side.

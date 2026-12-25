@@ -738,3 +738,21 @@ fn a_file_pair_stops_loading_without_a_key_being_pressed() {
     let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
     screen.wait_for("hunk 1 of 1");
 }
+
+#[cfg(unix)]
+#[test]
+fn e_takes_visual_with_its_arguments_when_editor_is_blank() {
+    let mut sandbox = Sandbox::new();
+    let log = sandbox.path("log");
+    let editor = sandbox.script("editor", &format!("echo \"$@\" > '{}'", log.display()));
+    sandbox.set("EDITOR", " ");
+    sandbox.set("VISUAL", &format!("{} --wait", editor.display()));
+    let screen = open_pair(&sandbox, "one\n", "two\n", 100, 12);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("e");
+    screen.wait_on("the editor given its argument and the file", || {
+        std::fs::read_to_string(&log)
+            .is_ok_and(|said| said.starts_with("--wait ") && said.ends_with("left/file.txt\n"))
+    });
+}
