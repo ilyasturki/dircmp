@@ -40,6 +40,22 @@ fn shown_keys(keymap: &Keymap, id: &str) -> String {
     text::escape(keymap.help_key(id)).into_owned()
 }
 
+/// A long list of keys breaks between two keys, not inside one.
+fn wrap_keys(keys: &str, columns: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for key in keys.split_inclusive('/') {
+        let line = lines.last_mut().filter(|line| !line.is_empty());
+        match line {
+            Some(line) if text::width(line) + text::width(key) <= columns => line.push_str(key),
+            _ => {
+                lines.retain(|line| !line.is_empty());
+                lines.extend(text::wrap(key, columns, ""));
+            }
+        }
+    }
+    lines
+}
+
 impl Keybindings {
     pub fn new(overrides: Overrides) -> Self {
         // The defaults name every action, those whose keys were removed too.
@@ -186,6 +202,7 @@ impl View for Keybindings {
             .saturating_sub(11 + footer.len() + sheet::group_count(&modes) * 2)
             .max(1)
             .min(self.entries.len());
+        let listed_footer = footer.len();
         if self.edit.is_some() {
             let format = "Format: key, ctrl+key, sequence (gg), or comma-separated (k, up)";
             footer = vec![Line::default()];
@@ -218,7 +235,7 @@ impl View for Keybindings {
             .iter()
             .map(|&index| {
                 (
-                    text::wrap(&keys[index], key_width.max(1), ""),
+                    wrap_keys(&keys[index], key_width.max(1)),
                     text::wrap(self.entries[index].help, room, ""),
                 )
             })
@@ -323,6 +340,11 @@ impl View for Keybindings {
                     .map(|line| Line::styled(line, Style::new().fg(theme::ERROR_TEXT))),
             );
         }
+        // On a low screen the reminder leaves its place to the field and why it was refused.
+        let seen = usize::from(widgets::dialog_room(canvas.area).height);
+        if self.error.is_some() && header.len() + focus.len() + footer.len() > seen {
+            footer = sheet::hints(&["<enter>: save", "esc: cancel"], width.max(1));
+        }
         if self.found.is_empty() {
             body.push(Line::styled("No matches", theme::dim()));
         }
@@ -330,7 +352,8 @@ impl View for Keybindings {
         let shown = lines(&wrapped[self.first..self.first + count]).max(1);
         body.extend(std::iter::repeat_n(
             Line::default(),
-            self.page.saturating_sub(shown + grown.get()),
+            self.page
+                .saturating_sub(shown + grown.get() + footer.len().saturating_sub(listed_footer)),
         ));
 
         let cursor = typed_at.get().filter(|_| self.error.is_none());

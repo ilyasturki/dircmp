@@ -246,11 +246,16 @@ fn the_dialog_edits_a_key_in_place_and_resets_it_keeping_the_search_and_the_line
     screen.wait_for("<enter>: run | e: edit | d: reset | q: close");
     screen.press("/panel\rj");
     screen.wait_until("the second match chosen", |shown| {
-        chosen(shown, "L  Focus right panel")
+        chosen(shown, "L  Focus right panel") && find(shown, "/panel (").is_some()
     });
 
+    let title = find(&screen.read(Clone::clone), "Keybindings").unwrap().0;
     screen.press("e");
-    screen.wait_for("Format: key, ctrl+key");
+    screen.wait_until("the box no taller, its empty lines taken", |shown| {
+        find(shown, "Format: key, ctrl+key").is_some()
+            && find(shown, "esc: cancel").is_some()
+            && find(shown, "Keybindings").is_some_and(|(row, _)| row == title)
+    });
     screen.press(&format!("{CLEAR}x, ctrl+l\r"));
     screen.wait_until("the new keys, marked, on the line still chosen", |shown| {
         chosen(shown, "x/Ctrl+l *Focus right panel")
@@ -304,6 +309,39 @@ fn a_key_that_cannot_be_read_is_refused_with_the_reason() {
     screen.press(ESCAPE);
     screen.wait_until("the list unchanged", |shown| {
         find(shown, "Unknown modifier").is_none() && chosen(shown, "H  Focus left panel")
+    });
+}
+
+#[test]
+fn a_low_terminal_shows_a_refused_key_under_the_field_it_was_typed_in() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(44, 12);
+    screen.wait_for("(empty)");
+
+    screen.press("?e");
+    screen.wait_for("esc: cancel");
+    screen.press(", zq\r");
+    screen.wait_until("the field and the reason", |shown| {
+        find(shown, "Focus left panel: H, zq").is_some()
+            && find(shown, "Sequences like \"zq\"").is_some()
+            && find(shown, "other keys").is_some()
+    });
+}
+
+#[test]
+fn a_long_list_of_keys_wraps_between_two_keys() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        "config/dircmp/keybindings.json",
+        r#"{ "focusLeft": ["x", "ctrl+l", "ctrl+g", "ctrl+o", "ctrl+p", "ctrl+n"] }"#,
+    );
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?");
+    screen.wait_until("whole keys on both lines", |shown| {
+        find(shown, "x/Ctrl+l/Ctrl+g/ *Focus left panel").is_some()
+            && find(shown, "Ctrl+o/Ctrl+p/").is_some()
     });
 }
 
