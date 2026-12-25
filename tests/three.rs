@@ -433,3 +433,18 @@ fn a_file_opens_at_its_first_difference_even_one_only_the_third_has() {
     screen.wait_for("hunk 1 of 2");
     screen.wait_for("line 2");
 }
+
+#[test]
+fn a_line_only_the_third_changes_is_not_called_just_identical_and_pairing_is_not_hinted() {
+    let sandbox = drifted();
+    let screen = open(&sandbox, 200);
+    wait_said(&screen, "quiet", "differs");
+    screen.wait_for("o: other folder");
+    assert!(!screen.text().contains("m: pair"), "{}", screen.text());
+
+    let narrow = open(&sandbox, 80);
+    wait_said(&narrow, "quiet", "differs");
+    narrow.press("Gk");
+
+    narrow.wait_for("panels identical · 2 B");
+}

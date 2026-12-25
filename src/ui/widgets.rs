@@ -185,7 +185,11 @@ pub fn hints(buffer: &mut Buffer, area: Rect, keymap: &Keymap, ids: &[&str], thi
     let ids: Vec<&str> = ids
         .iter()
         .copied()
-        .filter(|id| third || !THIRD_HINTS.contains(id))
+        // Pairing by hand is refused with three folders.
+        .filter(|&id| match third {
+            true => id != "markPair",
+            false => !THIRD_HINTS.contains(&id),
+        })
         .collect();
     for hint in keymap.hints(&ids) {
         let separator = if line.is_empty() { "" } else { " | " };

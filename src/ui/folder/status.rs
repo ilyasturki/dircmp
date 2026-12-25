@@ -84,6 +84,9 @@ impl Details {
             _ if comparison.is_only_third(id) => {
                 parts.push(vec![format!("only in {third}").into()]);
             }
+            Status::Identical if comparison.differences(id) > 0 => {
+                parts.push(vec!["panels identical".into()]);
+            }
             Status::Identical => parts.push(vec!["identical".into()]),
             Status::Only(side) => parts.push(vec![format!("only in {}", side.label()).into()]),
             Status::Modified if comparison.is_folder(id) => parts.push(vec![files(count).into()]),
