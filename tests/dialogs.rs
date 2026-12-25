@@ -372,13 +372,43 @@ fn a_long_list_of_keys_wraps_between_two_keys() {
 }
 
 #[test]
-fn enter_in_the_dialog_runs_the_chosen_action() {
+fn enter_runs_the_chosen_action_in_the_dialog_opened_with_the_question_mark() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(100, 30);
     screen.wait_for("(empty)");
 
     screen.press("?/preferences\r\r");
     screen.wait_for("Show help hints");
+}
+
+#[test]
+fn enter_changes_the_keys_in_the_dialog_opened_with_k() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("K/preferences\r");
+    screen.wait_for("<enter>: edit | d: reset | q: close");
+    screen.press("\r");
+    screen.wait_for("Format: key, ctrl+key");
+    assert!(!screen.text().contains("Show help hints"));
+}
+
+#[test]
+fn a_disabled_action_is_not_run_from_the_dialog() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        "config/dircmp/keybindings.json",
+        r#"{ "preferences": null }"#,
+    );
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+
+    screen.press("?/preferences\r\r");
+    screen.wait_for("Disabled: e gives it a key");
+    assert!(!screen.text().contains("Show help hints"));
+    screen.press("e");
+    screen.wait_for("Format: key, ctrl+key");
 }
 
 #[test]

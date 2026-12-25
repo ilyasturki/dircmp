@@ -12,6 +12,10 @@
     check           Silent comparison — useful in scripts/CI
     completions     Print shell completion script (bash, zsh, fish)
 
+  Keys in the TUI
+    ?                       List the keys: Enter runs the chosen action
+    K                       Same list, where Enter changes its keys
+
   Global Options
     -h, --help              Show this help message
     -v, --version           Show version number

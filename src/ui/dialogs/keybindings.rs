@@ -21,6 +21,8 @@ struct Entry {
 }
 
 pub struct Keybindings {
+    /// Opened as the help, where Enter runs the action instead of changing its keys.
+    runs: bool,
     entries: Vec<Entry>,
     overrides: Overrides,
     /// The entries the search left, kept through an edit so that no line moves.
@@ -57,7 +59,7 @@ fn wrap_keys(keys: &str, columns: usize) -> Vec<String> {
 }
 
 impl Keybindings {
-    pub fn new(overrides: Overrides) -> Self {
+    pub fn new(overrides: Overrides, runs: bool) -> Self {
         // The defaults name every action, those whose keys were removed too.
         let defaults = Keymap::new(&Overrides::default());
         let entries: Vec<Entry> = Mode::ALL
@@ -75,6 +77,7 @@ impl Keybindings {
             })
             .collect();
         Self {
+            runs,
             found: (0..entries.len()).collect(),
             entries,
             overrides,
@@ -107,6 +110,13 @@ impl Keybindings {
             .collect();
         self.query = query;
         (self.cursor, self.first) = (0, 0);
+    }
+
+    fn edit_chosen(&mut self, keymap: &Keymap) {
+        if let Some(entry) = self.chosen() {
+            let keys = self.bound(entry.id, keymap);
+            self.edit = Some(TextInput::new(keys.map(Binding::text).unwrap_or_default()));
+        }
     }
 
     fn save(&mut self, context: &mut Context) {
@@ -193,7 +203,10 @@ impl View for Keybindings {
         let listing: &[&str] = if self.search.is_some() {
             &["<enter>: done", "esc: clear"]
         } else {
-            &["<enter>: run", "e: edit", "d: reset", "q: close"]
+            match self.runs {
+                true => &["<enter>: run", "e: edit", "d: reset", "q: close"],
+                false => &["<enter>: edit", "d: reset", "q: close"],
+            }
         };
         let mut footer = sheet::hints(listing, width.max(1));
         let rows = usize::from(canvas.area.height);
@@ -427,6 +440,7 @@ impl View for Keybindings {
             }
             return;
         }
+        self.error = None;
         if let Some(motion) = sheet::motion(key, &mut self.pending_g) {
             self.cursor = sheet::moved(self.cursor, self.found.len(), motion, self.page);
             return;
@@ -434,17 +448,20 @@ impl View for Keybindings {
         match key.code {
             KeyCode::Esc | KeyCode::Char('?' | 'q') => context.push(Action::Close),
             KeyCode::Char('/') => self.search = Some(TextInput::new(&self.query)),
-            KeyCode::Enter => {
+            KeyCode::Enter if self.runs => {
                 if let Some(entry) = self.chosen() {
+                    // An action left without a key is not in the keymap.
+                    if context.shared.keymap.get(entry.id).is_none() {
+                        self.error = Some("Disabled: e gives it a key".to_owned());
+                        return;
+                    }
                     context.push(Action::Close);
                     context.push(Action::Command(entry.command));
                 }
             }
+            KeyCode::Enter => self.edit_chosen(&context.shared.keymap),
             KeyCode::Char('e') if key.modifiers.is_empty() => {
-                if let Some(entry) = self.chosen() {
-                    let keys = self.bound(entry.id, &context.shared.keymap);
-                    self.edit = Some(TextInput::new(keys.map(Binding::text).unwrap_or_default()));
-                }
+                self.edit_chosen(&context.shared.keymap);
             }
             KeyCode::Char('d') if key.modifiers.is_empty() => {
                 if let Some(id) = self.chosen().map(|entry| entry.id)

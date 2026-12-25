@@ -11,7 +11,7 @@
 
 ### Changed
 
-- `?` and `K` open the same keybindings dialog: it runs the chosen action with Enter, changes its keys with `e` and puts its default back with `d`
+- `?` and `K` open the same keybindings dialog. Enter runs the chosen action in the one opened with `?`, and changes its keys as before in the one opened with `K`; `e` changes them in both, `d` puts the default back, and an action left without a key is not run
 - The status bar no longer hints at `K`
 - Two identical files open on their text, with "identical" in the status bar, and stay there once the last hunk is copied
 

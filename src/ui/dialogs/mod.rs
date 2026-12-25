@@ -25,6 +25,7 @@ pub fn open(command: Command, shared: &Shared) -> Option<Box<dyn View>> {
         Command::OpenReleaseNotes => Box::new(release_notes::ReleaseNotes::default()),
         Command::OpenHelp | Command::OpenKeybindings => Box::new(keybindings::Keybindings::new(
             Overrides::load(&shared.paths),
+            command == Command::OpenHelp,
         )),
         Command::OpenPreferences => Box::new(preferences::Preferences::default()),
         Command::OpenIgnore => Box::new(ignore::IgnoreDialog::default()),
