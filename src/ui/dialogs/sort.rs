@@ -36,7 +36,9 @@ impl SortDialog {
         match MODES.get(self.cursor) {
             Some(&(mode, _)) if mode == shared.sort.mode => reverse(shared),
             Some(&(mode, _)) => shared.sort.mode = mode,
-            None => shared.save_config(|config| config.folders_first = !config.folders_first),
+            None => {
+                shared.save_config(|config| config.folders_first = !config.folders_first);
+            }
         }
     }
 }

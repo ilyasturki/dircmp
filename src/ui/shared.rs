@@ -255,7 +255,8 @@ impl Shared {
         }
     }
 
-    pub fn save_config(&mut self, change: impl FnOnce(&mut Config)) {
+    /// False: it could not be written, which a message says.
+    pub fn save_config(&mut self, change: impl FnOnce(&mut Config)) -> bool {
         let before = self.config.clone();
         change(&mut self.config);
         self.dates = DateFormat::new(self.config.date_locale.as_deref());
@@ -267,9 +268,10 @@ impl Shared {
             Arc::make_mut(comparison).set_compare_dates(self.config.compare_dates);
         }
         self.edited = true;
-        if let Err(error) = self.config.save(&self.paths) {
-            self.show_toast(format!("Failed to save preferences: {error}"));
-        }
+        self.config
+            .save(&self.paths)
+            .inspect_err(|error| self.show_toast(format!("Failed to save preferences: {error}")))
+            .is_ok()
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {

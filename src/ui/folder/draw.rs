@@ -51,6 +51,8 @@ impl FolderScreen {
             }
         };
 
+        self.columns = usize::from(widgets::halves(panels)[0].width.saturating_sub(2));
+
         if let Some(error) = &shared.error {
             let message = format!("Error: {}", text::escape(error));
             let lines = text::wrap(&message, usize::from(area.width), "");
@@ -414,17 +416,25 @@ enum Details {
 impl Details {
     // The panel's width alone decides: a name coming into view moves nothing.
     fn fitting(columns: usize, shared: &Shared) -> Self {
-        // Every date pattern pads its numbers: all dates are as wide.
-        let date = text::width(&shared.dates.format(0));
         let names = columns.saturating_sub(ICON + SIZE + 1);
-        if shared.config.show_dates && names >= NAMES_BESIDE_DATE + 2 + date {
-            Self::Date(date)
+        if shared.config.show_dates && dates_fit(columns, shared) {
+            Self::Date(date_width(shared))
         } else if names >= NAMES_BESIDE_SIZE {
             Self::Size
         } else {
             Self::None
         }
     }
+}
+
+// Every date pattern pads its numbers: all dates are as wide.
+fn date_width(shared: &Shared) -> usize {
+    text::width(&shared.dates.format(0))
+}
+
+/// Whether a panel `columns` wide has room for the date column.
+pub(super) fn dates_fit(columns: usize, shared: &Shared) -> bool {
+    columns.saturating_sub(ICON + SIZE + 1) >= NAMES_BESIDE_DATE + 2 + date_width(shared)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

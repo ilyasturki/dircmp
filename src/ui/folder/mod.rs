@@ -28,6 +28,8 @@ pub struct FolderScreen {
     search: Option<TextInput>,
     query: String,
     mark: Option<Mark>,
+    // Inside the wider panel, as last drawn.
+    columns: usize,
 }
 
 /// The one-sided entry waiting to be paired with one of the other side.
@@ -140,22 +142,24 @@ impl View for FolderScreen {
                 shared.rescan();
             }
             Command::ToggleCompareDates => {
-                shared.save_config(|config| config.compare_dates = !config.compare_dates);
-                let state = if shared.config.compare_dates {
-                    "on"
-                } else {
-                    "off"
-                };
-                shared.show_toast(format!("Compare dates: {state}"));
+                if shared.save_config(|config| config.compare_dates = !config.compare_dates) {
+                    let state = if shared.config.compare_dates {
+                        "on"
+                    } else {
+                        "off"
+                    };
+                    shared.show_toast(format!("Compare dates: {state}"));
+                }
             }
             Command::ToggleShowDates => {
-                shared.save_config(|config| config.show_dates = !config.show_dates);
-                let state = if shared.config.show_dates {
-                    "on"
-                } else {
-                    "off"
-                };
-                shared.show_toast(format!("Show dates: {state}"));
+                if shared.save_config(|config| config.show_dates = !config.show_dates) {
+                    let state = match shared.config.show_dates {
+                        false => "off",
+                        true if draw::dates_fit(self.columns, shared) => "on",
+                        true => "on, no room",
+                    };
+                    shared.show_toast(format!("Show dates: {state}"));
+                }
             }
             Command::ToggleSortDirection => {
                 shared.sort.direction = match shared.sort.direction {

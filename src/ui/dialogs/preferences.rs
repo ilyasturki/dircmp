@@ -248,11 +248,13 @@ impl View for Preferences {
             KeyCode::Char('d') if field.modified(&shared.config) => {
                 shared.save_config(|config| field.reset(config));
             }
-            KeyCode::Enter | KeyCode::Char(' ') if flag => shared.save_config(|config| {
-                if let Some(flag) = field.flag(config) {
-                    *flag = !*flag;
-                }
-            }),
+            KeyCode::Enter | KeyCode::Char(' ') if flag => {
+                shared.save_config(|config| {
+                    if let Some(flag) = field.flag(config) {
+                        *flag = !*flag;
+                    }
+                });
+            }
             KeyCode::Enter => {
                 let text = field
                     .text(&mut shared.config.clone())

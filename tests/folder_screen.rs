@@ -488,3 +488,50 @@ fn z_shift_d_hides_the_date_column_until_it_is_pressed_again() {
     });
     assert!(!saved().contains("\"showDates\": false"), "{}", saved());
 }
+
+#[test]
+fn z_shift_d_on_a_panel_too_narrow_for_dates_says_there_is_no_room() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/dated.txt", "same\n");
+    sandbox.write("right/dated.txt", "same\n");
+    let screen = sandbox.open(80, 24);
+    screen.wait_for("dated.txt");
+
+    screen.press("zD");
+    screen.wait_for("Show dates: off");
+    screen.press("zD");
+    screen.wait_for("Show dates: on, no room");
+    screen.resize(120, 24);
+    screen.press("zDzD");
+    screen.wait_until("plain on, the column there", |shown| {
+        let text = shown.contents();
+        text.contains("Show dates: on") && !text.contains("no room")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_date_key_whose_setting_cannot_be_saved_says_the_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.write("config/dircmp/config.json", "{}");
+    sandbox.write("left/dated.txt", "same\n");
+    sandbox.write("right/dated.txt", "same\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("dated.txt");
+
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    let file = sandbox.path("config/dircmp/config.json");
+    std::fs::set_permissions(&file, mode(0o400)).unwrap();
+    for (key, state) in [("zD", "Show dates:"), ("zd", "Compare dates:")] {
+        screen.press(key);
+        screen.wait_until(state, |shown| {
+            let text = shown.contents();
+            text.contains("Failed to save preferences") && !text.contains(state)
+        });
+        screen.wait_until("the failure gone", |shown| {
+            !shown.contents().contains("Failed to save")
+        });
+    }
+}
