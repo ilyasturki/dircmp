@@ -89,7 +89,12 @@ impl Margin {
                 pending.push(child);
             }
             let has_errors = Side::ALL.map(|side| shown.error(visit.id, side).is_some());
-            let Some(folder) = visit.third.filter(|_| !has_errors.contains(&true)) else {
+            // A file facing a folder of the third holds none of that folder's content.
+            let can_hold = shown.entries(visit.id).first().is_none() || shown.is_folder(visit.id);
+            let Some(folder) = visit
+                .third
+                .filter(|_| can_hold && !has_errors.contains(&true))
+            else {
                 continue;
             };
             let tree = margin.tree().clone();

@@ -1,3 +1,13 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dircmp::engine::{
+    Matcher, Request, ScanOptions, Task, exchange, read_third, refresh_paths, run,
+};
+use dircmp::model::{CompareOptions, Comparison, Margin, Root, Stale, Status};
+use dircmp::side::Sides;
+
 use crate::support::{Sandbox, Screen, find};
 
 const NAMES: [&str; 3] = ["laptop", "desktop", "server"];
@@ -329,6 +339,67 @@ fn comparing_dates_holds_for_the_third_folder_too() {
     wait_said(&screen, "conf", "differs");
     screen.press("zd");
     screen.wait_for("[0 diffs]");
+}
+
+#[test]
+fn a_swap_reads_what_the_third_folder_had_not_taken_in_yet() {
+    let sandbox = Sandbox::new();
+    write(&sandbox, "conf", [Some("1\n"); 3]);
+    let root = |name: &str| {
+        Arc::new(Root {
+            path: sandbox.path(name),
+            ..Root::default()
+        })
+    };
+    let request = |right: &str| Request {
+        roots: Sides::new(root("laptop"), root(right)),
+        scan: ScanOptions {
+            ignore: Arc::new(Matcher::none()),
+            follow_links: false,
+        },
+        pairs: Vec::new(),
+        compare: CompareOptions {
+            dates: false,
+            contents: true,
+        },
+    };
+    let (task, none) = (Task::default(), BTreeSet::new());
+    let pair = request("desktop");
+    let shown = run(&pair, &task).unwrap();
+    let beside = read_third(&shown, &root("server"), &pair, &task).unwrap();
+    let shown = Margin::around(Arc::new(shown), beside, Stale::NONE);
+    sandbox.write("laptop/conf", "22\n");
+    let changed = BTreeSet::from([PathBuf::from("conf")]);
+    let shown = refresh_paths(&shown, &pair, &changed, &task).unwrap();
+
+    let margin = shown.margin().unwrap();
+    let swapped = exchange(margin, &request("server"), &none, &task).unwrap();
+
+    let conf = swapped.children(Comparison::ROOT)[0];
+    assert_eq!(swapped.status(conf), Status::Modified);
+}
+
+#[test]
+fn a_third_folder_facing_a_file_is_one_difference() {
+    let sandbox = Sandbox::new();
+    write(&sandbox, "conf", [Some("1\n"), Some("two\n"), None]);
+    for name in ["a", "b", "c"] {
+        sandbox.write(&format!("server/conf/{name}"), "1\n");
+    }
+    let screen = sandbox.open_with(&NAMES, 120, 14);
+    wait_said(&screen, "conf", "differs");
+    screen.wait_for("[1 diff]");
+}
+
+#[test]
+fn folders_of_one_name_are_told_apart_by_as_much_of_their_path_as_it_takes() {
+    let sandbox = Sandbox::new();
+    let folders = NAMES.map(|name| format!("{name}/.config/app"));
+    for folder in &folders {
+        sandbox.write(&format!("{folder}/conf"), "1\n");
+    }
+    let screen = sandbox.open_with(&folders.each_ref().map(String::as_str), 120, 14);
+    screen.wait_for("┏ server/.config");
 }
 
 #[test]

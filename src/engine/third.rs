@@ -93,13 +93,26 @@ fn refresh_each(
     Ok(true)
 }
 
-pub fn exchange(margin: &Margin, stale: Stale) -> Comparison {
+// `request` names the pair to be shown, with the third in the right panel.
+pub fn exchange(
+    margin: &Margin,
+    request: &Request,
+    queued: &BTreeSet<PathBuf>,
+    task: &Task,
+) -> Result<Comparison, Stop> {
+    let none = BTreeSet::new();
+    let (late, stale) = match margin.stale() {
+        Stale::All => (&none, Stale::All),
+        Stale::Paths(late) => (late, Stale::Paths(late | queued)),
+    };
     let [left, right] = margin.apart().clone().into_array();
     let mut right = Comparison::clone(&right);
     right.swap_sides();
-    Margin::around(
+    let shown = Margin::around(
         left,
         Sides::new(margin.plain().clone(), Arc::new(right)),
         stale,
-    )
+    );
+    // The panels take over the third's comparison, which has not read the late paths.
+    refresh_paths(&shown, request, late, task)
 }

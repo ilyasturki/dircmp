@@ -73,15 +73,18 @@ impl Shared {
     }
 
     pub fn exchange(&mut self) {
-        let has_margin = self
+        let unread = self
             .comparison
             .as_ref()
-            .is_some_and(|comparison| comparison.margin().is_some());
+            .and_then(|comparison| comparison.margin())
+            .map(|margin| *margin.stale() == Stale::All);
         let Some(third) = &mut self.third else {
             return self.show_toast("There is no other folder: dircmp takes a third one");
         };
-        if has_margin && third.error.is_none() {
-            third.scans_after |= self.scan.take().is_some();
+        if let Some(unread) = unread
+            && third.error.is_none()
+        {
+            third.scans_after |= self.scan.take().is_some() || unread;
             return third.exchange_first();
         }
         let message = match (&third.error, third.root.clone()) {
@@ -109,22 +112,19 @@ impl Shared {
         if let Some(label) = &root.label {
             return text::escape(label).into_owned();
         }
-        let all = [self.root(Side::Left), self.root(Side::Right)];
-        let is_shared = all
+        let others: Vec<&Path> = [self.root(Side::Left), self.root(Side::Right)]
             .into_iter()
             .chain(self.third())
-            .filter(|other| {
-                other.label.is_none() && other.path.file_name() == root.path.file_name()
-            })
-            .count()
-            > 1;
-        let name = match (root.path.file_name(), root.path.parent()) {
-            (Some(name), Some(above)) if is_shared => {
-                Path::new(above.file_name().unwrap_or_default()).join(name)
-            }
-            (Some(name), _) => name.into(),
-            (None, _) => root.path.clone(),
-        };
+            .filter(|other| other.label.is_none() && other.path != root.path)
+            .map(|other| other.path.as_path())
+            .collect();
+        let name = root
+            .path
+            .ancestors()
+            .skip(1)
+            .filter_map(|above| root.path.strip_prefix(above).ok())
+            .find(|end| !others.iter().any(|other| other.ends_with(end)))
+            .unwrap_or(&root.path);
         text::name(name.as_os_str())
     }
 
@@ -284,8 +284,8 @@ impl Shared {
         let running = step.map(|step| {
             let work = step.clone();
             let job = self.jobs.start({
-                let (shown, request) = (shown.clone(), request.clone());
-                move |task| work.run(&shown, &request, &queued, task)
+                let (shown, request, root) = (shown.clone(), request.clone(), root.clone());
+                move |task| work.run(&shown, &request, &root, &queued, task)
             });
             (step, job)
         });
@@ -308,6 +308,7 @@ impl Step {
         self,
         shown: &Comparison,
         request: &Request,
+        third: &Arc<Root>,
         queued: &BTreeSet<PathBuf>,
         task: &Task,
     ) -> Result<Comparison, Stop> {
@@ -321,11 +322,9 @@ impl Step {
                 Ok(Margin::around(plain, beside, Stale::Paths(late)))
             }
             (Step::Exchange, Some(margin)) => {
-                let stale = match margin.stale() {
-                    Stale::All => Stale::All,
-                    Stale::Paths(late) => Stale::Paths(late | queued),
-                };
-                Ok(engine::exchange(margin, stale))
+                let mut request = request.clone();
+                request.roots[Side::Right] = third.clone();
+                engine::exchange(margin, &request, queued, task)
             }
             (Step::Exchange, None) => Err(Stop::Cancelled),
         }
