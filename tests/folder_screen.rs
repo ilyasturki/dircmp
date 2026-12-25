@@ -502,6 +502,8 @@ fn z_shift_d_on_a_panel_too_narrow_for_dates_says_there_is_no_room() {
     screen.press("zD");
     screen.wait_for("Show dates: on, no room");
     screen.resize(120, 24);
+    // Only the wider screen has room for this hint: the new size is drawn.
+    screen.wait_for("e: edit");
     screen.press("zDzD");
     screen.wait_until("plain on, the column there", |shown| {
         let text = shown.contents();
