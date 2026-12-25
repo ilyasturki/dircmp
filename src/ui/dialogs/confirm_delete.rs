@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use super::sheet::{self, Sheet, Shown};
 use crate::engine::Operation;
 use crate::model::Kind;
+use crate::settings::held_ctrl;
 use crate::side::Side;
 use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
@@ -146,6 +147,13 @@ impl View for ConfirmDelete {
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        // Esc typed fast before a key reaches us as that key with Alt: it must refuse.
+        let Some(ctrl) = held_ctrl(key) else {
+            return context.push(Action::Close);
+        };
+        if ctrl {
+            return;
+        }
         match key.code {
             KeyCode::Char('y') if self.asked => self.confirm(context),
             KeyCode::Esc | KeyCode::Char('n' | 'q') => context.push(Action::Close),

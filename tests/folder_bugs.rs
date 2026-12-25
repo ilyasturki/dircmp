@@ -839,3 +839,34 @@ fn the_actions_menu_leaves_the_other_files_alone_once_its_own_has_left_the_list(
     wait_gone(&screen, "Copy to right");
     assert_eq!(read(&sandbox, "right/beta"), "right\n");
 }
+
+#[test]
+fn escape_typed_fast_before_a_key_and_control_chords_confirm_nothing() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/kept", "kept\n");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("kept");
+
+    // Escape then Enter or a letter, typed fast, reach the app as that key with Alt.
+    for typed in [format!("{ESC}y"), format!("{ESC}{ENTER}")] {
+        screen.press("d");
+        screen.wait_for("Confirm (y)");
+        screen.press("k");
+        screen.press(&typed);
+        wait_gone(&screen, "Confirm (y)");
+    }
+    screen.press("d");
+    screen.wait_for("Confirm (y)");
+    screen.press("\x19");
+    screen.press("n");
+    wait_gone(&screen, "Confirm (y)");
+
+    screen.press(".");
+    screen.wait_for("Copy to right");
+    screen.press(&format!("{ESC}{ENTER}"));
+    wait_gone(&screen, "Copy to right");
+
+    rescan(&screen);
+    assert_eq!(read(&sandbox, "left/kept"), "kept\n");
+    assert!(!sandbox.path("right/kept").exists());
+}

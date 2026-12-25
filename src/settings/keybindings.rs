@@ -153,7 +153,7 @@ impl Pattern {
 }
 
 /// Whether Ctrl is held, or `None` for a chord with Alt, which no shortcut has.
-pub(super) fn held_ctrl(key: KeyEvent) -> Option<bool> {
+pub(crate) fn held_ctrl(key: KeyEvent) -> Option<bool> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.modifiers.contains(KeyModifiers::ALT) {
         // AltGr reaches Windows as Ctrl with Alt.

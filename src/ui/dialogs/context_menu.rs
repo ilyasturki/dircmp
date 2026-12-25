@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use super::sheet::{self, Sheet};
 use crate::command::Command;
 use crate::model::{Comparison, Kind, NodeId, Status};
-use crate::settings::{Keymap, Mode, ShortcutReader};
+use crate::settings::{Keymap, Mode, ShortcutReader, held_ctrl};
 use crate::side::Side;
 use crate::ui::{Action, Canvas, Context, Shared, View};
 use crate::{text, theme};
@@ -156,9 +156,13 @@ impl View for ContextMenu {
     }
 
     fn key(&mut self, key: KeyEvent, context: &mut Context) {
+        // Esc typed fast before a key reaches us as that key with Alt: it must refuse.
+        let Some(ctrl) = held_ctrl(key) else {
+            return context.push(Action::Close);
+        };
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | '.') => return context.push(Action::Close),
-            KeyCode::Enter => {
+            KeyCode::Enter if !ctrl => {
                 if let Some(item) = self.items.get(self.cursor) {
                     self.run(item.command, context);
                 }
