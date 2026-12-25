@@ -37,14 +37,14 @@ fn intercept(sandbox: &mut Sandbox) {
     sandbox.set("LD_PRELOAD", library.to_str().unwrap());
 }
 
-fn pause_at(sandbox: &mut Sandbox, copied: &str) {
+pub(crate) fn pause_at(sandbox: &mut Sandbox, copied: &str) {
     intercept(sandbox);
     let flag = sandbox.path("pause");
     sandbox.set("PAUSE_AT", copied);
     sandbox.set("PAUSE_FLAG", flag.to_str().unwrap());
 }
 
-fn wait_for_the_pause(sandbox: &Sandbox, screen: &Screen) {
+pub(crate) fn wait_for_the_pause(sandbox: &Sandbox, screen: &Screen) {
     let reached = sandbox.path("pause.reached");
     screen.wait_on("the copy to pause", || reached.exists());
 }

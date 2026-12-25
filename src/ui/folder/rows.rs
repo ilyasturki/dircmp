@@ -119,6 +119,16 @@ impl Rows {
         self.show_cursor();
     }
 
+    pub fn focus(&mut self, id: NodeId) -> bool {
+        let Some(index) = self.list.iter().position(|row| row.id == id) else {
+            return false;
+        };
+        self.leave_target();
+        self.cursor = index;
+        self.show_cursor();
+        true
+    }
+
     pub fn scroll(&mut self, down: bool) {
         self.leave_target();
         self.offset = if down {

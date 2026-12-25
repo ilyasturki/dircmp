@@ -108,6 +108,11 @@ impl View for FolderScreen {
         self.sync(shared);
     }
 
+    fn focus(&mut self, node: NodeId, shared: &Shared) -> bool {
+        self.sync(shared);
+        self.rows.focus(node)
+    }
+
     fn command(&mut self, command: Command, context: &mut Context) {
         self.sync(context.shared);
         let focused = self

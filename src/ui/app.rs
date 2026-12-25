@@ -280,6 +280,30 @@ impl App {
                     );
                 }
             }
+            Action::CommandOn {
+                command,
+                node,
+                name,
+                offered,
+            } => {
+                if let Some(view) = self.views.last_mut() {
+                    if !node.is_some_and(|node| view.focus(node, &self.shared)) {
+                        self.shared
+                            .show_toast(format!("{name} is no longer in the list"));
+                    } else if !offered {
+                        self.shared
+                            .show_toast(format!("{name} has changed since the menu opened"));
+                    } else {
+                        view.command(
+                            command,
+                            &mut Context {
+                                shared: &mut self.shared,
+                                actions: &mut self.actions,
+                            },
+                        );
+                    }
+                }
+            }
             Action::Run(mut program) => {
                 self.run(&mut program, terminal)?;
             }

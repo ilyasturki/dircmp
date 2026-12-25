@@ -39,6 +39,7 @@
 - The last line is compared truthfully: a difference in the last newline is no longer hidden or called identical, and identical last lines are no longer shown as different
 - On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do
 - Under a filter, a copied file that leaves the list no longer sends the cursor to its parent folder, where the next `>` copied the whole folder
+- The actions menu acts on the entry in its title, even if the list changed while it was open, and says so if that entry has left the list
 
 ## [1.6.0] - 2026-12-24
 

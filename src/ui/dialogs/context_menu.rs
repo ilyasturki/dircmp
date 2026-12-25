@@ -8,7 +8,7 @@ use crate::command::Command;
 use crate::model::{Comparison, Kind, NodeId, Status};
 use crate::settings::{Keymap, Mode, ShortcutReader};
 use crate::side::Side;
-use crate::ui::{Action, Canvas, Context, View};
+use crate::ui::{Action, Canvas, Context, Shared, View};
 use crate::{text, theme};
 
 struct Item {
@@ -19,6 +19,8 @@ struct Item {
 
 pub struct ContextMenu {
     title: String,
+    node: Option<NodeId>,
+    side: Side,
     items: Vec<Item>,
     cursor: usize,
     offset: usize,
@@ -28,50 +30,6 @@ pub struct ContextMenu {
 
 impl ContextMenu {
     pub fn new(comparison: &Comparison, id: NodeId, side: Side) -> Self {
-        let status = comparison.status(id);
-        let kind = comparison.kind(id);
-        let one_sided = matches!(status, Status::Only(_));
-        let mut items = Vec::new();
-        let mut add = |label: String, shortcut, command| {
-            items.push(Item {
-                label,
-                shortcut,
-                command,
-            });
-        };
-        if kind == Kind::Folder {
-            add("Expand / Collapse".into(), "expandOrOpen", Command::Enter);
-        } else if !one_sided {
-            add("Open diff".into(), "openDiff", Command::OpenFile);
-        }
-        for (to, shortcut) in [(Side::Right, "copyToRight"), (Side::Left, "copyToLeft")] {
-            if status == Status::Modified || status == Status::Only(to.other()) {
-                add(
-                    format!("Copy to {}", to.label()),
-                    shortcut,
-                    Command::CopyTo(to),
-                );
-            }
-        }
-        if one_sided && matches!(kind, Kind::File | Kind::Folder) {
-            let label = if kind == Kind::Folder {
-                "Pair directory"
-            } else {
-                "Pair file (compare)"
-            };
-            add(label.into(), "markPair", Command::MarkPair);
-        }
-        if comparison.is_paired(id) {
-            add("Unpair directory".into(), "unpair", Command::Unpair);
-        }
-        if comparison.entry(id, side).is_some() {
-            add(
-                format!("Delete from {}", side.label()),
-                "delete",
-                Command::Delete,
-            );
-        }
-
         let shown = if comparison.entry(id, Side::Left).is_some() {
             Side::Left
         } else {
@@ -80,7 +38,9 @@ impl ContextMenu {
         let path = comparison.relative_path(id, shown);
         Self {
             title: text::escape(&path.to_string_lossy()).into_owned(),
-            items,
+            node: Some(id),
+            side,
+            items: items(comparison, id, side),
             cursor: 0,
             offset: 0,
             pending_g: false,
@@ -89,9 +49,69 @@ impl ContextMenu {
     }
 
     fn run(&self, command: Command, context: &mut Context) {
+        let offered = self
+            .node
+            .zip(context.shared.comparison.as_ref())
+            .is_some_and(|(id, comparison)| {
+                items(comparison, id, self.side)
+                    .iter()
+                    .any(|item| item.command == command)
+            });
         context.push(Action::Close);
-        context.push(Action::Command(command));
+        context.push(Action::CommandOn {
+            command,
+            node: self.node,
+            name: self.title.clone(),
+            offered,
+        });
     }
+}
+
+fn items(comparison: &Comparison, id: NodeId, side: Side) -> Vec<Item> {
+    let status = comparison.status(id);
+    let kind = comparison.kind(id);
+    let one_sided = matches!(status, Status::Only(_));
+    let mut items = Vec::new();
+    let mut add = |label: String, shortcut, command| {
+        items.push(Item {
+            label,
+            shortcut,
+            command,
+        });
+    };
+    if kind == Kind::Folder {
+        add("Expand / Collapse".into(), "expandOrOpen", Command::Enter);
+    } else if !one_sided {
+        add("Open diff".into(), "openDiff", Command::OpenFile);
+    }
+    for (to, shortcut) in [(Side::Right, "copyToRight"), (Side::Left, "copyToLeft")] {
+        if status == Status::Modified || status == Status::Only(to.other()) {
+            add(
+                format!("Copy to {}", to.label()),
+                shortcut,
+                Command::CopyTo(to),
+            );
+        }
+    }
+    if one_sided && matches!(kind, Kind::File | Kind::Folder) {
+        let label = if kind == Kind::Folder {
+            "Pair directory"
+        } else {
+            "Pair file (compare)"
+        };
+        add(label.into(), "markPair", Command::MarkPair);
+    }
+    if comparison.is_paired(id) {
+        add("Unpair directory".into(), "unpair", Command::Unpair);
+    }
+    if comparison.entry(id, side).is_some() {
+        add(
+            format!("Delete from {}", side.label()),
+            "delete",
+            Command::Delete,
+        );
+    }
+    items
 }
 
 fn first_key(keymap: &Keymap, id: &str) -> String {
@@ -103,6 +123,10 @@ fn first_key(keymap: &Keymap, id: &str) -> String {
 }
 
 impl View for ContextMenu {
+    fn comparison_changed(&mut self, moved: &dyn Fn(NodeId) -> Option<NodeId>, _shared: &Shared) {
+        self.node = self.node.and_then(moved);
+    }
+
     fn draw(&mut self, canvas: &mut Canvas) {
         let body = if self.items.is_empty() {
             vec![Line::styled("No actions available", theme::dim())]

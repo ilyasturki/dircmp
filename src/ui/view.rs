@@ -15,6 +15,13 @@ pub enum Action {
     Close,
     Quit,
     Command(Command),
+    // Chosen for one entry, `name`: never run on whatever took its place.
+    CommandOn {
+        command: Command,
+        node: Option<NodeId>,
+        name: String,
+        offered: bool,
+    },
     Run(Program),
     Edit {
         program: Program,
@@ -49,6 +56,11 @@ pub trait View {
     }
 
     fn command(&mut self, _command: Command, _context: &mut Context) {}
+
+    // Puts the cursor on `node`, if it is listed.
+    fn focus(&mut self, _node: NodeId, _shared: &Shared) -> bool {
+        false
+    }
 
     // True: the key is used up before any shortcut reads it.
     fn intercept(&mut self, _key: KeyEvent) -> bool {

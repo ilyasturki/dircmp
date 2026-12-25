@@ -817,3 +817,25 @@ fn under_a_filter_each_copy_leaves_the_cursor_on_the_next_file() {
     assert_eq!(read(&sandbox, "right/d/beta"), "changed on the left\n");
     assert_eq!(read(&sandbox, "right/omega"), "right\n");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_actions_menu_leaves_the_other_files_alone_once_its_own_has_left_the_list() {
+    let mut sandbox = Sandbox::new();
+    crate::trash::pause_at(&mut sandbox, "/alpha");
+    sandbox.write("left/aa/alpha", "only on the left\n");
+    let screen = only_differences(&sandbox, &["beta"]);
+    wait_selected(&screen, "aa/");
+    screen.press(">");
+    crate::trash::wait_for_the_pause(&sandbox, &screen);
+    screen.press(".");
+    screen.wait_for("Copy to right");
+    sandbox.write("pause.go", "");
+    screen.wait_for("[1 diff]");
+
+    screen.press(">");
+
+    screen.wait_for("aa is no longer in the list");
+    wait_gone(&screen, "Copy to right");
+    assert_eq!(read(&sandbox, "right/beta"), "right\n");
+}
