@@ -996,6 +996,71 @@ fn a_change_of_the_same_size_a_second_later_is_seen() {
 }
 
 #[test]
+fn an_undo_is_refused_for_a_change_but_not_for_the_date_a_server_gave() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    for server in ["sftp", "webdav"] {
+        let mut sandbox = remote();
+        let _served = serve(&mut sandbox, server);
+        let editor = sandbox.script("editor", "echo mine >> \"$1\"");
+        sandbox.set("EDITOR", editor.to_str().unwrap());
+        sandbox.write("left/p/a", "copied\n");
+        let changed = sandbox.path("right/p/changed");
+        let set_date = |date| {
+            let file = fs::File::options().write(true).open(&changed).unwrap();
+            file.set_modified(date).unwrap();
+        };
+        set_date(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        let edited = "1\n3\nmine\n";
+        let log = sandbox.path("log");
+        sandbox.set("RCLONE_LOG_LEVEL", "INFO");
+        sandbox.set("RCLONE_LOG_FILE", log.to_str().unwrap());
+        // The server holds a file a little before rclone is done with it.
+        let has_sent = |sandbox: &Sandbox, content: &str| {
+            let log = fs::read_to_string(&log).unwrap();
+            let last = log.lines().rfind(|line| line.contains(": changed: "));
+            holds(sandbox, "right/p/changed", content)
+                && last.is_some_and(|line| line.contains("upload succeeded"))
+        };
+        let mut screen = sandbox.open_with(&["left/p", "s:right/p"], 200, 24);
+        screen.wait_for("[2 diffs]");
+        screen.press(">");
+        screen.wait_for("[1 diff]");
+        screen.press("j\te");
+        screen.wait_on("the uploads", || {
+            holds(&sandbox, "right/p/a", "copied\n") && has_sent(&sandbox, edited)
+        });
+        screen.press("u");
+        screen.wait_for("Undone: s:right/p/changed");
+        screen.press("U");
+        screen.wait_for("Redone: s:right/p/changed");
+        screen.press("u");
+        screen.wait_for("Undone: s:right/p/changed");
+        screen.press("u");
+        screen.wait_for("Undone: s:right/p/a");
+        screen.wait_on("the uploads", || {
+            !sandbox.path("right/p/a").exists() && has_sent(&sandbox, "1\n3\n")
+        });
+        screen.press("je");
+        screen.wait_on("the upload", || has_sent(&sandbox, edited));
+
+        let sent = fs::metadata(&changed).unwrap().modified().unwrap();
+        fs::write(&changed, "7\n7\nmine\n").unwrap();
+        set_date(sent + Duration::from_secs(1));
+        screen.press("u");
+        screen.wait_for("Not undone. It changed since: s:right/p/changed");
+        screen.press("q");
+        screen.wait_exit();
+        assert!(
+            holds(&sandbox, "right/p/changed", "7\n7\nmine\n"),
+            "{server}"
+        );
+    }
+}
+
+#[test]
 fn a_file_just_sent_is_not_taken_for_a_change() {
     if !can_mount() {
         return;

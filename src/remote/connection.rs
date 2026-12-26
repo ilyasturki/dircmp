@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::mount::is_mounted;
 use super::uploads::Uploads;
-use crate::engine::Stop;
+use crate::engine::{Stop, milliseconds};
 use crate::text;
 
 // How long what a mount shows is trusted while a long operation goes on.
@@ -107,6 +108,8 @@ pub(super) struct Connection {
     has_floating_dates: AtomicBool,
     // Below the mount point, folders for all there is in them.
     sent: Mutex<BTreeSet<PathBuf>>,
+    // The content each file was sent with, by its path and the date it was seen with then.
+    contents: Mutex<HashMap<(PathBuf, i64), u64>>,
     renewed: Mutex<Instant>,
 }
 
@@ -126,6 +129,7 @@ impl Connection {
             server,
             has_floating_dates: AtomicBool::new(false),
             sent: Mutex::default(),
+            contents: Mutex::default(),
             renewed: Mutex::new(Instant::now()),
         });
         lock(&OPEN).push(Arc::clone(&connection));
@@ -199,6 +203,26 @@ impl Connection {
         Ok(())
     }
 
+    fn remember_contents(&self, path: &Path) {
+        let mut pending = vec![path.to_owned()];
+        while let Some(path) = pending.pop() {
+            let Ok(found) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if found.is_dir() {
+                let items = fs::read_dir(&path).into_iter().flatten().flatten();
+                pending.extend(items.map(|item| item.path()));
+            } else if let (Ok(modified), Ok(content)) = (found.modified(), digest(&path)) {
+                lock(&self.contents).insert((path, milliseconds(modified)), content);
+            }
+        }
+    }
+
+    fn holds_what_was_sent(&self, path: &Path, shown: i64) -> bool {
+        let sent = lock(&self.contents).get(&(path.to_owned(), shown)).copied();
+        sent.is_some_and(|sent| digest(path).is_ok_and(|now| now == sent))
+    }
+
     fn below<'a>(&self, path: &'a Path) -> Option<&'a Path> {
         path.strip_prefix(&self.point).ok()
     }
@@ -255,6 +279,9 @@ pub(crate) fn mark_sent(path: &Path) {
         && let Some(below) = connection.below(path)
     {
         lock(&connection.sent).insert(below.to_owned());
+        if connection.server.keeps_dates {
+            connection.remember_contents(path);
+        }
     }
 }
 
@@ -266,9 +293,9 @@ pub(crate) fn same_date(path: &Path, shown: i64, now: i64) -> bool {
     let Some(connection) = find(path) else {
         return false;
     };
-    // rclone rounds the date of a file it sends to what the server keeps, before showing it.
+    // Once a file is sent, rclone may show another date than before, even the replaced file's.
     if connection.server.keeps_dates {
-        return false;
+        return connection.holds_what_was_sent(path, shown);
     }
     // rclone lists these to the second only.
     shown == now - now.rem_euclid(1_000)
@@ -285,6 +312,20 @@ pub(super) fn judge_dates(root: &Path, has_present_date: bool) {
         && has_present_date
     {
         connection.has_floating_dates.store(true, Ordering::Relaxed);
+    }
+}
+
+fn digest(path: &Path) -> io::Result<u64> {
+    let mut file = BufReader::with_capacity(1 << 20, fs::File::open(path)?);
+    let mut digest = DefaultHasher::new();
+    loop {
+        let read = file.fill_buf()?;
+        if read.is_empty() {
+            return Ok(digest.finish());
+        }
+        digest.write(read);
+        let length = read.len();
+        file.consume(length);
     }
 }
 
