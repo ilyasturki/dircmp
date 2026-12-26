@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
-const NEXT_KEY: Duration = Duration::from_millis(1);
+// The console may hand over the first characters of a paste some milliseconds before the rest.
+const NEXT_KEY: Duration = Duration::from_millis(15);
+const NEXT_REPEAT: Duration = Duration::from_millis(1);
 // A long paste comes in pieces, whose last one may be as short as a shortcut.
 const NEXT_PIECE: Duration = Duration::from_millis(30);
 const FASTEST_KEY: Duration = Duration::from_millis(30);
@@ -24,9 +26,12 @@ pub(super) fn gather(
     }
     events.push(first);
     let after = loop {
-        let wait = match run.is_paste(behind) {
-            true => NEXT_PIECE,
-            false => NEXT_KEY,
+        let wait = if run.is_paste(behind) {
+            NEXT_PIECE
+        } else if run.repeats {
+            NEXT_REPEAT
+        } else {
+            NEXT_KEY
         };
         match next(wait)? {
             Some(event) if run.takes(&event) => events.push(event),
@@ -46,6 +51,7 @@ struct Run {
     strokes: u32,
     held: Option<char>,
     varied: bool,
+    repeats: bool,
 }
 
 impl Run {
@@ -73,7 +79,8 @@ impl Run {
             .is_some_and(|last| last != char);
         self.text.push(char);
         // Held down, a key repeats without being released.
-        if self.held.replace(char) != Some(char) {
+        self.repeats = self.held.replace(char) == Some(char);
+        if !self.repeats {
             self.strokes += 1;
         }
         true
@@ -199,6 +206,24 @@ mod tests {
             read(pieces, 0),
             [vec![Event::Paste("a long texd".to_owned())]]
         );
+    }
+
+    #[test]
+    fn a_paste_whose_first_characters_come_ahead_runs_no_key() {
+        for ahead in 1..=2 {
+            let mut pieces = at_once(strokes("> a quoted reply"));
+            pieces[2 * ahead].0 = 10;
+            assert_eq!(
+                read(pieces, 0),
+                [vec![Event::Paste("> a quoted reply".to_owned())]]
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_held_down_acts_as_it_repeats() {
+        let held = "jjjjjjjj".chars().map(|char| (10, down(char)));
+        assert!(read(held.collect(), 0).iter().all(|read| read.len() <= 2));
     }
 
     #[test]

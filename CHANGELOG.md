@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Windows: a pasted text whose first characters come ahead of the rest no longer runs them as shortcuts, where a `>` copied a file over the other
+
 ## [1.8.0] - 2026-12-26
 
 Two new windows: the history of what can be undone, and the whole comparison in brief.
