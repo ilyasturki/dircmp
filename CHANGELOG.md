@@ -12,13 +12,12 @@
 
 ### Changed
 
-- `?` and `K` open the same keybindings dialog. Enter runs the chosen action in the one opened with `?`, and changes its keys as before in the one opened with `K`; `e` changes them in both, `d` puts the default back, and an action left without a key is not run
+- `?` and `K` open the same keybindings dialog. Enter runs the chosen action in the one opened with `?`, and changes its keys as before in the one opened with `K`; `e` changes them in both, `d` puts the default back, and an action whose keys you removed is not run
 - The status bar no longer hints at `K`
 - Two identical files open on their text, with "identical" in the status bar, and stay there once the last hunk is copied
 
 ### Fixed
 
-- An action whose keys were removed is still listed, so it can be given one again
 - An empty key in `keybindings.json` means no key, instead of breaking `gg`, `zd` and every other two-key shortcut
 - Ignoring an entry no longer glues it to the last line of a file that does not end with one
 - Saving a preference, a pattern or a key keeps what another window or an editor wrote since you opened dircmp
@@ -28,7 +27,7 @@
 - A clipboard program that fails is said, instead of nothing
 - Windows: copied text keeps its accents and other non-ASCII characters
 - A key you give to an action wins over another action's default for it
-- A preference that cannot be saved is said, instead of the new setting
+- When a preference cannot be saved, a message says so instead of announcing the new setting
 - A file saved or added in a folder while it goes to a trash on another disk is no longer deleted with it: the operation stops and names the file
 - A delete cut halfway, by a disk that drops or fills up, no longer loses the files already removed: each is in place or in the trash, and the message says where
 - What a message says to find in the trash stays there after you quit and after later starts, unless the undo or redo that failed then succeeds, and its path is printed when you quit
@@ -38,11 +37,10 @@
 - A copy or an undo over a file that changed on a server since the comparison is refused, and a refresh shows the new version. On a server that keeps no dates, only a change of size is sure to be seen
 - Your editor and `diffCommand` open a remote file as it is on the server now, and say so when it is no longer the one on screen. If it changes on the server while you edit it, it stays as it is and the message says where your version is
 - After a Ctrl+C typed in your editor, quitting still waits for files to reach the server
-- Quitting no longer hangs on a server that stopped, stopped answering, or holds a file that grew. Files that were not sent are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error. A file whose sending stopped halfway is one of them
+- Quitting no longer hangs on a server that stopped, stopped answering, or holds a file that grew. Files that were not sent are named with the folder that keeps them, are never sent later over a newer version, and the exit code is an error. A file whose sending stopped halfway is one of them. The version it was replacing is kept too, and the message says where
 - Messages name a remote file as you typed its folder, not by its temporary mount folder
 - When a remote folder is no longer mounted, copies, deletes and undo are refused with a message, instead of writing in the empty folder left on your disk
 - The last line is compared truthfully: a difference in the last newline is no longer hidden or called identical, and identical last lines are no longer shown as different
-- On Wayland, lines copied with `y` paste as text even when they start like a program, as `<?php` or a script's first line do
 - Under a filter, a copied file that leaves the list no longer sends the cursor to its parent folder, where the next `>` copied the whole folder
 - The actions menu acts on the entry in its title, even if the list changed while it was open, and says so if that entry has left the list
 - Escape then `y` or Enter typed fast, and Ctrl+Y, no longer confirm a deletion or a replacement. In the other dialogs, Escape then Enter typed fast runs, applies and saves nothing

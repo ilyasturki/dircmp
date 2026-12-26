@@ -457,7 +457,7 @@ impl View for Keybindings {
             KeyCode::Char('/') => self.search = Some(TextInput::new(&self.query)),
             KeyCode::Enter if self.runs => {
                 if let Some(entry) = self.chosen() {
-                    // An action left without a key is not in the keymap.
+                    // An action whose keys were removed is not in the keymap.
                     if context.shared.keymap.get(entry.id).is_none() {
                         self.error = Some("Disabled: e gives it a key".to_owned());
                         return;
