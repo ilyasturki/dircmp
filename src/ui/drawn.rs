@@ -6,7 +6,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use super::dialogs::SortDialog;
-use super::dialogs::{self, Asking, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore};
+use super::dialogs::{
+    self, Asking, ComparisonDialog, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore,
+};
 use super::file::{FilePair, FileScreen};
 use super::folder::FolderScreen;
 use super::{Action, Canvas, Context, Launch, Shared, View};
@@ -426,5 +428,20 @@ fn the_history_draws_at_any_size() {
         app.keys(view.as_mut(), [KeyCode::Char('G'), KeyCode::Enter]);
         app.settle(view.as_mut());
         app.draw_at_every_size(view.as_mut());
+    }
+}
+
+#[test]
+fn the_comparison_draws_at_any_size() {
+    let mut app = App::scanned();
+    app.write("right/many/of/them.txt");
+    app.shared.rescan();
+    app.settle(&mut FolderScreen::default());
+    for query in ["", "a long search 🎉"] {
+        let comparison = app.shared.comparison.as_ref().unwrap();
+        let mut dialog = ComparisonDialog::new(comparison, query, &app.shared);
+        app.draw_at_every_size(&mut dialog);
+        app.keys(&mut dialog, [KeyCode::Char('G')]);
+        app.draw_at_every_size(&mut dialog);
     }
 }

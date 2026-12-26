@@ -16,6 +16,7 @@ pub enum Action {
     Close,
     Quit,
     Command(Command),
+    GoTo(NodeId),
     // Chosen for one entry, `name`: never run on whatever took its place.
     CommandOn {
         command: Command,
@@ -64,6 +65,9 @@ pub trait View {
     fn focus(&mut self, _node: NodeId, _shared: &Shared) -> bool {
         false
     }
+
+    // As `focus`, listing `node` again when a filter hides it.
+    fn go_to(&mut self, _node: NodeId, _shared: &mut Shared) {}
 
     // True: what is typed now is meant for a line not reached yet, and is kept until it is.
     fn holds_keys(&self) -> bool {

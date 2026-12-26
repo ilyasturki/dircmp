@@ -56,6 +56,7 @@ pub enum Command {
     Undo,
     Redo,
     OpenHistory,
+    OpenComparison,
     Refresh,
     MarkPair,
     Unpair,

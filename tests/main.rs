@@ -1,5 +1,6 @@
 mod command_line;
 mod comparing;
+mod comparison_window;
 mod dialogs;
 mod file_screen;
 mod folder_bugs;

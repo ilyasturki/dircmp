@@ -7,7 +7,7 @@ use super::FolderScreen;
 use super::rows::{self, Row};
 use crate::format;
 use crate::model::{Comparison, Direction, Kind, Root, SortMode, Status};
-use crate::settings::{FOLDER_HINTS, home};
+use crate::settings::FOLDER_HINTS;
 use crate::side::Side;
 use crate::ui::{Canvas, Shared, icons, widgets};
 use crate::{text, theme};
@@ -90,7 +90,7 @@ impl FolderScreen {
             let inner = widgets::panel(
                 canvas.buffer,
                 panel,
-                &title(shared, side),
+                &shared.title(side),
                 theme::border(focused),
             );
             if inner.is_empty() {
@@ -523,15 +523,4 @@ enum Highlight {
     None,
     Cursor,
     Shadow,
-}
-
-fn title(shared: &Shared, side: Side) -> String {
-    let root = shared.root(side);
-    let shown = match (&root.label, root.path.strip_prefix(home())) {
-        (Some(label), _) => label.clone(),
-        (None, Ok(inside)) if inside.as_os_str().is_empty() => "~".to_owned(),
-        (None, Ok(inside)) => format!("~/{}", inside.display()),
-        (None, Err(_)) => root.path.display().to_string(),
-    };
-    text::escape(&shown).into_owned()
 }

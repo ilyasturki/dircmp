@@ -335,6 +335,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         command: Command::OpenFilter,
     },
     Default {
+        id: "comparison",
+        mode: Mode::Folder,
+        label: "",
+        description: "comparison",
+        help: "Show how the two directories compare, and where they differ",
+        keys: &["ctrl+g"],
+        help_key: "Ctrl+g",
+        command: Command::OpenComparison,
+    },
+    Default {
         id: "openInEditor",
         mode: Mode::Universal,
         label: "e",

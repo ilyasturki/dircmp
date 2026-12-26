@@ -11,6 +11,9 @@ use crate::settings::Mode;
 use crate::ui::{Canvas, widgets};
 use crate::{text, theme};
 
+// The chosen line, one more, and a line above and below that count the others.
+pub(super) const LEAST_SCROLLED: usize = 4;
+
 /// What a dialog shows: the body scrolls between a header and a footer when the screen is short.
 pub(super) struct Sheet {
     pub title: String,
@@ -176,6 +179,25 @@ pub(super) fn moved(index: usize, count: usize, motion: Command, page: usize) ->
         Motion::Top => 0,
         Motion::Bottom => last,
     }
+}
+
+/// The lines in sight out of `count` when `room` shows them, around `chosen`. When others are
+/// beyond, the first or the last in sight is to count them instead.
+pub(super) fn window(
+    count: usize,
+    chosen: &Range<usize>,
+    room: usize,
+    offset: &mut usize,
+) -> Range<usize> {
+    if count <= room || room < LEAST_SCROLLED {
+        *offset = 0;
+        return 0..count;
+    }
+    *offset = (*offset)
+        .min(count - room)
+        .max((chosen.end + 1).min(count).saturating_sub(room))
+        .min(chosen.start.saturating_sub(1));
+    *offset..*offset + room
 }
 
 /// The lines of `count` items from `first`, each mode under its name, and where `focus` landed.

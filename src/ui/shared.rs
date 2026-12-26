@@ -16,7 +16,7 @@ use crate::engine::{
 use crate::format::{self, DateFormat};
 use crate::model::{Comparison, Filter, Kind, Margin, NodeId, Patch, Root, Scope, Sort, Stale};
 use crate::remote;
-use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths};
+use crate::settings::{Config, IgnorePatterns, Keymap, Overrides, PairFile, Paths, home};
 use crate::side::{Side, Sides};
 use crate::text;
 
@@ -129,6 +129,17 @@ impl Shared {
 
     pub fn root(&self, side: Side) -> &Root {
         &self.roots[side]
+    }
+
+    pub fn title(&self, side: Side) -> String {
+        let root = self.root(side);
+        let shown = match (&root.label, root.path.strip_prefix(home())) {
+            (Some(label), _) => label.clone(),
+            (None, Ok(inside)) if inside.as_os_str().is_empty() => "~".to_owned(),
+            (None, Ok(inside)) => format!("~/{}", inside.display()),
+            (None, Err(_)) => root.path.display().to_string(),
+        };
+        text::escape(&shown).into_owned()
     }
 
     pub fn pair_file(&self) -> &PairFile {
@@ -545,12 +556,16 @@ impl Shared {
     }
 
     fn matcher(&self) -> Arc<Matcher> {
-        let patterns = self.ignore_on.then(|| {
+        let patterns = self.ignored();
+        Arc::new(patterns.map_or_else(Matcher::none, Matcher::new))
+    }
+
+    pub fn ignored(&self) -> Option<impl Iterator<Item = &str>> {
+        self.ignore_on.then(|| {
             self.ignore
                 .iter()
                 .chain(self.extra_ignore.iter().map(String::as_str))
-        });
-        Arc::new(patterns.map_or_else(Matcher::none, Matcher::new))
+        })
     }
 
     pub(super) fn request(&self) -> Request {

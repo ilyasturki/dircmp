@@ -7,13 +7,15 @@ use std::sync::Arc;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-use super::dialogs::{Asking, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore, SortDialog};
+use super::dialogs::{
+    Asking, ComparisonDialog, ConfirmDelete, ContextMenu, FilterDialog, QuickIgnore, SortDialog,
+};
 use super::file::{FilePair, FileScreen};
 use super::input::TextInput;
 use super::{Action, Canvas, Context, Shared, View, dialogs};
 use crate::command::{Anchor, Command, Motion, Page};
 use crate::engine::Operation;
-use crate::model::{Comparison, Direction, Kind, NodeId, Sort, Status};
+use crate::model::{Comparison, Direction, Filter, Kind, NodeId, Sort, Status};
 use crate::settings::Mode;
 use crate::side::{Side, Sides};
 use crate::text;
@@ -117,6 +119,21 @@ impl View for FolderScreen {
         self.rows.focus(node)
     }
 
+    fn go_to(&mut self, node: NodeId, shared: &mut Shared) {
+        if self.focus(node, shared) {
+            return;
+        }
+        shared.filter = Filter::All;
+        self.query.clear();
+        self.sync(shared);
+        if let Some(comparison) = &shared.comparison {
+            self.rows.focus_listed(node, comparison);
+            let name = text::name(comparison.name(node, Side::Left));
+            let slash = if comparison.is_folder(node) { "/" } else { "" };
+            shared.show_toast(format!("Filter off: it hid {name}{slash}"));
+        }
+    }
+
     fn command(&mut self, command: Command, context: &mut Context) {
         self.sync(context.shared);
         let focused = self
@@ -215,6 +232,15 @@ impl View for FolderScreen {
             Command::OpenFilter => {
                 let dialog = FilterDialog::new(shared.filter);
                 context.push(Action::Open(Box::new(dialog)));
+            }
+            Command::OpenComparison => {
+                if let Some(comparison) = &shared.comparison
+                    && !shared.is_scanning()
+                    && shared.error.is_none()
+                {
+                    let dialog = ComparisonDialog::new(comparison, &self.query, shared);
+                    context.push(Action::Open(Box::new(dialog)));
+                }
             }
             Command::OpenSort => {
                 let dialog = SortDialog::new(shared.sort.mode);

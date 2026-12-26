@@ -1,3 +1,4 @@
+mod comparison;
 mod confirm_delete;
 mod context_menu;
 mod filter;
@@ -14,6 +15,7 @@ use super::{Shared, View};
 use crate::command::Command;
 use crate::settings::Overrides;
 
+pub use comparison::ComparisonDialog;
 pub use confirm_delete::{Asking, ConfirmDelete};
 pub use context_menu::ContextMenu;
 pub use filter::FilterDialog;

@@ -313,6 +313,11 @@ impl App {
                 }
             }
             Action::Quit => self.leave(),
+            Action::GoTo(node) => {
+                if let Some(view) = self.views.last_mut() {
+                    view.go_to(node, &mut self.shared);
+                }
+            }
             Action::Command(command) => {
                 if let Some(view) = self.views.last_mut() {
                     view.command(

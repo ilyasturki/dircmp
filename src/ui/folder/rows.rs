@@ -133,6 +133,15 @@ impl Rows {
         true
     }
 
+    /// Puts the cursor on `id` once the rows are listed.
+    pub fn focus_listed(&mut self, id: NodeId, comparison: &Arc<Comparison>) {
+        let order = Order {
+            focus: Some(id),
+            ..Order::default()
+        };
+        self.rebuild_on(order, comparison);
+    }
+
     pub fn scroll(&mut self, down: bool) {
         self.offset = if down {
             (self.offset + 1).min(self.last_offset())
@@ -233,13 +242,7 @@ impl Rows {
                         self.cursor = index;
                         self.show_cursor();
                     }
-                    _ => {
-                        let order = Order {
-                            focus: Some(target),
-                            ..Order::default()
-                        };
-                        self.rebuild_on(order, comparison);
-                    }
+                    _ => self.focus_listed(target, comparison),
                 }
             }
             Err(TooFar) => {

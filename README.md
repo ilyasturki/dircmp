@@ -254,21 +254,22 @@ Works everywhere.
 
 **Filter, sort & config**
 
-| Key  | Action                    |
-| ---- | ------------------------- |
-| `/`  | Filter entries by name    |
-| `f`  | Open filter menu          |
-| `s`  | Open sort options         |
-| `S`  | Reverse sort direction    |
-| `zs` | Swap left / right panels  |
-| `o`  | Swap right / third folder |
-| `i`  | Quick-add entry to ignore |
-| `I`  | Manage ignore patterns    |
-| `zi` | Toggle ignore filtering   |
-| `zd` | Toggle date comparison    |
-| `zD` | Show or hide dates        |
-| `.`  | Open actions menu         |
-| `q`  | Quit                      |
+| Key      | Action                        |
+| -------- | ----------------------------- |
+| `/`      | Filter entries by name        |
+| `f`      | Open filter menu              |
+| `Ctrl+g` | Show the comparison in brief  |
+| `s`      | Open sort options             |
+| `S`      | Reverse sort direction        |
+| `zs`     | Swap left / right panels      |
+| `o`      | Swap right / third folder     |
+| `i`      | Quick-add entry to ignore     |
+| `I`      | Manage ignore patterns        |
+| `zi`     | Toggle ignore filtering       |
+| `zd`     | Toggle date comparison        |
+| `zD`     | Show or hide dates            |
+| `.`      | Open actions menu             |
+| `q`      | Quit                          |
 
 ### File diff view
 

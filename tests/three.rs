@@ -470,3 +470,18 @@ fn a_line_only_the_third_changes_is_not_called_just_identical_and_pairing_is_not
 
     narrow.wait_for("panels identical · 2 B");
 }
+
+#[test]
+fn the_comparison_window_counts_the_two_folders_shown() {
+    let sandbox = drifted();
+    let screen = open(&sandbox, 120);
+    screen.press("\x07");
+    screen.wait_for("1 only left  4 differ  2 same  0 only right");
+    screen.wait_for("▸ ./                           1      3");
+    screen.press("\x1b");
+    screen.wait_until("the window closed", |screen| {
+        find(screen, "only left").is_none()
+    });
+    screen.press("o\x07");
+    screen.wait_for("2 only left  3 differ  2 same  1 only right");
+}

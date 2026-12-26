@@ -38,7 +38,7 @@ impl Counts {
         self.modified + self.only.iter().map(|(_, count)| count).sum::<u32>()
     }
 
-    fn add(&mut self, other: &Counts) {
+    pub(crate) fn add(&mut self, other: &Counts) {
         self.modified += other.modified;
         for side in Side::ALL {
             self.only[side] += other.only[side];

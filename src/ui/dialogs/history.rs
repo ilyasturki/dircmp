@@ -21,8 +21,6 @@ const DIRECTION: usize = 6;
 const LONGEST_DIRECTION: usize = 16;
 // Under this many columns, a name comes before its count.
 const LEAST_NAME: usize = 12;
-// The chosen line, its refusal, and a line above and below that count the others.
-const LEAST_SCROLLED: usize = 4;
 
 #[derive(Clone, Copy)]
 enum Way {
@@ -162,16 +160,8 @@ impl HistoryDialog {
         room: usize,
     ) -> Vec<Line<'static>> {
         self.page = room.saturating_sub(2).max(1);
-        if lines.len() <= room || room < LEAST_SCROLLED {
-            self.offset = 0;
-            return lines.into_iter().map(Shown::line).collect();
-        }
-        self.offset = self
-            .offset
-            .min(lines.len() - room)
-            .max((chosen.end + 1).min(lines.len()).saturating_sub(room))
-            .min(chosen.start.saturating_sub(1));
-        let (first, end) = (self.offset, self.offset + room);
+        let Range { start: first, end } =
+            sheet::window(lines.len(), chosen, room, &mut self.offset);
         let beyond = |hidden: &[Shown], arrow, said| {
             let steps = hidden.iter().filter(|line| matches!(line, Shown::Step(_)));
             Line::styled(format!("  {arrow} {} {said}", steps.count()), theme::dim())
@@ -181,14 +171,14 @@ impl HistoryDialog {
         let mut shown: Vec<Line> = lines
             .into_iter()
             .skip(first)
-            .take(room)
+            .take(end - first)
             .map(Shown::line)
             .collect();
         if let Some(above) = above {
             shown[0] = above;
         }
         if let Some(below) = below {
-            shown[room - 1] = below;
+            shown[end - first - 1] = below;
         }
         shown
     }
