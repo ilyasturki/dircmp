@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use history::History;
 use staging::Stagings;
-use trash::Trash;
+use trash::{Replaced, Trash};
 
 pub use operation::{Operation, Removal};
 pub(crate) use staging::is_staging;
@@ -26,7 +26,7 @@ pub use trash::Kept;
 pub(crate) use trash::create_private;
 
 use super::{Matcher, Pair, Stop, Task};
-use crate::remote;
+use crate::remote::{self, Unsent};
 
 pub(crate) const UNANSWERED: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(5);
@@ -66,7 +66,31 @@ pub struct Operations {
     kept: Receiver<Kept>,
     is_open: Arc<AtomicBool>,
     swaps: u32,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<Option<Replaced>>>,
+}
+
+/// What the files changed were before, until the uploads are over.
+pub struct OldVersions(JoinHandle<Option<Replaced>>);
+
+impl OldVersions {
+    /// Kept for what was not sent, and the answer is where. The rest is emptied.
+    pub fn settle(self, unsent: &[Unsent]) -> Option<PathBuf> {
+        has_ended(&self.0)
+            .then(|| self.0.join().ok()?)??
+            .settle(unsent)
+    }
+}
+
+// Not for long when it waits for a remote.
+fn has_ended<T>(worker: &JoinHandle<T>) -> bool {
+    let started = Instant::now();
+    while !worker.is_finished() {
+        if remote::is_any_open() && started.elapsed() > UNANSWERED {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
+    true
 }
 
 impl Operations {
@@ -98,6 +122,7 @@ impl Operations {
                 };
                 let _ = sender.send((effect, swaps));
             }
+            history.finish()
         });
         Self {
             requests: Some(requests),
@@ -182,21 +207,13 @@ impl Operations {
     }
 
     // False: one still waits for a remote that does not answer, until its rclone is ended.
-    pub fn finish(&mut self) -> bool {
+    pub fn finish(&mut self) -> (bool, Option<OldVersions>) {
         self.cancel();
         self.requests = None;
         let Some(worker) = self.worker.take() else {
-            return true;
+            return (true, None);
         };
-        let started = Instant::now();
-        while remote::is_any_open() && !worker.is_finished() {
-            if started.elapsed() > UNANSWERED {
-                return false;
-            }
-            thread::sleep(POLL);
-        }
-        let _ = worker.join();
-        true
+        (has_ended(&worker), Some(OldVersions(worker)))
     }
 }
 

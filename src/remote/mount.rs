@@ -378,6 +378,7 @@ mod unix {
                 label,
                 files,
                 kept_in,
+                point: self.point.clone(),
             })
         }
 

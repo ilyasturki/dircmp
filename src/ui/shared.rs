@@ -10,7 +10,8 @@ use super::programs::{self, Copy};
 use super::third::Third;
 use super::{Job, Jobs};
 use crate::engine::{
-    self, Kept, Matcher, Operation, Operations, Outcome, Pair, Request, ScanOptions, Setting, Stop,
+    self, Kept, Matcher, OldVersions, Operation, Operations, Outcome, Pair, Request, ScanOptions,
+    Setting, Stop,
 };
 use crate::format::{self, DateFormat};
 use crate::model::{Comparison, Filter, Kind, Margin, NodeId, Patch, Root, Scope, Sort, Stale};
@@ -389,8 +390,9 @@ impl Shared {
     }
 
     /// What the trash keeps for the user, then what was not sent to a remote.
-    pub(super) fn finish_operations(&mut self) -> (Vec<String>, Vec<String>) {
-        let unfinished = (!self.operations.finish())
+    pub(super) fn finish_operations(&mut self) -> (Vec<String>, Vec<String>, Option<OldVersions>) {
+        let (finished, old_versions) = self.operations.finish();
+        let unfinished = (!finished)
             .then(|| "The last file operation was not finished, the server did not answer".into());
         self.poll_kept();
         let kept = (self.kept.drain(..))
@@ -398,7 +400,7 @@ impl Shared {
             .map(|(message, _)| message)
             .collect();
         let copies = self.copies.drain(..).filter_map(Copy::finish);
-        (kept, copies.chain(unfinished).collect())
+        (kept, copies.chain(unfinished).collect(), old_versions)
     }
 
     // False: nothing was saved.

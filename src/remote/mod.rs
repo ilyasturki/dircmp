@@ -10,7 +10,7 @@ mod mount;
 mod uploads;
 
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -31,6 +31,16 @@ pub struct Unsent {
     /// None: rclone does not tell.
     pub files: Option<Vec<PathBuf>>,
     pub kept_in: PathBuf,
+    pub(crate) point: PathBuf,
+}
+
+impl Unsent {
+    pub(crate) fn concerns(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.point).is_ok_and(|below| {
+            let files = self.files.as_ref();
+            files.is_none_or(|files| files.iter().any(|file| file.starts_with(below)))
+        })
+    }
 }
 
 const MISSING: &str = "rclone is required for remote paths but was not found.\nInstall it from https://rclone.org/install/";

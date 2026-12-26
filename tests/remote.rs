@@ -872,6 +872,47 @@ fn files_not_sent_are_named_when_the_uploads_are_given_up() {
 }
 
 #[test]
+fn the_old_version_of_a_file_not_sent_is_named_and_kept() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("8k");
+    sandbox.write("left/a", "new\n");
+    sandbox.write("right/a", "older\n");
+    sandbox.write("right/big", "the only copy\n");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("[2 diffs]");
+    screen.press(">");
+    screen.wait_on("a file to be sent", || holds(&sandbox, "right/a", "new\n"));
+    screen.press("j>");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    screen.wait_for("Waiting for rclone to finish uploading");
+    screen.send("\x03");
+    assert_eq!(screen.wait_exit().exit_code(), 1);
+    let said = screen.text();
+    let (_, old) = said.split_once("What was there before is in ").unwrap();
+    let old = Path::new(old.lines().next().unwrap());
+    let session = old.parent().unwrap().parent().unwrap();
+
+    sandbox.set("RCLONE_BWLIMIT", "off");
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press("j>");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    assert!(screen.wait_exit().success());
+    assert!(!screen.text().contains("What was there before"));
+    assert_eq!(fs::read_to_string(old).unwrap(), "the only copy\n");
+    let slots = fs::read_dir(session).unwrap().flatten();
+    let slots = slots.filter(|slot| slot.path().is_dir());
+    assert_eq!(slots.count(), 1, "what was sent leaves nothing");
+    let sessions = fs::read_dir(session.parent().unwrap()).unwrap();
+    assert_eq!(sessions.count(), 1, "nothing is left once all is sent");
+}
+
+#[test]
 fn a_file_dircmp_did_not_send_is_still_where_the_message_says() {
     if !can_mount() {
         return;

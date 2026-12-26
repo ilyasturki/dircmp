@@ -12,7 +12,7 @@ use super::location::Location;
 use super::sync::Syncs;
 use crate::engine::Stop;
 use crate::engine::reason::failed;
-use crate::remote;
+use crate::remote::{self, Unsent};
 
 // A session's mark: a later start keeps what a dead one left `busy`, or `kept` for a message.
 const IDLE: &str = "idle";
@@ -51,6 +51,42 @@ struct Session {
     is_kept: bool,
     #[cfg(unix)]
     _lock: File,
+}
+
+// What was there before each change, for as long as a remote may not have received it.
+pub(super) struct Replaced {
+    session: Session,
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Replaced {
+    // The answer is where the old versions of what was not sent are kept.
+    pub fn settle(self, unsent: &[Unsent]) -> Option<PathBuf> {
+        let Self {
+            mut session,
+            mut files,
+        } = self;
+        files.retain(|(path, held)| {
+            held.starts_with(&session.path) && unsent.iter().any(|unsent| unsent.concerns(path))
+        });
+        if files.is_empty() && !session.is_kept {
+            files::remove_own(&session.path);
+            return None;
+        }
+        if !session.is_kept {
+            for slot in names(&session.path).map(|name| session.path.join(name)) {
+                if slot.is_dir() && !files.iter().any(|(_, held)| held.starts_with(&slot)) {
+                    files::remove_own(&slot);
+                }
+            }
+        }
+        let _ = session.mark(KEPT);
+        match files.as_slice() {
+            [] => None,
+            [(_, held)] => Some(held.clone()),
+            _ => Some(session.path),
+        }
+    }
 }
 
 impl Session {
@@ -261,6 +297,13 @@ impl Trash {
         if fs::remove_dir(folder).is_ok() {
             let _ = self.kept.send(Kept::Released(folder.to_owned()));
         }
+    }
+
+    // Marked busy: a death before the uploads are over keeps it.
+    pub fn hand_over(&mut self, files: Vec<(PathBuf, PathBuf)>) -> Option<Replaced> {
+        let mut session = self.session.take_if(|session| session.mark != BUSY)?;
+        let _ = session.mark(BUSY);
+        Some(Replaced { session, files })
     }
 
     pub fn explain(&mut self, stop: Stop) -> Stop {

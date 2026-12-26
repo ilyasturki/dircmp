@@ -14,7 +14,7 @@ use std::thread;
 use args::{Args, Format, Mode};
 use target::Target;
 
-use crate::engine::{self, Matcher, Request, ScanOptions, Stop, Task};
+use crate::engine::{self, Matcher, OldVersions, Request, ScanOptions, Stop, Task};
 use crate::model::{CompareOptions, Comparison, Root, Status};
 use crate::remote::{self, Mounts, Unsent};
 use crate::settings::{IgnorePatterns, PairFile, Paths};
@@ -110,9 +110,15 @@ fn run() -> Result<ExitCode, Failure> {
         mounts.leave_signals();
         let ended = open(&target, args);
         // Closed or killed, the app does not wait for long.
-        let hurried = matches!(ended, Ok(Exit::Signal(_)));
-        let all_sent = report_unsent(&mounts.finish(hurried));
-        return Ok(match ended? {
+        let hurried = matches!(ended, Ok((Exit::Signal(_), _)));
+        let unsent = mounts.finish(hurried);
+        let all_sent = report_unsent(&unsent);
+        let (exit, old_versions) = ended?;
+        if let Some(kept_in) = old_versions.and_then(|old| old.settle(&unsent)) {
+            let kept_in = text::name(kept_in.as_os_str());
+            report(&format!("What was there before is in {kept_in}"));
+        }
+        return Ok(match exit {
             Exit::Signal(signal) => ExitCode::from(128 + u8::try_from(signal).unwrap_or_default()),
             Exit::Done { all_sent: true } if all_sent => ExitCode::SUCCESS,
             Exit::Done { .. } => ExitCode::FAILURE,
@@ -139,6 +145,7 @@ fn report_unsent(unsent: &[Unsent]) -> bool {
         label,
         files,
         kept_in,
+        ..
     } in unsent
     {
         let label = text::escape(label);
@@ -236,7 +243,7 @@ fn compare(roots: &Sides<Root>, args: &Args, mounts: &Mounts) -> Result<Comparis
     Ok(comparison)
 }
 
-fn open(target: &Target, args: Args) -> Result<Exit, Failure> {
+fn open(target: &Target, args: Args) -> Result<(Exit, Option<OldVersions>), Failure> {
     let file = |path: PathBuf| Root {
         path,
         ..Root::default()

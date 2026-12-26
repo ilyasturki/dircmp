@@ -11,7 +11,7 @@ use super::operation::{Spot, Work};
 use super::plan::{Plan, Scanned, Step};
 use super::staging::{Staging, Stagings};
 use super::sync::Syncs;
-use super::trash::Trash;
+use super::trash::{Replaced, Trash};
 use super::{Operation, Outcome, PairChange, Setting};
 use crate::engine::folder::FileType;
 use crate::engine::reason::{failed, refused};
@@ -219,6 +219,19 @@ impl History {
             Err(_) => self.undone.push(entry),
         }
         outcome
+    }
+
+    pub fn finish(mut self) -> Option<Replaced> {
+        let mut files = Vec::new();
+        for entry in &self.done {
+            if let Entry::Files { exchanges, .. } = entry {
+                files.extend(exchanges.iter().filter_map(|exchange| {
+                    let held = exchange.held.as_ref()?;
+                    Some((exchange.location.path(), held.path()))
+                }));
+            }
+        }
+        self.trash.hand_over(files)
     }
 
     pub fn swap_sides(&mut self) {

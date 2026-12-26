@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use super::programs::{Copy, Opened};
 use super::shared::{Change, SLOW};
 use super::{Action, Canvas, Context, Shared, Terminal, View, pasted};
-use crate::engine::UNANSWERED;
+use crate::engine::{OldVersions, UNANSWERED};
 use crate::remote;
 use crate::settings::ShortcutReader;
 
@@ -80,7 +80,7 @@ pub enum Exit {
     Signal(i32),
 }
 
-pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
+pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<(Exit, Option<OldVersions>)> {
     let signals = Signals::listen()?;
     let mut terminal = Terminal::enter()?;
     // Changes of size are heard from the first poll on, and the first frame may already need one.
@@ -106,7 +106,7 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
     // Given back first: the screen does not stay up, frozen, while a copy ends.
     drop(terminal);
     app.shared.finish_yank(COPY_ON_QUIT);
-    let (kept, not_sent) = app.shared.finish_operations();
+    let (kept, not_sent, old_versions) = app.shared.finish_operations();
     for message in kept.iter().chain(&not_sent) {
         let _ = writeln!(io::stderr(), "{message}");
     }
@@ -115,12 +115,13 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<Exit> {
         Some(hangup) => Some(hangup),
         None => ended?,
     };
-    Ok(signal.map_or_else(
+    let exit = signal.map_or_else(
         || Exit::Done {
             all_sent: not_sent.is_empty(),
         },
         Exit::Signal,
-    ))
+    );
+    Ok((exit, old_versions))
 }
 
 impl App {
