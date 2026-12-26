@@ -1061,7 +1061,7 @@ impl View for FileScreen {
             KeyCode::Char('j') | KeyCode::Down => self.go(Motion::Down),
             KeyCode::Char('k') | KeyCode::Up => self.go(Motion::Up),
             KeyCode::Char('G') => self.go(Motion::Bottom),
-            KeyCode::Char('g') if self.line.is_some() || pending == Some('g') => {
+            KeyCode::Char('g') if pending == Some('g') => {
                 self.go(Motion::Top);
             }
             KeyCode::Char('g') => self.pending = Some('g'),

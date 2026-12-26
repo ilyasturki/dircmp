@@ -124,6 +124,25 @@ fn braces_change_how_many_lines_surround_a_change() {
 }
 
 #[test]
+fn gh_in_line_mode_keeps_the_focused_line() {
+    let sandbox = Sandbox::new();
+    let (left, right) = (numbered(9, &[]), numbered(9, &[4, 5]));
+    let screen = open_pair(&sandbox, &left, &right, 100, 16);
+
+    screen.wait_for("hunk 1 of 1");
+    screen.press("a");
+    screen.press("j");
+    screen.wait_for("LINE 2 of 2");
+    screen.press("gh");
+    screen.wait_for("Nothing to undo");
+    screen.press("\x1b");
+    screen.wait_until("the window closed", |screen| {
+        find(screen, "Nothing to undo").is_none()
+    });
+    screen.wait_for("LINE 2 of 2");
+}
+
+#[test]
 fn line_mode_steps_through_changed_lines_and_escape_leaves_it_first() {
     let sandbox = Sandbox::new();
     let (left, right) = (numbered(9, &[]), numbered(9, &[4, 5]));
