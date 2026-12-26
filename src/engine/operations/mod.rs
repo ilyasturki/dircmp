@@ -75,9 +75,10 @@ pub struct OldVersions(JoinHandle<Option<Replaced>>);
 impl OldVersions {
     /// Kept for what was not sent, and the answer is where. The rest is emptied.
     pub fn settle(self, unsent: &[Unsent]) -> Option<PathBuf> {
-        has_ended(&self.0)
-            .then(|| self.0.join().ok()?)??
-            .settle(unsent)
+        if !has_ended(&self.0) {
+            return None;
+        }
+        self.0.join().ok()??.settle(unsent)
     }
 }
 
