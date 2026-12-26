@@ -84,6 +84,8 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     temporary.push(name);
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = folder.join(temporary);
+    // A crashed session of the same process id may have left it.
+    let _ = fs::remove_file(&temporary);
     let written = (|| {
         let mut file = match fs::File::create_new(&temporary) {
             // A folder that takes no new file may still hold one that can be written.

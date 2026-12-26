@@ -328,6 +328,23 @@ mod saved_from_the_app {
     }
 
     #[test]
+    fn a_temporary_file_left_behind_does_not_cost_a_save() {
+        let sandbox = Sandbox::new();
+        two_files(&sandbox);
+        let config = sandbox.write("config/dircmp/config.json", "{}");
+        let screen = sandbox.open(100, 30);
+        screen.wait_for("a.txt");
+        let left = format!("config/dircmp/.config.json.{}.tmp", screen.process_id());
+        sandbox.write(&left, "{");
+
+        toggle_hints(&screen);
+
+        screen.wait_until("the preference saved", |_| {
+            read(&config).contains("\"showHints\": false")
+        });
+    }
+
+    #[test]
     fn a_save_goes_through_links_and_keeps_the_rights() {
         let sandbox = Sandbox::new();
         two_files(&sandbox);
