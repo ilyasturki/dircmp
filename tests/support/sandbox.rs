@@ -153,7 +153,8 @@ impl Sandbox {
     fn launcher(&self) -> (&'static str, Vec<&'static str>) {
         if self.limit_memory && cfg!(target_os = "linux") {
             // An endless scan must fail its test, not exhaust the machine.
-            let script = "ulimit -v 2000000; exec \"$0\" \"$@\"";
+            // Without it, glibc reserves 64 MiB more for each thread, up to the limit.
+            let script = "ulimit -v 2000000; export MALLOC_ARENA_MAX=2; exec \"$0\" \"$@\"";
             ("/bin/sh", vec!["-c", script, BINARY])
         } else {
             (BINARY, Vec::new())

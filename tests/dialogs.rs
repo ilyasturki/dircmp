@@ -91,8 +91,8 @@ fn show_dates_in_the_preferences_hides_the_date_column_and_outlives_the_app() {
     let sandbox = Sandbox::new();
     two_files(&sandbox);
     let dated = |shown: &vt100::Screen| {
-        let rows = shown.contents();
-        rows.lines()
+        shown
+            .rows(0, 100)
             .any(|line| line.starts_with('┃') && line.contains("kept.txt") && line.contains(':'))
     };
     let mut screen = sandbox.open(100, 30);

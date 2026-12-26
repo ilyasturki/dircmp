@@ -420,7 +420,8 @@ fn folders_of_one_name_are_told_apart_by_as_much_of_their_path_as_it_takes() {
         sandbox.write(&format!("{folder}/conf"), "1\n");
     }
     let screen = sandbox.open_with(&folders.each_ref().map(String::as_str), 120, 14);
-    screen.wait_for("┏ server/.config");
+    let told_apart = ["┏ server", ".config"].join(std::path::MAIN_SEPARATOR_STR);
+    screen.wait_for(&told_apart);
 }
 
 #[test]

@@ -452,12 +452,12 @@ fn z_shift_d_hides_the_date_column_until_it_is_pressed_again() {
     let saved = || std::fs::read_to_string(sandbox.path("config/dircmp/config.json")).unwrap();
     // The status bar, under the panels, keeps its two dates.
     let rows_dated = |shown: &vt100::Screen| {
-        let text = shown.contents();
-        text.lines()
+        shown
+            .rows(0, 100)
             .any(|line| line.starts_with('┃') && line.contains("02/03/01"))
     };
     let status_dated = |shown: &vt100::Screen| {
-        shown.contents().lines().any(|line| {
+        shown.rows(0, 100).any(|line| {
             line.starts_with("[all") && line.contains("02/03/01") && line.contains("03/10/02")
         })
     };

@@ -295,7 +295,7 @@ mod unix {
         for side in ["left", "right"] {
             sparse(&sandbox, &format!("{side}/first"), 1 << 30);
             sparse(&sandbox, &format!("{side}/folder/below/later"), 40 << 20);
-            sparse(&sandbox, &format!("{side}/last/below/it"), 1 << 30);
+            sparse(&sandbox, &format!("{side}/last/below/it"), 4 << 30);
         }
         let request = request(&sandbox, false);
         let task = Task::default();
