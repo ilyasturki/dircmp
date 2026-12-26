@@ -146,6 +146,7 @@ impl App {
             }
             // Read after the poll, which starts jobs; one that already ended still counts.
             let jobs_running = self.shared.jobs.any_running()
+                || self.shared.is_scanning()
                 || opening
                 || self.shared.jobs.finished() != finished
                 || self.shared.is_operating();

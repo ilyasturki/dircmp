@@ -537,3 +537,26 @@ fn a_date_key_whose_setting_cannot_be_saved_says_the_failure() {
         });
     }
 }
+
+#[test]
+fn a_swap_right_after_a_copy_shows_without_another_key() {
+    let sandbox = Sandbox::new();
+    for number in 10..50 {
+        sandbox.write(&format!("left/{number}.txt"), "new\n");
+    }
+    sandbox.write("right/other.txt", "other\n");
+    let screen = sandbox.open(100, 50);
+    screen.wait_for(" diff");
+    for number in 10..50 {
+        let swapped = number % 2 == 1;
+        screen.press(if swapped { "<" } else { ">" });
+        let copy = sandbox.path(&format!("right/{number}.txt"));
+        screen.wait_until("the copy", |_| copy.exists());
+        screen.press("zs");
+        screen.wait_until("the panels swapped", |shown| {
+            let on_the_left = find(shown, "other.txt").map(|(_, column)| column < 50);
+            on_the_left == Some(!swapped)
+        });
+        screen.press("j");
+    }
+}
