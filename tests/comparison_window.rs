@@ -151,3 +151,14 @@ fn ten_thousand_files_are_counted_too() {
         screen.wait_for(shown);
     }
 }
+
+#[test]
+fn an_empty_folder_differs_without_being_a_file() {
+    let sandbox = Sandbox::new();
+    write_both(&sandbox, "a.txt", ["same\n", "same\n"]);
+    std::fs::create_dir(sandbox.path("left/empty")).unwrap();
+    let screen = started(&sandbox);
+    screen.press(OPEN);
+    screen.wait_for("1 only left  0 differ  1 same  0 only right");
+    screen.wait_for("1 file · 5 B                      1 file · 5 B");
+}

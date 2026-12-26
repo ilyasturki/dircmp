@@ -32,6 +32,7 @@ struct Place {
 }
 
 struct Report {
+    files: Sides<u32>,
     same: u32,
     counts: Counts,
     sizes: Sides<u64>,
@@ -154,6 +155,7 @@ impl ComparisonDialog {
 
 impl Report {
     fn new(comparison: &Comparison, task: &Task) -> Result<Self, Stop> {
+        let mut files = Sides::from_fn(|_| 0);
         let mut same = 0;
         let mut errors = Vec::new();
         let mut unread = 0;
@@ -169,6 +171,12 @@ impl Report {
                     errors.push((comparison.relative_path(id, side), error.to_owned()));
                 }
             }
+            for side in Side::ALL {
+                let is_file = comparison
+                    .entry(id, side)
+                    .is_some_and(|entry| comparison.tree(side).kind(entry) != Kind::Folder);
+                files[side] += u32::from(is_file);
+            }
             let is_same = comparison.status(id) == Status::Identical
                 && !comparison.is_only_third(id)
                 && comparison.kind(id) != Kind::Folder;
@@ -176,6 +184,7 @@ impl Report {
             pending.extend(comparison.children(id).iter().rev());
         }
         Ok(Self {
+            files,
             same,
             counts: *comparison.counts(Comparison::ROOT),
             sizes: Sides::from_fn(|side| comparison.tree(side).size(Tree::ROOT)),
@@ -186,16 +195,21 @@ impl Report {
     }
 
     fn head(&self, shared: &Shared, columns: usize) -> Vec<Line<'static>> {
-        let files = Side::ALL
-            .map(|side| counted(self.counts.only[side] + self.counts.modified + self.same));
-        let sized = Side::ALL.map(|side| {
-            let files = &files[usize::from(side == Side::Right)];
-            format!("{files} · {}", format::size(self.sizes[side]))
+        let mut files = Side::ALL.map(|side| match self.files[side] {
+            1 => "1 file".to_owned(),
+            files => format!("{files} files"),
         });
-        let files = match sized.iter().map(|side| text::width(side)).sum::<usize>() {
-            both if both + GAP <= columns => sized,
-            _ => files,
-        };
+        let sizes = Side::ALL.map(|side| format!(" · {}", format::size(self.sizes[side])));
+        let width: usize = files
+            .iter()
+            .chain(&sizes)
+            .map(|said| text::width(said))
+            .sum();
+        if width + GAP <= columns {
+            for (files, size) in files.iter_mut().zip(sizes) {
+                files.push_str(&size);
+            }
+        }
         let mut lines = vec![
             names(shared, columns),
             apart(files, columns, theme::dim()),
@@ -249,11 +263,12 @@ impl Report {
     fn bar(&self, columns: usize) -> Line<'static> {
         let parts = self.parts();
         let widths = shares(parts.map(|(count, ..)| count), columns);
-        let blocks = parts.iter().zip(widths);
         if widths == [0; 4] {
             return Line::styled("█".repeat(columns), Style::new().fg(theme::DIM_TEXT));
         }
-        blocks
+        parts
+            .iter()
+            .zip(widths)
             .map(|((_, _, color), width)| Span::styled("█".repeat(width), Style::new().fg(*color)))
             .collect()
     }
@@ -347,13 +362,6 @@ fn places(comparison: &Comparison) -> Vec<Place> {
     places.extend(beside);
     places.sort_by_key(|place| std::cmp::Reverse(place.counts.total()));
     places
-}
-
-fn counted(files: u32) -> String {
-    match files {
-        1 => "1 file".to_owned(),
-        _ => format!("{files} files"),
-    }
 }
 
 fn names(shared: &Shared, columns: usize) -> Line<'static> {

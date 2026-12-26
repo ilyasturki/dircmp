@@ -7,6 +7,10 @@
 - `gh` lists what can be undone and redone; Enter goes back, or forward, to the chosen step, and stops at the first one that is refused
 - `Ctrl+g` in the directory view shows the comparison in brief: files and sizes, how many differ, what could not be read, and the folders that differ most, with Enter to go there
 
+### Changed
+
+- File diff: in line-by-line mode, the first line is reached with `gg`, as everywhere else, and no longer with a single `g`
+
 ## [1.7.0] - 2026-12-26
 
 Three folders or files can be compared at once, and many cases where a file could be lost or overwritten, above all on a server, are closed.
