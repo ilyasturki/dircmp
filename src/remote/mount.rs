@@ -69,7 +69,8 @@ mod unix {
     const MOUNT_LIMIT: Duration = Duration::from_secs(30);
     const UNMOUNT_LIMIT: Duration = Duration::from_secs(5);
     const INTERRUPTED_LIMIT: Duration = Duration::from_secs(5);
-    const STALLED_LIMIT: Duration = Duration::from_secs(10);
+    // rclone waits 10 s, then 20 s, before it tries a failed upload again.
+    const STALLED_LIMIT: Duration = Duration::from_secs(30);
     const END_LIMIT: Duration = Duration::from_millis(500);
     const QUIET_UPLOAD: Duration = Duration::from_secs(1);
     const POLL: Duration = Duration::from_millis(10);

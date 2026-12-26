@@ -496,29 +496,45 @@ fn serve(sandbox: &mut Sandbox, server: &str) -> Option<Served> {
         return None;
     }
     let log = sandbox.path("served");
+    let protocol: &[&str] = match server {
+        "sftp on a port" => &["sftp", "--no-auth"],
+        _ => &["webdav"],
+    };
     let served = Served(
         sandbox
             .command("rclone")
-            .args(["serve", "webdav", "--addr", "127.0.0.1:0"])
-            .args(["--dir-cache-time", "1ms"])
+            .arg("serve")
+            .args(protocol)
+            .args(["--addr", "127.0.0.1:0", "--dir-cache-time", "1ms"])
             .arg(&root)
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap(),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let address = loop {
+    let port = loop {
         let said = fs::read_to_string(&log).unwrap();
-        let address = said.split_once("http://127.0.0.1:");
-        if let Some((port, _)) = address.and_then(|(_, rest)| rest.split_once('/')) {
-            break format!("http://127.0.0.1:{port}");
+        let after = said.split_once("127.0.0.1:");
+        let port = after.and_then(|(_, rest)| rest.split_once(|c: char| !c.is_ascii_digit()));
+        if let Some((port, _)) = port {
+            break port.to_owned();
         }
         assert!(std::time::Instant::now() < deadline, "{said}");
         std::thread::sleep(Duration::from_millis(5));
     };
+    if server == "sftp on a port" {
+        // Without a password rclone asks for an SSH agent.
+        let obscured = Command::new("rclone").args(["obscure", "any"]).output();
+        let password = String::from_utf8(obscured.unwrap().stdout).unwrap();
+        sandbox.set("RCLONE_CONFIG_S_TYPE", "sftp");
+        sandbox.set("RCLONE_CONFIG_S_HOST", "127.0.0.1");
+        sandbox.set("RCLONE_CONFIG_S_PORT", &port);
+        sandbox.set("RCLONE_CONFIG_S_PASS", password.trim());
+        return Some(served);
+    }
     let keeps_dates = server == "webdav";
     sandbox.set("RCLONE_CONFIG_S_TYPE", "webdav");
-    sandbox.set("RCLONE_CONFIG_S_URL", &address);
+    sandbox.set("RCLONE_CONFIG_S_URL", &format!("http://127.0.0.1:{port}"));
     let vendor = if keeps_dates { "rclone" } else { "other" };
     sandbox.set("RCLONE_CONFIG_S_VENDOR", vendor);
     Some(served)
@@ -1015,10 +1031,16 @@ fn an_upload_whose_server_stops_is_named_and_kept() {
         return;
     }
     let _turn = turn();
-    let mut sandbox = long_upload("off");
-    let (served, mut screen) = start_upload(&mut sandbox, "webdav");
-    drop(served);
-    assert_named_and_kept(&mut screen, "webdav");
+    // Killed, then frozen.
+    for (server, signal) in [("webdav", "-KILL"), ("sftp on a port", "-STOP")] {
+        let mut sandbox = long_upload("off");
+        let (served, mut screen) = start_upload(&mut sandbox, server);
+        let id = served.as_ref().unwrap().0.id().to_string();
+        let sent = Command::new("kill").args([signal, &id]).status();
+        assert!(sent.unwrap().success());
+        screen.wait_exit_within(Duration::from_secs(45));
+        assert_named_and_kept(&mut screen, server);
+    }
 }
 
 #[test]
@@ -1034,6 +1056,27 @@ fn an_upload_whose_terminal_closes_is_kept() {
     let mut caches = fs::read_dir(sandbox.path("cache/dircmp")).unwrap();
     let kept = caches.next().unwrap().unwrap().path().join("unsent/big");
     assert!(fs::read(kept).unwrap() == vec![7; 5 << 19]);
+}
+
+// rclone's first try fails here, and it waits before the next one.
+#[test]
+fn quitting_waits_for_a_slow_upload_over_a_file_of_the_server() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let mut sandbox = long_upload("60k");
+    sandbox.write("left/big", vec![7; 600 << 10]);
+    sandbox.write("right/big", "older\n");
+    let _served = serve(&mut sandbox, "sftp on a port");
+    let mut screen = sandbox.open_with(&["left", "s:right"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press(">");
+    screen.wait_for("[0 diffs]");
+    screen.press("q");
+    let ended = screen.wait_exit_within(Duration::from_secs(45));
+    assert!(ended.success(), "{}", screen.text());
+    assert!(fs::read(sandbox.path("right/big")).unwrap() == vec![7; 600 << 10]);
 }
 
 #[test]

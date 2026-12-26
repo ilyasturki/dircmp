@@ -205,9 +205,13 @@ impl Screen {
     }
 
     pub fn wait_exit(&mut self) -> portable_pty::ExitStatus {
+        self.wait_exit_within(PATIENCE)
+    }
+
+    pub fn wait_exit_within(&mut self, patience: Duration) -> portable_pty::ExitStatus {
         // On Windows the output only ends once the pseudo-terminal is dropped.
         if cfg!(unix) {
-            self.wait("the app to exit", |output| output.ended);
+            self.wait_within(patience, "the app to exit", |output| output.ended);
         }
         self.child.wait().unwrap()
     }
@@ -218,7 +222,11 @@ impl Screen {
     }
 
     fn wait(&self, what: &str, reached: impl Fn(&Output) -> bool) {
-        let deadline = Instant::now() + PATIENCE;
+        self.wait_within(PATIENCE, what, reached);
+    }
+
+    fn wait_within(&self, patience: Duration, what: &str, reached: impl Fn(&Output) -> bool) {
+        let deadline = Instant::now() + patience;
         let (output, changed) = &*self.output;
         let mut output = output.lock().unwrap();
         while !reached(&output) {
