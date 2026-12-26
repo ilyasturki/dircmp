@@ -162,3 +162,30 @@ fn an_empty_folder_differs_without_being_a_file() {
     screen.wait_for("1 only left  0 differ  1 same  0 only right");
     screen.wait_for("1 file · 5 B                      1 file · 5 B");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_low_terminal_says_that_the_list_of_folders_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    for index in 1..=12 {
+        sandbox.write(&format!("left/dir{index:02}/a.txt"), "a\n");
+    }
+    for index in 1..=4 {
+        write_both(&sandbox, &format!("u{index}"), ["a\n", "a\n"]);
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(sandbox.path(&format!("left/u{index}")), locked).unwrap();
+    }
+    if std::fs::read(sandbox.path("left/u1")).is_ok() {
+        return;
+    }
+    let screen = sandbox.open(80, 24);
+    screen.wait_for(" diff");
+    screen.press(OPEN);
+    screen.wait_for("4 could not be read: counted as different");
+    screen.wait_for("↓ 10 more");
+    screen.press("G");
+    screen.wait_for("▸ dir12/");
+    screen.wait_for("↑ 10 more");
+}

@@ -194,7 +194,7 @@ impl Report {
         })
     }
 
-    fn head(&self, shared: &Shared, columns: usize) -> Vec<Line<'static>> {
+    fn head(&self, shared: &Shared, columns: usize, named: usize) -> Vec<Line<'static>> {
         let mut files = Side::ALL.map(|side| match self.files[side] {
             1 => "1 file".to_owned(),
             files => format!("{files} files"),
@@ -235,15 +235,16 @@ impl Report {
                     .into_iter()
                     .map(|line| Line::styled(line, red)),
             );
-            lines.extend(self.errors.iter().map(|(path, error)| {
+            lines.extend(self.errors.iter().take(named).map(|(path, error)| {
                 let error = text::escape(error);
                 let error = text::ellipsize(&error, columns / 2);
                 let room = columns.saturating_sub(text::width(&error) + 2);
                 let path = text::keep_end(&text::name(path.as_os_str()), room);
                 Line::styled(format!("{path}: {error}"), red)
             }));
-            if self.unread > self.errors.len() {
-                let more = self.unread - self.errors.len();
+            let named = named.min(self.errors.len());
+            if named > 0 && self.unread > named {
+                let more = self.unread - named;
                 lines.push(Line::styled(format!("and {more} more"), red));
             }
         }
@@ -401,7 +402,7 @@ impl View for ComparisonDialog {
         let shared = canvas.shared;
         let screen = widgets::dialog_room(canvas.area);
         let columns = COLUMNS.min(screen.width.into());
-        let hints = match self.places() {
+        let mut hints = match self.places() {
             [] => sheet::hints(&["esc: close"], columns),
             _ => sheet::hints(&["j/k: move", "<enter>: go there", "esc: close"], columns),
         };
@@ -409,9 +410,21 @@ impl View for ComparisonDialog {
         let (mut body, mut focus) = (Vec::new(), 0..1);
         let mut footer = Vec::new();
         if let Some(report) = &self.report {
-            body = report.head(shared, columns);
-            body.extend(self.narrowed(shared, columns));
             let count = report.places.len();
+            let narrowed = self.narrowed(shared, columns);
+            // The unreadable names give way before the list loses the line that says it goes on.
+            let least = match count {
+                0 => 0,
+                _ => narrowed.len() + 2 + count.min(sheet::LEAST_SCROLLED),
+            };
+            let fits = usize::from(screen.height).saturating_sub(hints.len() + least);
+            let mut named = SHOWN_ERRORS;
+            body = report.head(shared, columns, named);
+            while named > 0 && body.len() > fits {
+                named -= 1;
+                body = report.head(shared, columns, named);
+            }
+            body.extend(narrowed);
             if count == 0 {
                 footer = method;
             } else {
@@ -429,7 +442,11 @@ impl View for ComparisonDialog {
                     );
                 }
                 body.push(Line::from(heads));
-                let room = usize::from(screen.height).saturating_sub(body.len() + hints.len());
+                if usize::from(screen.height) < hints.len() + count.min(sheet::LEAST_SCROLLED) {
+                    hints.remove(0);
+                }
+                let height = usize::from(screen.height).saturating_sub(hints.len());
+                let room = height.saturating_sub(body.len());
                 let room = match room.checked_sub(method.len()) {
                     Some(left) if left >= count.min(LEAST_PLACES) => {
                         footer = method;
@@ -457,7 +474,10 @@ impl View for ComparisonDialog {
                     });
                 }
                 let at = first + self.cursor - shown.start;
-                focus = at..at + 1;
+                focus = match shown.len() <= height {
+                    true => first..first + shown.len(),
+                    false => at..at + 1,
+                };
             }
         } else {
             body.push(names(shared, columns));
