@@ -84,19 +84,28 @@ pub fn hunks(
 }
 
 fn whole(paths: &Sides<PathBuf>, third: &Path, task: &Task) -> Result<Beside, Stop> {
+    let mut unread = None;
     let equals = Sides::try_from_fn(|side| {
         let pair = Sides::new(paths[side].as_path(), third);
         match same_files(&pair, task) {
             Err(Stop::Cancelled) => Err(Stop::Cancelled),
+            Err(Stop::Failed(why)) if paths[side].is_file() => {
+                unread = Some(why);
+                Ok(false)
+            }
             result => Ok(result.unwrap_or(false)),
         }
     })?;
-    Ok(Beside::Whole(match equals.into_array() {
+    let standing = match equals.into_array() {
         [true, true] => Standing::Same,
         [true, false] => Standing::Equals(Side::Left),
         [false, true] => Standing::Equals(Side::Right),
-        [false, false] => Standing::Differs,
-    }))
+        [false, false] => match unread {
+            Some(why) => return Ok(Beside::Failed(why)),
+            None => Standing::Differs,
+        },
+    };
+    Ok(Beside::Whole(standing))
 }
 
 fn read(path: &Path) -> ThirdFile {

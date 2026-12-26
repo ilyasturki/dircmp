@@ -266,6 +266,27 @@ fn a_third_file_without_text_says_how_it_stands_as_a_whole() {
     screen.wait_until("the word", |screen| hunks(screen) == ["missing"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_said_to_differ_from_the_third() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.write("a", "1\n");
+    sandbox.write("b", "2\n");
+    sandbox.write("c", "1\n");
+    let locked = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(sandbox.path("a"), locked).unwrap();
+    let screen = sandbox.open_with(&["a", "b", "c"], 100, 14);
+    screen.wait_until("the reason in the margin", |screen| {
+        hunks(screen).join(" ").contains("denied")
+    });
+    let screen = sandbox.open_with(&["a", "c", "c"], 100, 14);
+    screen.wait_until("the side it can tell", |screen| {
+        hunks(screen) == ["= right"]
+    });
+}
+
 #[test]
 fn a_third_folder_that_disappears_leaves_the_two_others_at_work() {
     let sandbox = Sandbox::new();
