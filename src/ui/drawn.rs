@@ -445,3 +445,19 @@ fn the_comparison_draws_at_any_size() {
         app.draw_at_every_size(&mut dialog);
     }
 }
+
+#[test]
+fn quitting_starts_no_further_step_of_a_run() {
+    let mut app = App::scanned();
+    for _ in 0..2 {
+        let (comparison, id) = app.entry();
+        let delete = Operation::delete(comparison, id, Side::Left).unwrap();
+        app.shared.operate(delete, None);
+        app.settle(&mut FolderScreen::default());
+    }
+    let mut history = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+    app.keys(history.as_mut(), [KeyCode::Char('G'), KeyCode::Enter]);
+    app.shared.start_quitting();
+    app.settle(history.as_mut());
+    assert_eq!(app.shared.steps().done.len(), 1);
+}

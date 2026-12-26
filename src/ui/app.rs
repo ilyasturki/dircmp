@@ -382,6 +382,7 @@ impl App {
     }
 
     fn leave(&mut self) {
+        self.shared.start_quitting();
         if std::mem::replace(&mut self.quit, true) {
             self.shared.cancel_operations();
             self.cancelled.get_or_insert_with(Instant::now);

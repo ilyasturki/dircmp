@@ -74,7 +74,7 @@ pub struct Shared {
     disk_version: u64,
     // Why the last operation failed, if it did.
     refusal: Option<String>,
-    cancelled: bool,
+    quitting: bool,
 }
 
 pub(super) struct Scan {
@@ -121,7 +121,7 @@ impl Shared {
             copies: Vec::new(),
             disk_version: 0,
             refusal: None,
-            cancelled: false,
+            quitting: false,
             paths,
             config,
         }
@@ -297,7 +297,7 @@ impl Shared {
     }
 
     pub fn undo(&mut self) {
-        if self.cancelled {
+        if self.quitting {
             return;
         }
         self.unsettled.clear();
@@ -306,7 +306,7 @@ impl Shared {
     }
 
     pub fn redo(&mut self) {
-        if self.cancelled {
+        if self.quitting {
             return;
         }
         self.unsettled.clear();
@@ -445,8 +445,12 @@ impl Shared {
         sent
     }
 
-    pub(super) fn cancel_operations(&mut self) {
-        self.cancelled = true;
+    /// What runs is finished, but no further undo or redo starts.
+    pub(super) fn start_quitting(&mut self) {
+        self.quitting = true;
+    }
+
+    pub(super) fn cancel_operations(&self) {
         self.operations.cancel();
     }
 
