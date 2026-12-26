@@ -913,6 +913,34 @@ fn the_old_version_of_a_file_not_sent_is_named_and_kept() {
 }
 
 #[test]
+fn what_an_undo_replaced_is_kept_when_it_is_not_sent() {
+    if !can_mount() {
+        return;
+    }
+    let _turn = turn();
+    let sandbox = long_upload("8k");
+    sandbox.write("left/big", "new\n");
+    sandbox.write("right/big", vec![7; 80 << 10]);
+    let mut screen = sandbox.open_with(&["left", "x:right"], 200, 24);
+    screen.wait_for("[1 diff]");
+    screen.press(">");
+    screen.wait_on("a file to be sent", || {
+        holds(&sandbox, "right/big", "new\n")
+    });
+    screen.wait_for("[0 diffs]");
+    screen.press("u");
+    screen.wait_for("Undone: x:right/big");
+    screen.press("q");
+    screen.wait_for("Waiting for rclone to finish uploading");
+    screen.send("\x03");
+    assert_eq!(screen.wait_exit().exit_code(), 1);
+    let said = screen.text();
+    let (_, old) = said.split_once("What was there before is in ").unwrap();
+    let old = Path::new(old.lines().next().unwrap());
+    assert_eq!(fs::read_to_string(old).unwrap(), "new\n");
+}
+
+#[test]
 fn a_file_dircmp_did_not_send_is_still_where_the_message_says() {
     if !can_mount() {
         return;

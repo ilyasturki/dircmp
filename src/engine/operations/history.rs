@@ -27,6 +27,8 @@ pub(super) struct History {
     stagings: Stagings,
     done: Vec<Entry>,
     undone: Vec<Entry>,
+    // Seen while connected: the connections may be closed by the time `finish` runs.
+    has_remote: bool,
 }
 
 enum Entry {
@@ -99,6 +101,7 @@ impl History {
             stagings,
             done: Vec::new(),
             undone: Vec::new(),
+            has_remote: false,
         }
     }
 
@@ -222,8 +225,11 @@ impl History {
     }
 
     pub fn finish(mut self) -> Option<Replaced> {
+        if !self.has_remote {
+            return None;
+        }
         let mut files = Vec::new();
-        for entry in &self.done {
+        for entry in self.done.iter().chain(&self.undone) {
             if let Entry::Files { exchanges, .. } = entry {
                 files.extend(exchanges.iter().filter_map(|exchange| {
                     let held = exchange.held.as_ref()?;
@@ -244,6 +250,10 @@ impl History {
 
     fn record(&mut self, entry: Entry) -> Outcome {
         let outcome = Outcome::of(&entry, false, Ok(()));
+        if let Entry::Files { exchanges, .. } = &entry {
+            let mut paths = exchanges.iter().map(|exchange| exchange.location.path());
+            self.has_remote |= paths.any(|path| remote::is_remote(&path));
+        }
         let undone = std::mem::take(&mut self.undone);
         undone.iter().for_each(|entry| entry.discard(&self.trash));
         self.done.push(entry);

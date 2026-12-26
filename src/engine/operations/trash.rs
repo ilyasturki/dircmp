@@ -302,7 +302,10 @@ impl Trash {
     // Marked busy: a death before the uploads are over keeps it.
     pub fn hand_over(&mut self, files: Vec<(PathBuf, PathBuf)>) -> Option<Replaced> {
         let mut session = self.session.take_if(|session| session.mark != BUSY)?;
-        let _ = session.mark(BUSY);
+        // One a message named stays where it said.
+        if !session.is_kept {
+            let _ = session.mark(BUSY);
+        }
         Some(Replaced { session, files })
     }
 
