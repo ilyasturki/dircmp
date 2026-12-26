@@ -115,8 +115,8 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<(Exit, Option<Old
         Some(hangup) => Some(hangup),
         None => ended?,
     };
-    let exit = signal.map_or_else(
-        || Exit::Done {
+    let exit = signal.map_or(
+        Exit::Done {
             all_sent: not_sent.is_empty(),
         },
         Exit::Signal,
