@@ -132,7 +132,9 @@ fn a_swap_of_the_panels_turns_every_arrow() {
     let sandbox = Sandbox::new();
     sandbox.write("left/a.txt", "new\n");
     sandbox.write("right/b.txt", "new\n");
-    let screen = open(&sandbox);
+    // Wide enough for the whole path of a temporary folder on macOS.
+    let screen = sandbox.open(240, 30);
+    screen.wait_for(" diff");
     screen.press(">");
     wait_file(&screen, &sandbox.path("right/a.txt"), Some("new\n"));
     screen.press("gh");
