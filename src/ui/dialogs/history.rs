@@ -167,7 +167,9 @@ impl HistoryDialog {
             Line::styled(format!("  {arrow} {} {said}", steps.count()), theme::dim())
         };
         let above = (first > 0).then(|| beyond(&lines[..=first], '↑', "newer"));
-        let below = (end < lines.len()).then(|| beyond(&lines[end - 1..], '↓', "older"));
+        // A refusal too long for the room is read before the steps beyond it are counted.
+        let below = (end < lines.len() && end > chosen.end)
+            .then(|| beyond(&lines[end - 1..], '↓', "older"));
         let mut shown: Vec<Line> = lines
             .into_iter()
             .skip(first)
