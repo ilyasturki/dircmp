@@ -183,3 +183,17 @@ fn an_empty_history_says_what_lands_there() {
         find(screen, "Nothing to undo").is_none()
     });
 }
+
+#[test]
+fn an_empty_folder_is_not_counted_as_a_file() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/new/a.txt", "a\n");
+    std::fs::create_dir(sandbox.path("left/new/empty")).unwrap();
+    sandbox.write("right/other.txt", "x\n");
+    let screen = open(&sandbox);
+    screen.press(">");
+    wait_file(&screen, &sandbox.path("right/new/a.txt"), Some("a\n"));
+    screen.press("gh");
+    screen.wait_for("new/");
+    screen.wait_for(" 1 file");
+}

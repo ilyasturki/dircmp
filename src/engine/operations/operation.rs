@@ -253,12 +253,24 @@ fn files_within(comparison: &Comparison, id: NodeId, side: Side) -> Option<u32> 
     let entry = comparison.entry(id, side)?;
     let tree = comparison.tree(side);
     (tree.kind(entry) == Kind::Folder).then(|| match comparison.kind(id) {
-        Kind::Folder => {
-            let counts = comparison.counts(id);
-            counts.modified + counts.only[side]
-        }
+        Kind::Folder => differing_files(comparison, id, side),
         _ => count_files(tree, entry),
     })
+}
+
+// Unlike `Comparison::counts`, an empty folder is not one.
+fn differing_files(comparison: &Comparison, folder: NodeId, side: Side) -> u32 {
+    let tree = comparison.tree(side);
+    let mut files = 0;
+    let mut pending = vec![folder];
+    while let Some(id) = pending.pop() {
+        pending.extend(comparison.children(id));
+        let is_file = comparison
+            .entry(id, side)
+            .is_some_and(|entry| tree.kind(entry) != Kind::Folder);
+        files += u32::from(is_file && comparison.status(id) != Status::Identical);
+    }
+    files
 }
 
 fn lost_files(comparison: &Comparison, id: NodeId, side: Side) -> u32 {
