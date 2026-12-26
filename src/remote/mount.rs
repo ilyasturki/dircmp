@@ -417,21 +417,25 @@ mod unix {
             let uploads = self.uploads.as_ref()?;
             self.catch_up();
             let mut wait = Wait::new(&self.interrupted);
-            // A file just closed may not be in the queue yet.
+            // A file just closed may not be in the queue yet, but its note says it is to be sent.
+            let has_sent_all = || Server::has_sent_all(&self.cache);
             let mut empty = 0;
             loop {
                 let state = uploads.state()?;
-                if state.pending == 0 {
+                if state.pending > 0 {
+                    uploads.hurry();
+                }
+                if state.pending == 0 && has_sent_all() {
                     empty += 1;
                 } else {
                     empty = 0;
-                    uploads.hurry();
                 }
                 if empty == 2 {
                     return Some(Vec::new());
                 }
                 if !wait.goes_on(Some(state)) {
-                    return uploads.queued();
+                    let queued = uploads.queued()?;
+                    return (!queued.is_empty() || has_sent_all()).then_some(queued);
                 }
             }
         }

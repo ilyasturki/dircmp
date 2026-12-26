@@ -68,7 +68,7 @@ impl Server {
         self.keeps_dates || self.has_hashes
     }
 
-    // Only once rclone ended by itself: during an upload its notes may say that all was sent.
+    // Only while nothing is in rclone's queue: during an upload its notes may say that all was sent.
     pub fn has_sent_all(cache: &Path) -> bool {
         let mut folders = vec![cache.join("vfsMeta")];
         while let Some(folder) = folders.pop() {
