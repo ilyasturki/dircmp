@@ -205,6 +205,7 @@ impl Connection {
 
     fn remember_contents(&self, path: &Path) {
         let mut pending = vec![path.to_owned()];
+        let mut files = Vec::new();
         while let Some(path) = pending.pop() {
             let Ok(found) = fs::symlink_metadata(&path) else {
                 continue;
@@ -212,8 +213,16 @@ impl Connection {
             if found.is_dir() {
                 let items = fs::read_dir(&path).into_iter().flatten().flatten();
                 pending.extend(items.map(|item| item.path()));
-            } else if let (Ok(modified), Ok(content)) = (found.modified(), digest(&path)) {
-                lock(&self.contents).insert((path, milliseconds(modified)), content);
+            } else if found.is_file()
+                && let Ok(modified) = found.modified()
+            {
+                files.push((path, milliseconds(modified)));
+            }
+        }
+        // Dates are all read first: an upload may change one while other files are read.
+        for (path, modified) in files {
+            if let Ok(content) = digest(&path) {
+                lock(&self.contents).insert((path, modified), content);
             }
         }
     }
