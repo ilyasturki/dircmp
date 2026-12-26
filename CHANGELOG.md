@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.7.0] - 2026-12-26
+
+Three folders or files can be compared at once, and many cases where a file could be lost or overwritten, above all on a server, are closed.
 
 ### Added
 
@@ -14,6 +16,7 @@
 
 - `?` and `K` open the same keybindings dialog. Enter runs the chosen action in the one opened with `?`, and changes its keys as before in the one opened with `K`; `e` changes them in both, `d` puts the default back, and an action whose keys you removed is not run
 - The status bar no longer hints at `K`
+- A copy ends once the disk has written the files, so that a power cut leaves none empty: thousands of small files can take a few seconds more
 - Two identical files open on their text, with "identical" in the status bar, and stay there once the last hunk is copied
 
 ### Fixed
@@ -435,6 +438,7 @@ dircmp is rewritten in Rust as a single native program. Keys, settings, ignore f
 - Preferences dialog with date locale setting
 - NixOS packaging via flake.nix
 
+[1.7.0]: https://github.com/ilyasturki/dircmp/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ilyasturki/dircmp/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/ilyasturki/dircmp/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ilyasturki/dircmp/compare/v1.5.0...v1.5.1
