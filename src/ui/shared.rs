@@ -11,7 +11,7 @@ use super::third::Third;
 use super::{Job, Jobs};
 use crate::engine::{
     self, Kept, Matcher, OldVersions, Operation, Operations, Outcome, Pair, Request, ScanOptions,
-    Setting, Stop,
+    Setting, Steps, Stop,
 };
 use crate::format::{self, DateFormat};
 use crate::model::{Comparison, Filter, Kind, Margin, NodeId, Patch, Root, Scope, Sort, Stale};
@@ -72,6 +72,9 @@ pub struct Shared {
     // Of remote files, until the app quits.
     copies: Vec<Copy>,
     disk_version: u64,
+    // Why the last operation failed, if it did.
+    refusal: Option<String>,
+    cancelled: bool,
 }
 
 pub(super) struct Scan {
@@ -117,6 +120,8 @@ impl Shared {
             unsettled: Vec::new(),
             copies: Vec::new(),
             disk_version: 0,
+            refusal: None,
+            cancelled: false,
             paths,
             config,
         }
@@ -281,15 +286,29 @@ impl Shared {
     }
 
     pub fn undo(&mut self) {
+        if self.cancelled {
+            return;
+        }
         self.unsettled.clear();
         self.start_doing(Some("Undoing…".to_owned()));
         self.operations.undo();
     }
 
     pub fn redo(&mut self) {
+        if self.cancelled {
+            return;
+        }
         self.unsettled.clear();
         self.start_doing(Some("Redoing…".to_owned()));
         self.operations.redo();
+    }
+
+    pub fn steps(&self) -> &Steps {
+        self.operations.steps()
+    }
+
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     pub fn disk_version(&self) -> u64 {
@@ -415,7 +434,8 @@ impl Shared {
         sent
     }
 
-    pub(super) fn cancel_operations(&self) {
+    pub(super) fn cancel_operations(&mut self) {
+        self.cancelled = true;
         self.operations.cancel();
     }
 
@@ -443,6 +463,7 @@ impl Shared {
         if self.doing.is_empty() {
             (self.busy_since, self.slow) = (None, false);
         }
+        self.refusal = outcome.result.as_ref().err().map(ToString::to_string);
         match (outcome.result, outcome.reversed, &outcome.touched) {
             (Err(stop), ..) => self.show_toast(stop.to_string()),
             (Ok(()), Some(done), Some(path)) => {

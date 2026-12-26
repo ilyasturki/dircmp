@@ -15,7 +15,8 @@ pub use compare::{Pair, compare};
 pub use contents::same_files;
 pub use ignore::Matcher;
 pub use operations::{
-    Kept, OldVersions, Operation, Operations, Outcome, PairChange, Removal, Setting,
+    Act, Change, Kept, OldVersions, Operation, Operations, Outcome, PairChange, Removal, Setting,
+    Step, Steps,
 };
 pub use scan::{ScanOptions, scan, scan_names};
 pub use task::{Stop, Task};

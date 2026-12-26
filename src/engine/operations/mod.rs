@@ -5,6 +5,7 @@ mod location;
 mod operation;
 mod plan;
 mod staging;
+mod steps;
 mod sync;
 mod trash;
 
@@ -22,6 +23,7 @@ use trash::{Replaced, Trash};
 
 pub use operation::{Operation, Removal};
 pub(crate) use staging::is_staging;
+pub use steps::{Act, Change, Step, Steps};
 pub use trash::Kept;
 pub(crate) use trash::create_private;
 
@@ -61,7 +63,8 @@ enum Request {
 
 pub struct Operations {
     requests: Option<Sender<Request>>,
-    outcomes: Receiver<(Outcome, u32)>,
+    outcomes: Receiver<(Outcome, Steps, u32)>,
+    steps: Steps,
     pending: VecDeque<Task>,
     kept: Receiver<Kept>,
     is_open: Arc<AtomicBool>,
@@ -121,13 +124,14 @@ impl Operations {
                         continue;
                     }
                 };
-                let _ = sender.send((effect, swaps));
+                let _ = sender.send((effect, history.steps(), swaps));
             }
             history.finish()
         });
         Self {
             requests: Some(requests),
             outcomes,
+            steps: Steps::default(),
             kept,
             is_open,
             pending: VecDeque::new(),
@@ -150,11 +154,17 @@ impl Operations {
 
     pub fn swap_sides(&mut self) {
         self.swaps += 1;
+        self.steps.swap_sides();
         self.send(Request::SwapSides);
     }
 
     pub fn cancel(&self) {
         self.pending.iter().for_each(Task::cancel);
+    }
+
+    /// As they were when the last outcome came.
+    pub fn steps(&self) -> &Steps {
+        &self.steps
     }
 
     pub fn are_pending(&self) -> bool {
@@ -184,13 +194,15 @@ impl Operations {
         self.receive(answer)
     }
 
-    fn receive(&mut self, answer: Option<(Outcome, u32)>) -> Option<Outcome> {
-        let (mut outcome, swaps) = answer?;
+    fn receive(&mut self, answer: Option<(Outcome, Steps, u32)>) -> Option<Outcome> {
+        let (mut outcome, steps, swaps) = answer?;
+        self.steps = steps;
         self.pending.pop_front();
-        if let Some(change) = &mut outcome.pair
-            && (self.swaps - swaps) % 2 == 1
-        {
-            change.pair.swap();
+        if (self.swaps - swaps) % 2 == 1 {
+            self.steps.swap_sides();
+            if let Some(change) = &mut outcome.pair {
+                change.pair.swap();
+            }
         }
         Some(outcome)
     }

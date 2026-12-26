@@ -435,6 +435,16 @@ pub(super) const DEFAULTS: &[Default] = &[
         command: Command::Redo,
     },
     Default {
+        id: "history",
+        mode: Mode::Universal,
+        label: "",
+        description: "history",
+        help: "Show what can be undone and redone, and go back to a step",
+        keys: &["gh"],
+        help_key: "gh",
+        command: Command::OpenHistory,
+    },
+    Default {
         id: "preferences",
         mode: Mode::Universal,
         label: ",",

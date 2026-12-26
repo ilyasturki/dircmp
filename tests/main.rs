@@ -4,6 +4,7 @@ mod dialogs;
 mod file_screen;
 mod folder_bugs;
 mod folder_screen;
+mod history;
 mod ignoring;
 mod operations;
 #[cfg(unix)]

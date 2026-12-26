@@ -1,6 +1,7 @@
 mod confirm_delete;
 mod context_menu;
 mod filter;
+mod history;
 mod ignore;
 mod keybindings;
 mod preferences;
@@ -28,6 +29,7 @@ pub fn open(command: Command, shared: &Shared) -> Option<Box<dyn View>> {
             command == Command::OpenHelp,
         )),
         Command::OpenPreferences => Box::new(preferences::Preferences::default()),
+        Command::OpenHistory => Box::new(history::HistoryDialog::new(shared)),
         Command::OpenIgnore => Box::new(ignore::IgnoreDialog::default()),
         _ => return None,
     })

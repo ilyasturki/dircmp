@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::Setting;
 use super::plan::{Plan, Scanned};
+use super::steps::{Act, Change};
 use crate::diff::Splice;
 use crate::engine::{Pair, Task};
 use crate::model::{Comparison, EntryId, Kind, NodeId, Status, Tree};
@@ -13,6 +14,8 @@ use crate::side::{Side, Sides};
 pub struct Operation {
     pub(super) work: Work,
     pub(super) files: u32,
+    // How many files a folder's copy or deletion is about.
+    pub(super) within: Option<u32>,
     // Both sides as they are on screen, for what a refresh had not shown yet to be left alone.
     pub(super) shown: Option<Sides<Arc<Tree>>>,
     removes: Option<Removal>,
@@ -78,6 +81,10 @@ impl Spot {
     pub fn path(&self) -> PathBuf {
         self.root.join(&self.relative)
     }
+
+    pub fn change(&self, act: Act, files: Option<u32>) -> Change {
+        Change::below(act, self.root.clone(), self.relative.clone(), files)
+    }
 }
 
 impl Operation {
@@ -88,6 +95,7 @@ impl Operation {
         }
         if comparison.entry(id, to.other()).is_none() {
             return Some(Self {
+                within: files_within(comparison, id, to),
                 shown: Some(comparison.shared_trees()),
                 ..Self::quiet(Work::Clear(Spot::of(comparison, id, to), to))
             });
@@ -129,6 +137,7 @@ impl Operation {
         });
         Some(Self {
             files: removes.as_ref().map_or(0, |removal| removal.files),
+            within: files_within(comparison, id, to.other()),
             shown: Some(comparison.shared_trees()),
             work: Work::Copy { spots, to },
             removes,
@@ -144,6 +153,7 @@ impl Operation {
         let files = count_files(tree, entry);
         Some(Self {
             files,
+            within: (tree.kind(entry) == Kind::Folder).then_some(files),
             removes: Some(Removal {
                 path: spot.path(),
                 kind: removed_kind(tree, entry),
@@ -219,6 +229,7 @@ impl Operation {
         Self {
             work: self.work.clone(),
             files: self.files,
+            within: self.within,
             shown: None,
             removes: self.removes.clone(),
             ignored: Vec::new(),
@@ -229,11 +240,25 @@ impl Operation {
         Self {
             work,
             files: 0,
+            within: None,
             shown: None,
             removes: None,
             ignored: Vec::new(),
         }
     }
+}
+
+// The files of a folder that differ from the other side's, taking what `side` has.
+fn files_within(comparison: &Comparison, id: NodeId, side: Side) -> Option<u32> {
+    let entry = comparison.entry(id, side)?;
+    let tree = comparison.tree(side);
+    (tree.kind(entry) == Kind::Folder).then(|| match comparison.kind(id) {
+        Kind::Folder => {
+            let counts = comparison.counts(id);
+            counts.modified + counts.only[side]
+        }
+        _ => count_files(tree, entry),
+    })
 }
 
 fn lost_files(comparison: &Comparison, id: NodeId, side: Side) -> u32 {

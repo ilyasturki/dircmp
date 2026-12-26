@@ -410,3 +410,21 @@ fn a_long_jump_is_still_made_when_the_listing_is_replaced_under_it() {
     let shown = app.shown(dialog.as_mut());
     assert!(shown.contains("Delete only-left"), "{shown}");
 }
+
+#[test]
+fn the_history_draws_at_any_size() {
+    let mut app = App::scanned();
+    let mut empty = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+    app.draw_at_every_size(empty.as_mut());
+    for _ in 0..3 {
+        let (comparison, id) = app.entry();
+        let delete = Operation::delete(comparison, id, Side::Left).unwrap();
+        app.shared.operate(delete, None);
+        app.settle(&mut FolderScreen::default());
+        let mut view = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+        app.draw_at_every_size(view.as_mut());
+        app.keys(view.as_mut(), [KeyCode::Char('G'), KeyCode::Enter]);
+        app.settle(view.as_mut());
+        app.draw_at_every_size(view.as_mut());
+    }
+}

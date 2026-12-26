@@ -55,6 +55,7 @@ pub enum Command {
     OpenInEditor,
     Undo,
     Redo,
+    OpenHistory,
     Refresh,
     MarkPair,
     Unpair,

@@ -10,6 +10,7 @@ use super::location::{At, Location, Opened};
 use super::operation::{Spot, Work};
 use super::plan::{Plan, Scanned, Step};
 use super::staging::{Staging, Stagings};
+use super::steps::{Act, Change, Step as Past, Steps};
 use super::sync::Syncs;
 use super::trash::{Replaced, Trash};
 use super::{Operation, Outcome, PairChange, Setting};
@@ -33,6 +34,7 @@ pub(super) struct History {
 
 enum Entry {
     Files {
+        change: Change,
         target: PathBuf,
         exchanges: Vec<Exchange>,
         // Where undos and redos that failed set things aside.
@@ -106,17 +108,21 @@ impl History {
     }
 
     pub fn run(&mut self, operation: Operation, setting: &Setting, task: &Task) -> Outcome {
-        let announced = operation.files;
+        let (announced, within) = (operation.files, operation.within);
         let shown = operation.shown.map(|shown| shown.map(Scanned::new));
         let kept_in: String;
-        let (target, exchanges, what) = match operation.work {
+        let (change, target, exchanges, what) = match operation.work {
             Work::Pair(pair) => return self.record(Entry::Pair { pair, added: true }),
             Work::Unpair(pair) => return self.record(Entry::Pair { pair, added: false }),
             Work::Copy { spots, to } => {
                 let result = renew(&Side::ALL.map(|side| spots[side].path()))
                     .and_then(|()| planned(&shown, to, setting, task))
                     .and_then(|plan| self.copy(&spots, to, announced, plan, task));
-                (spots[to].path(), result, "Not copied")
+                let change = Change {
+                    from: Some(spots[to.other()].root.clone()),
+                    ..spots[to].change(Act::Copy, within)
+                };
+                (change, spots[to].path(), result, "Not copied")
             }
             Work::Clear(spot, side) => {
                 let result = renew(&[spot.path()])
@@ -125,7 +131,8 @@ impl History {
                         plan.clear(&spot.relative)?;
                         self.exchange(plan.steps, task)
                     });
-                (spot.path(), result, "Not deleted")
+                let change = spot.change(Act::Delete, within);
+                (change, spot.path(), result, "Not deleted")
             }
             Work::Delete(spot, side) => {
                 let result = renew(&[spot.path()])
@@ -135,7 +142,8 @@ impl History {
                         plan.refuse_more_than(announced, &spot.path())?;
                         self.exchange(plan.steps, task)
                     });
-                (spot.path(), result, "Not deleted")
+                let change = spot.change(Act::Delete, within);
+                (change, spot.path(), result, "Not deleted")
             }
             Work::Write {
                 paths,
@@ -145,13 +153,27 @@ impl History {
                 splice,
             } => {
                 let path = &paths[to];
+                let [from, change] = [to.other(), to].map(|side| {
+                    let below = shown
+                        .as_ref()
+                        .and_then(|shown| shown[side].below(&paths[side]));
+                    let (root, path) = below.map_or_else(
+                        || (paths[side].clone(), PathBuf::new()),
+                        |location| (location.root, location.relative),
+                    );
+                    Change::below(Act::Hunk, root, path, None)
+                });
+                let change = Change {
+                    from: Some(from.root),
+                    ..change
+                };
                 let result = renew(&Side::ALL.map(|side| paths[side].clone()))
                     .and_then(|()| refuse_links_above(shown.as_ref(), &paths))
                     .and_then(|()| unchanged(&paths[to.other()], &splice.source))
                     .and_then(|()| {
                         self.write(path, &real, &expected, &splice.apply(&expected), task)
                     });
-                (path.clone(), result, "Not saved")
+                (change, path.clone(), result, "Not saved")
             }
             Work::Send {
                 path,
@@ -174,11 +196,13 @@ impl History {
                     "Not sent, your version is in {}",
                     text::name(copy.as_os_str())
                 );
-                (path, result, kept_in.as_str())
+                let change = Change::below(Act::Edit, path.clone(), PathBuf::new(), None);
+                (change, path, result, kept_in.as_str())
             }
         };
         match exchanges {
             Ok(exchanges) if !exchanges.is_empty() => self.record(Entry::Files {
+                change,
                 target,
                 exchanges,
                 set_aside: Vec::new(),
@@ -238,6 +262,14 @@ impl History {
             }
         }
         self.trash.hand_over(files)
+    }
+
+    pub fn steps(&self) -> Steps {
+        let steps = |entries: &[Entry]| entries.iter().map(Entry::step).collect();
+        Steps {
+            done: steps(&self.done),
+            undone: steps(&self.undone),
+        }
     }
 
     pub fn swap_sides(&mut self) {
@@ -511,6 +543,16 @@ fn stage_with_parents(
 }
 
 impl Entry {
+    fn step(&self) -> Past {
+        match self {
+            Entry::Files { change, .. } => Past::Files(change.clone()),
+            Entry::Pair { pair, added } => Past::Pair(PairChange {
+                pair: pair.clone(),
+                added: *added,
+            }),
+        }
+    }
+
     fn discard(&self, trash: &Trash) {
         if let Entry::Files { exchanges, .. } = self {
             for exchange in exchanges {

@@ -204,6 +204,7 @@ Works everywhere.
 | `H` / `L`   | Focus left / right side |
 | `r`         | Refresh comparison      |
 | `u` / `U`   | Undo / redo             |
+| `gh`        | Undo and redo history   |
 | `,`         | Open preferences        |
 | `K`         | Edit keybindings        |
 | `?`         | Show all keybindings    |
