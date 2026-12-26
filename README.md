@@ -213,16 +213,16 @@ Works everywhere.
 
 **Navigation**
 
-| Key            | Action                 |
-| -------------- | ---------------------- |
-| `j` / `↓`      | Move cursor down       |
-| `k` / `↑`      | Move cursor up         |
-| `G` / `gg`     | Jump to last / first   |
-| `Ctrl+d` / `u` | Half page down / up    |
-| `Ctrl+f` / `b` | Full page down / up    |
-| `Ctrl+e` / `y` | Scroll view down / up  |
-| `zz`           | Center cursor in view  |
-| `zt` / `zb`    | Cursor to top / bottom |
+| Key                 | Action                 |
+| ------------------- | ---------------------- |
+| `j` / `↓`           | Move cursor down       |
+| `k` / `↑`           | Move cursor up         |
+| `G` / `gg`          | Jump to last / first   |
+| `Ctrl+d` / `u`      | Half page down / up    |
+| `Ctrl+f` / `b`      | Full page down / up    |
+| `Ctrl+e` / `Ctrl+y` | Scroll view down / up  |
+| `zz`                | Center cursor in view  |
+| `zt` / `zb`         | Cursor to top / bottom |
 
 **Tree**
 
@@ -273,26 +273,26 @@ Works everywhere.
 
 ![In the file view, > copies a changed block from left to right, a switches to line mode, > copies a single line, and u undoes that copy.](assets/hunks.gif)
 
-| Key            | Action                                   |
-| -------------- | ---------------------------------------- |
-| `j` / `↓`      | Next change (or line in line mode)       |
-| `k` / `↑`      | Previous change (or line)                |
-| `G` / `gg`     | Jump to last / first change              |
-| `Ctrl+e` / `y` | Scroll view down / up                    |
-| `h` / `←`      | Scroll left, when lines are not wrapped  |
-| `l` / `→`      | Scroll right, when lines are not wrapped |
-| `zz`           | Center focused change in view            |
-| `zt` / `zb`    | Focused change to top / bottom           |
-| `>`            | Copy focused hunk to right               |
-| `<`            | Copy focused hunk to left                |
-| `Space`        | Copy focused hunk from focused side      |
-| `o`            | Swap right / third file                  |
-| `y`            | Yank focused hunk to clipboard           |
-| `}` / `{`      | Increase / decrease context lines        |
-| `a`            | Toggle line-by-line selection mode       |
-| `w`            | Toggle soft-wrap for long lines          |
-| `e`            | Open focused side in `$EDITOR`           |
-| `q` / `Esc`    | Close file diff view                     |
+| Key                 | Action                                   |
+| ------------------- | ---------------------------------------- |
+| `j` / `↓`           | Next change (or line in line mode)       |
+| `k` / `↑`           | Previous change (or line)                |
+| `G` / `gg`          | Jump to last / first change              |
+| `Ctrl+e` / `Ctrl+y` | Scroll view down / up                    |
+| `h` / `←`           | Scroll left, when lines are not wrapped  |
+| `l` / `→`           | Scroll right, when lines are not wrapped |
+| `zz`                | Center focused change in view            |
+| `zt` / `zb`         | Focused change to top / bottom           |
+| `>`                 | Copy focused hunk to right               |
+| `<`                 | Copy focused hunk to left                |
+| `Space`             | Copy focused hunk from focused side      |
+| `o`                 | Swap right / third file                  |
+| `y`                 | Yank focused hunk to clipboard           |
+| `}` / `{`           | Increase / decrease context lines        |
+| `a`                 | Toggle line-by-line selection mode       |
+| `w`                 | Toggle soft-wrap for long lines          |
+| `e`                 | Open focused side in `$EDITOR`           |
+| `q` / `Esc`         | Close file diff view                     |
 
 Two identical files show their whole text: `j` / `k` and `G` / `gg` then move the view.
 
