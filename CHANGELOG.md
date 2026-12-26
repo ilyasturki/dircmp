@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.8.0] - 2026-12-26
+
+Two new windows: the history of what can be undone, and the whole comparison in brief.
 
 ### Added
 
@@ -10,6 +12,10 @@
 ### Changed
 
 - File diff: in line-by-line mode, the first line is reached with `gg`, as everywhere else, and no longer with a single `g`
+
+### Fixed
+
+- Swapping the panels right after a copy, or during a refresh, no longer leaves "Scanning directories..." on screen until the next key
 
 ## [1.7.0] - 2026-12-26
 
@@ -449,6 +455,7 @@ dircmp is rewritten in Rust as a single native program. Keys, settings, ignore f
 - Preferences dialog with date locale setting
 - NixOS packaging via flake.nix
 
+[1.8.0]: https://github.com/ilyasturki/dircmp/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/ilyasturki/dircmp/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/ilyasturki/dircmp/compare/v1.5.2...v1.6.0
 [1.5.2]: https://github.com/ilyasturki/dircmp/compare/v1.5.1...v1.5.2
