@@ -4,6 +4,7 @@ name: Release
 # everything up to publishing.
 on:
     push:
+        branches: ['ci/**']
         tags:
             - 'v*'
     workflow_dispatch:
