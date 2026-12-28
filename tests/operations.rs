@@ -962,22 +962,38 @@ fn the_editor_does_not_open_from_a_file_while_files_are_written() {
 const MANY_OWNERS: [&str; 3] = ["--user", "--map-root-user", "--map-auto"];
 
 #[cfg(target_os = "linux")]
+fn as_root_of_many(program: &str, argument: &str, file: &Path) {
+    let mut command = std::process::Command::new("unshare");
+    command
+        .args(MANY_OWNERS)
+        .args([program, argument])
+        .arg(file);
+    assert!(command.status().unwrap().success(), "{command:?}");
+}
+
+#[cfg(target_os = "linux")]
+fn given_away(file: &Path, mode: u32) {
+    as_root_of_many("chown", "1000:1000", file);
+    // After the owner, whose change clears setuid and setgid.
+    as_root_of_many("chmod", &format!("{mode:o}"), file);
+}
+
+#[cfg(target_os = "linux")]
+fn rights(file: &Path) -> Option<(u32, u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let found = fs::metadata(file).ok()?;
+    Some((found.uid(), found.gid(), found.mode() & 0o7777))
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::process::Command;
 
     if !crate::trash::can_unshare(&MANY_OWNERS) {
         return;
     }
-    let as_root = |program: &str, argument: &str, file: &Path| {
-        let mut command = Command::new("unshare");
-        command
-            .args(MANY_OWNERS)
-            .args([program, argument])
-            .arg(file);
-        assert!(command.status().unwrap().success(), "{command:?}");
-    };
     // With sudo the owner is kept, without it the group alone can be.
     let cases: [(u32, &[&str]); 2] = [
         (0o6754, &[]),
@@ -990,9 +1006,7 @@ fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
         let sandbox = Sandbox::new();
         sandbox.write("left/f", "new line\n");
         let target = sandbox.write("right/f", "old line\n");
-        as_root("chown", "1000:1000", &target);
-        // After the owner, whose change clears setuid and setgid.
-        as_root("chmod", &format!("{mode:o}"), &target);
+        given_away(&target, mode);
         let before = fs::metadata(&target).unwrap();
         let args = [&MANY_OWNERS[..], without_sudo, &[BINARY, "left", "right"]].concat();
         let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
@@ -1017,5 +1031,125 @@ fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
             (owner, before.gid(), before.permissions().mode())
         );
         assert_ne!(before.uid(), own);
+    }
+}
+
+// Undo and redo copy back from the trash, on another disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hunk_copied_into_a_file_leaves_no_setuid_or_setgid_to_another_owner_or_group() {
+    if !crate::trash::can_unshare(&MANY_OWNERS) {
+        return;
+    }
+    // With sudo the owner is kept, without it the group alone can be, when it is one's own.
+    let sudo: &[&str] = &[];
+    let member: &[&str] = &["setpriv", "--bounding-set=-chown", "--groups=1000"];
+    let stranger: &[&str] = &["setpriv", "--bounding-set=-chown", "--clear-groups"];
+    for (mode, run_as, left_mode) in [
+        (0o6754, sudo, 0o6754),
+        (0o6754, member, 0o2754),
+        (0o4664, member, 0o664),
+        (0o2664, stranger, 0o664),
+    ] {
+        let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
+        let mut sandbox = Sandbox::new();
+        sandbox.set("XDG_CACHE_HOME", elsewhere.path().to_str().unwrap());
+        let source = sandbox.write("left/f", "new line\n");
+        let target = sandbox.write("right/f", "old line\n");
+        given_away(&target, mode);
+        let (own, own_group, _) = rights(&source).unwrap();
+        let (other, other_group, _) = rights(&target).unwrap();
+        assert_ne!(own, other);
+        let expected = if run_as == sudo {
+            (other, other_group, left_mode)
+        } else if run_as == member {
+            (own, other_group, left_mode)
+        } else {
+            (own, own_group, left_mode)
+        };
+        let args = [&MANY_OWNERS[..], run_as, &[BINARY, "left", "right"]].concat();
+        let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
+        screen.wait_for("1 diff");
+        screen.press("\r");
+        screen.wait_for("old line");
+
+        for (key, content) in [
+            (">", "new line\n"),
+            ("u", "old line\n"),
+            ("U", "new line\n"),
+        ] {
+            screen.press(key);
+
+            screen.wait_on("the file to be written", || {
+                fs::read_to_string(&target).is_ok_and(|text| text == content)
+            });
+            assert_eq!(rights(&target), Some(expected), "{mode:o} {run_as:?} {key}");
+            if key == ">" {
+                screen.press("q");
+                screen.wait_for("identical");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_deleted_to_another_disk_comes_back_with_its_owner_and_group() {
+    if !crate::trash::can_unshare(&MANY_OWNERS) {
+        return;
+    }
+    let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut sandbox = Sandbox::new();
+    sandbox.set("XDG_CACHE_HOME", elsewhere.path().to_str().unwrap());
+    sandbox.write("left/same", "same");
+    sandbox.write("right/same", "same");
+    let file = sandbox.write("left/d/tool", "tool");
+    let folder = sandbox.path("left/d");
+    given_away(&file, 0o6754);
+    given_away(&folder, 0o2775);
+    let before = (rights(&folder), rights(&file));
+    let args = [&MANY_OWNERS[..], &[BINARY, "left", "right"]].concat();
+    let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
+    screen.wait_for("1 diff");
+    screen.press("d");
+    screen.wait_for("Cancel (n)");
+    screen.press("y");
+    screen.wait_on("the folder to go", || !folder.exists());
+
+    screen.press("u");
+
+    screen.wait_on("the folder to come back as it was", || {
+        (rights(&folder), rights(&file)) == before
+    });
+    // Or the sandbox could not be removed.
+    as_root_of_many("chown", "0:0", &folder);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_copied_whole_never_becomes_setuid_to_another_than_its_owner() {
+    if !crate::trash::can_unshare(&MANY_OWNERS) {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    sandbox.write("right/same", "same");
+    sandbox.write("left/same", "same");
+    let theirs = sandbox.write("left/theirs", "theirs");
+    given_away(&theirs, 0o6754);
+    let mine = sandbox.write("left/mine", "mine");
+    as_root_of_many("chmod", "6754", &mine);
+    let (own, group, _) = rights(&mine).unwrap();
+    let args = [&MANY_OWNERS[..], &[BINARY, "left", "right"]].concat();
+    let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
+    screen.wait_for("2 diffs");
+
+    for (keys, name, mode) in [("", "mine", 0o6754), ("G", "theirs", 0o754)] {
+        screen.press(keys);
+        screen.press(">");
+
+        let copy = sandbox.path(&format!("right/{name}"));
+        screen.wait_on("the copy, with its permissions", || {
+            rights(&copy) == Some((own, group, mode))
+        });
     }
 }

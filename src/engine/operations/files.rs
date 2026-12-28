@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fs::{File, FileTimes, Metadata};
+use std::fs::{File, FileTimes, Metadata, Permissions};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -152,21 +152,26 @@ pub(super) fn copy(
     task: &Task,
     syncs: &mut Syncs,
 ) -> Result<(), Stop> {
-    if find(to)?.is_some() {
-        return Err(refused(to.path, "Already exists"));
-    }
-    let mut copy = Copy {
+    let copy = Copy {
         links,
         task,
         syncs,
         taken: Taken::Refuse,
+        keeps_owner: false,
     };
-    copy.run(from, to, relative)
+    copy.start(from, to, relative)
 }
 
 // One of the app's own, or of no link followed.
 pub(super) fn copy_plain(from: At, to: At, task: &Task, syncs: &mut Syncs) -> Result<(), Stop> {
-    copy(from, to, Path::new(""), &Links::default(), task, syncs)
+    let copy = Copy {
+        links: &Links::default(),
+        task,
+        syncs,
+        taken: Taken::Refuse,
+        keeps_owner: true,
+    };
+    copy.start(from, to, Path::new(""))
 }
 
 // Nothing was at the destination: what a copy finds taken is another of its names, on a disk that
@@ -182,9 +187,17 @@ struct Copy<'a> {
     task: &'a Task,
     syncs: &'a mut Syncs,
     taken: Taken,
+    keeps_owner: bool,
 }
 
 impl Copy<'_> {
+    fn start(mut self, from: At, to: At, relative: &Path) -> Result<(), Stop> {
+        if find(to)?.is_some() {
+            return Err(refused(to.path, "Already exists"));
+        }
+        self.run(from, to, relative)
+    }
+
     fn check(&self, result: io::Result<()>, from: At, to: At) -> Result<(), Stop> {
         match result {
             Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(failed(to.path, &error)),
@@ -254,7 +267,12 @@ impl Copy<'_> {
             self.run(child, copied, &relative.join(&name))?;
         }
         let handle = copied.handle();
-        copied.finish(found.modified, found.permissions);
+        let old = inside.handle().and_then(|inside| inside.metadata().ok());
+        let permissions = match (&handle, old) {
+            (Some(folder), Some(old)) if self.keeps_owner => take_over(folder, &old, true),
+            _ => found.permissions,
+        };
+        copied.finish(found.modified, permissions);
         handle.map_or(Ok(()), |handle| self.syncs.add(handle, to.path))
     }
 
@@ -274,8 +292,9 @@ impl Copy<'_> {
             let _ = to.folder.remove_file(to.name);
             return Err(stop);
         }
+        let permissions = take_over(&target, &found, self.keeps_owner);
         // Some file systems hold neither permissions nor times: the content is still worth copying.
-        let _ = target.set_permissions(found.permissions());
+        let _ = target.set_permissions(permissions);
         if let Ok(modified) = found.modified() {
             let _ = target.set_times(FileTimes::new().set_modified(modified));
         }
@@ -310,19 +329,37 @@ pub(super) fn write(to: At, content: &[u8], old: &Metadata) -> Result<(), Stop> 
     let write = || {
         let mut target = to.folder.create(to.name)?;
         io::Write::write_all(&mut target, content)?;
-        // Only root may give a file away: the group alone is the next best.
-        // Before the permissions: a change of owner clears setuid and setgid.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, fchown};
-            if fchown(&target, Some(old.uid()), Some(old.gid())).is_err() {
-                let _ = fchown(&target, None, Some(old.gid()));
-            }
-        }
-        let _ = target.set_permissions(old.permissions());
+        let _ = target.set_permissions(take_over(&target, old, true));
         sync(&target)
     };
     write().map_err(|error| failed(to.path, &error))
+}
+
+// The permissions of `old` that `target` may have: no setuid or setgid for another owner or group.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn take_over(target: &File, old: &Metadata, keeps_owner: bool) -> Permissions {
+    #[allow(unused_mut)]
+    let mut permissions = old.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+
+        // Only root may give a file away: the group alone is the next best.
+        // Before the permissions are set: a change of owner clears setuid and setgid.
+        if keeps_owner && fchown(target, Some(old.uid()), Some(old.gid())).is_err() {
+            let _ = fchown(target, None, Some(old.gid()));
+        }
+        let new = target.metadata().ok();
+        let mut mode = permissions.mode();
+        if new.as_ref().is_none_or(|new| new.uid() != old.uid()) {
+            mode &= !0o4000;
+        }
+        if new.is_none_or(|new| new.gid() != old.gid()) {
+            mode &= !0o2000;
+        }
+        permissions.set_mode(mode);
+    }
+    permissions
 }
 
 // Gives back what the app holds, which goes only once it has arrived.
@@ -411,6 +448,7 @@ pub(super) fn complete(from: At, to: At) -> Result<(), Stop> {
         task: &Task::default(),
         syncs: &mut syncs,
         taken: Taken::Keep,
+        keeps_owner: true,
     };
     copy.run(from, to, Path::new(""))?;
     syncs.finish()
