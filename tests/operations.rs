@@ -883,3 +883,70 @@ fn a_linked_folder_is_not_gone_through() {
     }
     assert_eq!(desk.listing("outside"), ["f: precious"]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn neither_the_editor_nor_the_diff_command_opens_while_files_are_written() {
+    let mut sandbox = Sandbox::new();
+    let opened = sandbox.path("opened");
+    let program = sandbox.script("program", &format!("echo ran >> '{}'", opened.display()));
+    sandbox.set("EDITOR", program.to_str().unwrap());
+    sandbox.write(
+        "config/dircmp/config.json",
+        format!(r#"{{"diffCommand": "{}"}}"#, program.display()),
+    );
+    sandbox.write("left/d/z", "z\n");
+    sandbox.write("left/f", "new\n");
+    sandbox.write("right/f", "old\n");
+    crate::trash::pause_at(&mut sandbox, "/z");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("2 diffs");
+    screen.press(">");
+    crate::trash::wait_for_the_pause(&sandbox, &screen);
+    let refused = "Not opened: a file operation is still running";
+    let ran = || fs::read_to_string(&opened).unwrap_or_default().lines().count();
+
+    // The editor, then the diff command, from the folders.
+    for keys in ["Ge", "\r"] {
+        screen.press(keys);
+        screen.wait_for(refused);
+        screen.wait_until("the message to go", |shown| find(shown, refused).is_none());
+    }
+
+    assert_eq!(ran(), 0);
+    sandbox.write("pause.go", "");
+    screen.wait_for("[1 diff]");
+    screen.press("Ge");
+    screen.wait_on("the editor to run", || ran() == 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_editor_does_not_open_from_a_file_while_files_are_written() {
+    let mut sandbox = Sandbox::new();
+    let opened = sandbox.path("opened");
+    let program = sandbox.script("program", &format!("echo ran >> '{}'", opened.display()));
+    sandbox.set("EDITOR", program.to_str().unwrap());
+    sandbox.write("left/d/z", "z\n");
+    sandbox.write("left/f", "new line\n");
+    sandbox.write("right/f", "old line\n");
+    crate::trash::pause_at(&mut sandbox, "/z");
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("2 diffs");
+    screen.press(">");
+    crate::trash::wait_for_the_pause(&sandbox, &screen);
+    screen.press("G\r");
+    screen.wait_for("old line");
+
+    screen.press("e");
+
+    screen.wait_for("Not opened: a file operation is still running");
+    assert!(!opened.exists());
+    sandbox.write("pause.go", "");
+    screen.press("q");
+    screen.wait_for("[1 diff]");
+    screen.press("\r");
+    screen.wait_for("old line");
+    screen.press("e");
+    screen.wait_on("the editor to run", || opened.exists());
+}

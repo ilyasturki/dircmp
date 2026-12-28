@@ -357,6 +357,11 @@ impl App {
             Action::Run(mut program) => {
                 self.run(&mut program, Vec::new(), terminal)?;
             }
+            // A file being written would be opened as it was, or half written.
+            Action::Edit { .. } if self.shared.is_operating() => {
+                self.shared
+                    .show_toast("Not opened: a file operation is still running");
+            }
             Action::Edit {
                 mut program,
                 files,
