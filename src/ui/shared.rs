@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::programs::{self, Copy};
@@ -66,6 +67,8 @@ pub struct Shared {
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
     yanking: Option<Job<Yanked>>,
+    // Not the job's own cancelling, which dropping it does: quitting leaves the program running.
+    yank_stop: Arc<AtomicBool>,
     // The last one asked while another ran: started after it, so that it wins.
     yank_next: Option<Yank>,
     pub(super) scan: Option<Scan>,
@@ -123,6 +126,7 @@ impl Shared {
             toast: None,
             toast_is_scan: false,
             yanking: None,
+            yank_stop: Arc::default(),
             yank_next: None,
             scan: None,
             refresh: VecDeque::new(),
@@ -214,15 +218,20 @@ impl Shared {
     pub fn yank(&mut self, source: Arc<Vec<u8>>, range: Range<usize>, said: Option<String>) {
         let next = (source, range, said);
         match self.yanking {
-            Some(_) => self.yank_next = Some(next),
+            Some(_) => {
+                self.yank_stop.store(true, Ordering::Relaxed);
+                self.yank_next = Some(next);
+            }
             None => self.start_yank(next),
         }
     }
 
     fn start_yank(&mut self, (source, range, said): Yank) {
+        self.yank_stop = Arc::default();
+        let stop = self.yank_stop.clone();
         self.yanking = Some(
             self.jobs
-                .start(move |_| programs::clipboard(&source[range]).map(|()| said)),
+                .start(move |_| programs::clipboard(&source[range], &stop).map(|()| said)),
         );
     }
 

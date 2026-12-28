@@ -576,19 +576,19 @@ fn a_sequence_that_fails_starts_again_from_the_key_just_pressed() {
 
 #[cfg(unix)]
 #[test]
-fn the_last_copy_asked_is_the_one_the_clipboard_keeps() {
-    for keys in ["yjy", "yjyq"] {
+fn the_last_copy_asked_stops_the_one_still_running_and_is_kept() {
+    for quit in ["", "q"] {
         let mut sandbox = Sandbox::new();
         sandbox.write("left/aaa", "x\n");
         sandbox.write("left/bbb", "x\n");
-        let [clip, log] = ["clip", "log"].map(|name| sandbox.path(name));
-        // The first copy is the slow one.
+        let [clip, hung] = ["clip", "hung"].map(|name| sandbox.path(name));
+        // The first copy never finishes by itself.
         for program in ["bin/wl-copy", "bin/pbcopy"] {
             let body = format!(
-                "text=$(cat); case \"$text\" in *aaa) sleep 0.5;; esac; \
-                 printf %s \"$text\" > '{}'; echo >> '{}'",
-                clip.display(),
-                log.display()
+                "text=$(cat); case \"$text\" in *aaa) echo $$ > '{}'; exec sleep 30;; esac; \
+                 printf %s \"$text\" > '{}'",
+                hung.display(),
+                clip.display()
             );
             sandbox.script(program, &body);
         }
@@ -598,13 +598,19 @@ fn the_last_copy_asked_is_the_one_the_clipboard_keeps() {
         sandbox.set("WAYLAND_DISPLAY", "test");
         let screen = sandbox.open(100, 30);
         screen.wait_for("bbb");
+        screen.press("y");
+        let first = || std::fs::read_to_string(&hung).unwrap_or_default();
+        screen.wait_on("the first copy", || first().ends_with('\n'));
 
-        screen.press(keys);
+        screen.press(&format!("jy{quit}"));
 
-        screen.wait_on("both copies", || {
-            std::fs::read_to_string(&log).is_ok_and(|log| log.lines().count() == 2)
+        screen.wait_on("the second copy", || {
+            std::fs::read_to_string(&clip).is_ok_and(|clip| clip.ends_with("bbb"))
         });
-        let kept = std::fs::read_to_string(&clip).unwrap();
-        assert!(kept.ends_with("bbb"), "{keys}: {kept}");
+        let alive = std::process::Command::new("kill")
+            .args(["-0", first().trim()])
+            .output()
+            .unwrap();
+        assert!(!alive.status.success(), "the first copy still runs");
     }
 }

@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Program, Stdio};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+use std::{panic, thread};
 
 use super::{Action, Context};
 use crate::engine::{Operation, Stop, create_private, failed, milliseconds, refused};
@@ -127,8 +129,8 @@ fn create_folder(parent: &Path) -> Result<PathBuf, Stop> {
     Ok(folder)
 }
 
-// Blocks until the program has taken all of it.
-pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
+// Blocks until the program has taken all of it, or is stopped.
+pub(super) fn clipboard(content: &[u8], stop: &AtomicBool) -> Result<(), String> {
     let (program, arguments): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("pbcopy", &[])
     } else if cfg!(windows) {
@@ -153,15 +155,28 @@ pub(super) fn clipboard(content: &[u8]) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| failed(&error))?;
-    let written = child
-        .stdin
-        .take()
-        .map_or(Ok(()), |mut input| input.write_all(&content));
-    let status = child.wait().map_err(|error| failed(&error))?;
+    let input = child.stdin.take();
+    let content = content.into_owned();
+    // A program that no longer reads must still be stoppable.
+    let writer = thread::spawn(move || input.map_or(Ok(()), |mut input| input.write_all(&content)));
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait().map_err(|error| failed(&error))? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
     if !status.success() {
         return Err(failed(&status));
     }
-    written.map_err(|error| failed(&error))
+    writer
+        .join()
+        .unwrap_or_else(|panic| panic::resume_unwind(panic))
+        .map_err(|error| failed(&error))
 }
 
 // False: no editor is set, which a message says.
