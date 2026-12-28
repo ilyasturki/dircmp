@@ -306,7 +306,6 @@ impl View for Keybindings {
                 " "
             };
             if let Some(input) = self.edit.as_ref().filter(|_| row == self.cursor) {
-                // The field and what is said of it sit in the column of the action's name.
                 let under = " ".repeat(key_width + 2);
                 let before = format!("{}{marker}", " ".repeat(key_width + 1));
                 let mut lines: Vec<Line> = wrapped[row]

@@ -477,11 +477,9 @@ fn comparing_dates_asked_during_an_update_applies_to_what_it_brings_back() {
     let dated = |app: &App| {
         let comparison = app.shared.comparison.as_ref().unwrap();
         let folder = comparison.children(Comparison::ROOT).iter().copied();
-        let inside = folder.flat_map(|id| comparison.children(id).iter().copied());
-        let id = inside
-            .into_iter()
-            .find(|&id| comparison.name(id, Side::Left) == "dated")
-            .unwrap();
+        let mut inside = folder.flat_map(|id| comparison.children(id).iter().copied());
+        let id = inside.find(|&id| comparison.name(id, Side::Left) == "dated");
+        let id = id.unwrap();
         (id, comparison.status(id))
     };
     let (id, same) = dated(&app);
