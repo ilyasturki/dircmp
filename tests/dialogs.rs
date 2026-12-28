@@ -659,6 +659,79 @@ fn the_field_opens_under_the_name_in_a_box_that_neither_moves_nor_grows() {
 }
 
 #[test]
+fn a_low_terminal_keeps_the_name_of_the_action_above_its_field() {
+    let sandbox = Sandbox::new();
+    for (columns, rows, keys, name, field) in [
+        (80, 18, "j", &["Focus right panel"][..], "L"),
+        (80, 14, "j", &["Focus right panel"], "L"),
+        (60, 16, "j", &["Focus right panel"], "L"),
+        (
+            40,
+            14,
+            "/modification\r",
+            &["Toggle comparing", "modification dates"],
+            "zd",
+        ),
+    ] {
+        let screen = sandbox.open(columns, rows);
+        screen.wait_for("(empty)");
+        screen.press("?");
+        screen.wait_for("<enter>: run");
+        screen.press(keys);
+        screen.wait_until("the action chosen", |shown| chosen(shown, name[0]));
+        let title = screen.read(|shown| find(shown, "Keybindings"));
+        screen.press("e");
+        screen.wait_for("esc: cancel");
+
+        let at = |text: &str| screen.read(|shown| find(shown, text));
+        let (row, column) = at(name[0]).unwrap_or_else(|| panic!("{}", screen.text()));
+        for (line, below) in name.iter().zip(row..) {
+            assert_eq!(at(line), Some((below, column)), "{}", screen.text());
+        }
+        let under = row + u16::try_from(name.len()).unwrap();
+        let typed = screen.read(|shown| {
+            shown
+                .cell(under, column)
+                .map(|cell| cell.contents().to_owned())
+        });
+        assert_eq!(typed.as_deref(), Some(&field[..1]), "{}", screen.text());
+        assert_eq!(at("Keybindings"), title, "{}", screen.text());
+
+        // A field too long for the window makes it grow rather than cover the name.
+        screen.press(&"x".repeat(150));
+        screen.wait_until("the name above the long field", |shown| {
+            find(shown, name[0]).is_some() && find(shown, &"x".repeat(20)).is_some()
+        });
+    }
+}
+
+#[test]
+fn a_refused_key_always_shows_why_on_a_low_terminal() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(40, 12);
+    screen.wait_for("(empty)");
+    screen.press("?");
+    screen.wait_for("<enter>: run");
+    screen.press("je");
+    screen.wait_for("esc: cancel");
+    let why = ["Sequences like", "be combined with other", "keys"];
+    let shown_with = |field: &'static str| {
+        move |shown: &vt100::Screen| {
+            find(shown, field).is_some() && why.iter().all(|line| find(shown, line).is_some())
+        }
+    };
+
+    screen.press(",f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,ctrl+a,ctrl+b,ctrl+d\r");
+    screen.wait_until("why, under the end of the field", shown_with("+b,ctrl+d"));
+
+    // Home, then Enter again: the field's end gives way, not the reason.
+    screen.press("\x1b[H");
+    screen.wait_until("the reason gone", |shown| find(shown, why[0]).is_none());
+    screen.press("\r");
+    screen.wait_until("why, under the start of the field", shown_with("L,f1,f2"));
+}
+
+#[test]
 fn a_dialog_shows_all_of_a_name_with_half_width_sound_marks() {
     let sandbox = Sandbox::new();
     let name = "ｶﾞｷﾞｸﾞｹﾞｺﾞｻﾞｼﾞｽﾞｾﾞｿﾞ-dir";

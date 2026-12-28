@@ -298,7 +298,7 @@ impl View for Keybindings {
 
         let mut header = header;
         let listed_header = header.len();
-        let typed_at = Cell::new(None);
+        let edited_at = Cell::new(None);
         let error_style = Style::new().fg(theme::ERROR_TEXT);
         let (mut body, mut focus) = sheet::grouped(&modes, self.first, count, self.cursor, |row| {
             let entry = &self.entries[self.found[row]];
@@ -324,11 +324,12 @@ impl View for Keybindings {
                     })
                     .collect();
                 let (field, cursor) = input.lines("".into(), room);
-                typed_at.set(Some(lines.len() + cursor));
+                let typed = lines.len() + cursor;
                 lines.extend(field.into_iter().map(|mut line| {
                     line.spans.insert(0, under.clone().into());
                     line
                 }));
+                edited_at.set(Some((typed, lines.len())));
                 let (note, style) = match &self.error {
                     Some(error) => (text::escape(error), error_style),
                     None => (FORMAT.into(), theme::dim()),
@@ -374,23 +375,6 @@ impl View for Keybindings {
                     .map(|line| Line::styled(line, error_style)),
             );
         }
-        // On a low screen the field comes first: the rest leaves its place, in this order.
-        if let Some(typed) = typed_at.get() {
-            let seen = usize::from(widgets::dialog_room(canvas.area).height);
-            let over =
-                |header: &[Line], footer: &[Line]| header.len() + focus.len() + footer.len() > seen;
-            if over(&header, &footer) {
-                footer.remove(0);
-            }
-            if over(&header, &footer) {
-                header.clear();
-            }
-            if over(&header, &footer) {
-                footer.clear();
-            }
-            let rows = seen.saturating_sub(header.len() + footer.len());
-            focus.end = focus.end.min(focus.start + rows.max(typed + 1));
-        }
         if self.found.is_empty() {
             body.push(Line::styled("No matches", theme::dim()));
         }
@@ -398,17 +382,43 @@ impl View for Keybindings {
         let shown = &wrapped[self.first..self.first + count];
         let groups = sheet::group_count(&modes[self.first..self.first + count]);
         let listed = (groups * 2).saturating_sub(1) + self.page.max(lines(shown));
-        let target =
-            (listed_header + listed + listed_footer).saturating_sub(header.len() + footer.len());
-        // What no longer fits leaves from below the chosen action, then from above it.
-        let gone = focus
-            .end
-            .saturating_sub(target)
-            .min(focus.start + typed_at.get().unwrap_or(0));
+        let boxed = listed_header + listed + listed_footer;
+        // Lines of the chosen action the screen has no room for, above the one typed in.
+        let mut above = 0;
+        if let Some((typed, note)) = edited_at.get() {
+            let seen = usize::from(widgets::dialog_room(canvas.area).height);
+            let over = |header: &[Line], footer: &[Line], most: usize| {
+                header.len() + focus.len() + footer.len() > most
+            };
+            // The blank lines give way to keep the box's size, the hints only to the screen.
+            if over(&header, &footer, seen.min(boxed)) {
+                footer.remove(0);
+            }
+            if over(&header, &footer, seen.min(boxed)) {
+                header.clear();
+            }
+            if over(&header, &footer, seen) {
+                footer.clear();
+            }
+            let rows = seen.saturating_sub(header.len() + footer.len());
+            // Then what follows the line typed in, but never why a key was refused.
+            let until = focus.start
+                + match self.error {
+                    Some(_) => note,
+                    None => focus.len(),
+                };
+            let after = focus.start + typed + 1;
+            let cut = focus.len().saturating_sub(rows).min(until - after);
+            body.drain(until - cut..until);
+            focus.end -= cut;
+            above = focus.len().saturating_sub(rows).min(typed);
+        }
+        let target = boxed.saturating_sub(header.len() + footer.len());
+        // What no longer fits leaves from above the chosen action.
+        let gone = focus.end.saturating_sub(target).min(focus.start);
+        let gone = if above > 0 { focus.start + above } else { gone };
         body.drain(..gone);
         body.resize(target.max(focus.end - gone), Line::default());
-        let cursor = typed_at.get().filter(|_| self.error.is_none());
-        let cursor = cursor.map(|line| focus.start + line - gone);
         let focus = focus.start.saturating_sub(gone)..focus.end - gone;
         Sheet {
             title: "Keybindings".to_owned(),
@@ -417,7 +427,7 @@ impl View for Keybindings {
             body,
             footer,
             focus,
-            cursor,
+            cursor: None,
         }
         .draw(canvas, &mut self.offset);
     }
