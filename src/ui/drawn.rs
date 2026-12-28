@@ -488,6 +488,8 @@ fn comparing_dates_asked_during_an_update_applies_to_what_it_brings_back() {
 
     app.shared.refresh(id);
     assert!(app.shared.save_config(|config| config.compare_dates = true));
+    // The change just made is reported first, then what the refresh brought back.
+    app.shared.poll_comparison();
     app.settle(&mut FolderScreen::default());
 
     assert_ne!(dated(&app).1, same);
