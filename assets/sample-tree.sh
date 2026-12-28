@@ -3,6 +3,12 @@
 # Builds the left/ and right/ folders that pairing.tape and hunks.tape record.
 set -eu
 left=$1/left right=$1/right
+for folder in "$left" "$right"; do
+    if [ -e "$folder" ] || [ -L "$folder" ]; then
+        echo "$0: $folder is already there, nothing written" >&2
+        exit 1
+    fi
+done
 mkdir -p "$left/docs" "$left/src" "$left/services"
 
 printf '# shop\n\nThe storefront API.\n' >"$left/README.md"
