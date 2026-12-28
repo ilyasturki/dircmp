@@ -415,8 +415,10 @@ impl View for Keybindings {
         }
         let target = boxed.saturating_sub(header.len() + footer.len());
         // What no longer fits leaves from above the chosen action.
-        let gone = focus.end.saturating_sub(target).min(focus.start);
-        let gone = if above > 0 { focus.start + above } else { gone };
+        let gone = match above {
+            0 => focus.end.saturating_sub(target).min(focus.start),
+            _ => focus.start + above,
+        };
         body.drain(..gone);
         body.resize(target.max(focus.end - gone), Line::default());
         let focus = focus.start.saturating_sub(gone)..focus.end - gone;
