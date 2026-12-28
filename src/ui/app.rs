@@ -11,6 +11,7 @@ use super::{Action, Canvas, Context, Shared, Terminal, View, pasted};
 use crate::engine::{OldVersions, UNANSWERED};
 use crate::remote;
 use crate::settings::ShortcutReader;
+use crate::text;
 
 const COPY_ON_QUIT: Duration = Duration::from_secs(2);
 const JOB_POLL: Duration = Duration::from_millis(8);
@@ -478,6 +479,7 @@ impl App {
                     on_top: index == last,
                 });
             }
+            text::split_sound_marks(frame.buffer_mut());
         })
     }
 }

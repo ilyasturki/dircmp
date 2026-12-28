@@ -1,17 +1,37 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 
+use ratatui::buffer::Buffer;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const LEAST_NAME: usize = 16;
 
+const SOUND_MARKS: [char; 2] = ['\u{ff9e}', '\u{ff9f}'];
+
 pub fn width(text: &str) -> usize {
     // Terminals give the half-width sound marks a column, as ratatui does.
-    let marks = text
-        .chars()
-        .filter(|char| matches!(char, '\u{ff9e}' | '\u{ff9f}'));
+    let marks = text.chars().filter(|char| SOUND_MARKS.contains(char));
     text.width() + marks.count()
+}
+
+// In one cell with its letter, a mark stays on screen once something else is drawn over the letter.
+pub fn split_sound_marks(buffer: &mut Buffer) {
+    for index in 0..buffer.content.len() {
+        let symbol = buffer.content[index].symbol();
+        let Some(at) = symbol.find(SOUND_MARKS).filter(|&at| at > 0) else {
+            continue;
+        };
+        let (letter, marks) = (symbol[..at].to_owned(), symbol[at..].to_owned());
+        buffer.content[index].set_symbol(&letter);
+        for (offset, mark) in marks.chars().enumerate() {
+            let mut cell = buffer.content[index].clone();
+            cell.set_char(mark);
+            if let Some(next) = buffer.content.get_mut(index + 1 + offset) {
+                *next = cell;
+            }
+        }
+    }
 }
 
 pub fn cut(text: &str, columns: usize) -> &str {
@@ -166,6 +186,19 @@ fn is_unsafe(char: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sound_mark_gets_a_cell_of_its_own_in_the_style_of_its_letter() {
+        let style = ratatui::style::Style::new().bg(ratatui::style::Color::Red);
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 4, 1));
+        buffer.set_string(0, 0, "ｶﾞ|", style);
+
+        split_sound_marks(&mut buffer);
+
+        let cells: Vec<&str> = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(cells, ["ｶ", "ﾞ", "|", " "]);
+        assert_eq!(buffer.content[1].bg, ratatui::style::Color::Red);
+    }
 
     #[test]
     fn text_is_measured_in_columns() {

@@ -957,9 +957,8 @@ fn a_copy_that_fails_while_quitting_is_said_once_the_app_has_closed() {
 fn half_width_letters_with_accents_are_drawn_with_their_accents() {
     let sandbox = Sandbox::new();
     let screen = open_pair(&sandbox, "ｶﾞﾊﾟ|\n", "other\n", 100, 14);
-    // The test's terminal gives the accent no column of its own: one of them stays empty.
     screen.wait_until("both letters, their accents and what follows", |shown| {
-        find(shown, "ｶﾞ ﾊﾟ |").is_some()
+        find(shown, "ｶﾞﾊﾟ|").is_some()
     });
 }
 
