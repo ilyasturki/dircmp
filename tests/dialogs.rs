@@ -1,3 +1,5 @@
+use std::path::MAIN_SEPARATOR;
+
 use crate::support::{Sandbox, Screen, find};
 
 const CLEAR: &str = "\x15";
@@ -742,7 +744,8 @@ fn a_dialog_shows_all_of_a_name_with_half_width_sound_marks() {
     screen.press("d");
     screen.wait_for("Confirm (y)");
     // Not the whole line: this terminal gives the marks no column, and shifts what follows them.
-    for whole in [format!("Delete {name}"), format!("/left/{name}")] {
+    let path = format!("{MAIN_SEPARATOR}left{MAIN_SEPARATOR}{name}");
+    for whole in [format!("Delete {name}"), path] {
         assert!(screen.text().contains(&whole), "{}", screen.text());
     }
     screen.press("n");
@@ -830,7 +833,9 @@ fn spaces_typed_at_either_end_of_a_pattern_stay_in_it() {
     screen.press("a first.txt\r");
     screen.wait_for("\\ first.txt");
     screen.press("alast\\ \r");
-    screen.wait_for("last\\");
+    screen.wait_until("the second pattern saved", |shown| {
+        find(shown, "Add:").is_none() && find(shown, "last\\").is_some()
+    });
     let pairs = sandbox.path("data/dircmp/pairs");
     let file = std::fs::read_dir(pairs).unwrap().next().unwrap().unwrap();
     let written = std::fs::read_to_string(file.path()).unwrap();

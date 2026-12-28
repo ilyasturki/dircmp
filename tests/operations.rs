@@ -961,6 +961,24 @@ fn the_editor_does_not_open_from_a_file_while_files_are_written() {
 #[cfg(target_os = "linux")]
 const MANY_OWNERS: [&str; 3] = ["--user", "--map-root-user", "--map-auto"];
 
+// AppArmor can let the namespace be made and refuse its powers, as on an Ubuntu runner.
+#[cfg(target_os = "linux")]
+fn can_give_away() -> bool {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("given");
+    fs::write(&file, "").unwrap();
+    let probe = std::process::Command::new("unshare")
+        .args(MANY_OWNERS)
+        .args(["chown", "1000:1000"])
+        .arg(file)
+        .output();
+    let can = probe.is_ok_and(|answer| answer.status.success());
+    if !can {
+        eprintln!("no user namespace with several owners here: nothing was checked");
+    }
+    can
+}
+
 #[cfg(target_os = "linux")]
 fn as_root_of_many(program: &str, argument: &str, file: &Path) {
     let mut command = std::process::Command::new("unshare");
@@ -991,7 +1009,7 @@ fn rights(file: &Path) -> Option<(u32, u32, u32)> {
 fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    if !crate::trash::can_unshare(&MANY_OWNERS) {
+    if !can_give_away() {
         return;
     }
     // With sudo the owner is kept, without it the group alone can be.
@@ -1038,7 +1056,7 @@ fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hunk_copied_into_a_file_leaves_no_setuid_or_setgid_to_another_owner_or_group() {
-    if !crate::trash::can_unshare(&MANY_OWNERS) {
+    if !can_give_away() {
         return;
     }
     // With sudo the owner is kept, without it the group alone can be, when it is one's own.
@@ -1095,7 +1113,7 @@ fn a_hunk_copied_into_a_file_leaves_no_setuid_or_setgid_to_another_owner_or_grou
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_deleted_to_another_disk_comes_back_with_its_owner_and_group() {
-    if !crate::trash::can_unshare(&MANY_OWNERS) {
+    if !can_give_away() {
         return;
     }
     let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
@@ -1128,7 +1146,7 @@ fn a_folder_deleted_to_another_disk_comes_back_with_its_owner_and_group() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_copied_whole_never_becomes_setuid_to_another_than_its_owner() {
-    if !crate::trash::can_unshare(&MANY_OWNERS) {
+    if !can_give_away() {
         return;
     }
     let sandbox = Sandbox::new();
