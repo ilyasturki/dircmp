@@ -13,7 +13,7 @@ use dircmp::side::{Side, Sides};
 
 use crate::support::{Sandbox, find};
 #[cfg(target_os = "linux")]
-use crate::support::{as_its_own_root, passes_as_its_own_root};
+use crate::support::{BINARY, as_its_own_root, passes_as_its_own_root};
 
 pub struct Desk {
     pub sandbox: Sandbox,
@@ -949,4 +949,74 @@ fn the_editor_does_not_open_from_a_file_while_files_are_written() {
     screen.wait_for("old line");
     screen.press("e");
     screen.wait_on("the editor to run", || opened.exists());
+}
+
+// Root of a user namespace with several owners, to give files away without sudo.
+#[cfg(target_os = "linux")]
+const MANY_OWNERS: [&str; 3] = ["--user", "--map-root-user", "--map-auto"];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::process::Command;
+
+    let has_owners = Command::new("unshare")
+        .args(MANY_OWNERS)
+        .args(["chown", "1000:1000", "/dev/null/never"])
+        .output()
+        .is_ok_and(|answer| {
+            String::from_utf8_lossy(&answer.stderr).contains("Not a directory")
+        });
+    if !has_owners {
+        eprintln!("no user namespace with several owners here: nothing was checked");
+        return;
+    }
+    // With sudo the owner is kept, without it the group alone can be.
+    let cases: [(u32, &[&str]); 2] = [
+        (0o6754, &[]),
+        (0o664, &["setpriv", "--bounding-set=-chown", "--groups=1000"]),
+    ];
+    for (mode, without_sudo) in cases {
+        let sandbox = Sandbox::new();
+        sandbox.write("left/f", "new line\n");
+        let target = sandbox.write("right/f", "old line\n");
+        let given = Command::new("unshare")
+            .args(MANY_OWNERS)
+            .args(["chown", "1000:1000"])
+            .arg(&target)
+            .status();
+        assert!(given.unwrap().success());
+        // After the owner, whose change clears setuid and setgid.
+        let chmod = Command::new("unshare")
+            .args(MANY_OWNERS)
+            .args(["chmod", &format!("{mode:o}")])
+            .arg(&target)
+            .status();
+        assert!(chmod.unwrap().success());
+        let before = fs::metadata(&target).unwrap();
+        let args = [&MANY_OWNERS[..], without_sudo, &[BINARY, "left", "right"]].concat();
+        let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
+        screen.wait_for("1 diff");
+        screen.press("\r");
+        screen.wait_for("old line");
+
+        screen.press(">");
+
+        screen.wait_on("the hunk to be written", || {
+            fs::read_to_string(&target).is_ok_and(|text| text == "new line\n")
+        });
+        let after = fs::metadata(&target).unwrap();
+        let own = fs::metadata(sandbox.path("left/f")).unwrap().uid();
+        let owner = if without_sudo.is_empty() {
+            before.uid()
+        } else {
+            own
+        };
+        assert_eq!(
+            (after.uid(), after.gid(), after.permissions().mode()),
+            (owner, before.gid(), before.permissions().mode())
+        );
+        assert_ne!(before.uid(), own);
+    }
 }

@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fs::{File, FileTimes, Permissions};
+use std::fs::{File, FileTimes, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -295,21 +295,31 @@ impl Copy<'_> {
     }
 }
 
-pub(super) fn read(at: At) -> Result<(Vec<u8>, Permissions), Stop> {
+pub(super) fn read(at: At) -> Result<(Vec<u8>, Metadata), Stop> {
     let read = || {
         let mut file = at.folder.read(at.name, None)?;
         let mut content = Vec::new();
         file.read_to_end(&mut content)?;
-        Ok((content, file.metadata()?.permissions()))
+        Ok((content, file.metadata()?))
     };
     read().map_err(|error| failed(at.path, &error))
 }
 
-pub(super) fn write(to: At, content: &[u8], permissions: Permissions) -> Result<(), Stop> {
+// `old` is the file this one takes the place of.
+pub(super) fn write(to: At, content: &[u8], old: &Metadata) -> Result<(), Stop> {
     let write = || {
         let mut target = to.folder.create(to.name)?;
         io::Write::write_all(&mut target, content)?;
-        let _ = target.set_permissions(permissions);
+        // Only root may give a file away: the group alone is the next best.
+        // Before the permissions: a change of owner clears setuid and setgid.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+            if fchown(&target, Some(old.uid()), Some(old.gid())).is_err() {
+                let _ = fchown(&target, None, Some(old.gid()));
+            }
+        }
+        let _ = target.set_permissions(old.permissions());
         sync(&target)
     };
     write().map_err(|error| failed(to.path, &error))

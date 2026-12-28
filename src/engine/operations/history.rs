@@ -354,7 +354,7 @@ impl History {
         if found.is_none_or(|found| found.file_type != FileType::File) {
             return Err(refused(path, "No longer a file"));
         }
-        let (current, permissions) = files::read(opened.at())?;
+        let (current, old) = files::read(opened.at())?;
         if current != expected {
             return Err(refused(path, "It changed on disk"));
         }
@@ -367,7 +367,7 @@ impl History {
             shown,
         };
         self.stage_and_exchange(vec![step], task, |_, _, staged, _| {
-            files::write(staged, content, permissions.clone())
+            files::write(staged, content, &old)
         })
     }
 
