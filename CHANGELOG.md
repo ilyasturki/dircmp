@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.8.2] - 2026-12-29
+
+Maintenance: small defects, and several ways a shared cache or `sudo` could cost a file its content or its owner.
 
 ### Changed
 
@@ -10,7 +12,7 @@
 
 - The keybindings window reads `keybindings.json` again when it opens, so a change made to the file applies without a restart; a file that cannot be read keeps the current keys and says so
 - A comma typed after a key, as in `x,`, is no longer saved as part of it
-- A space at the start or the end of an ignore pattern stays part of it
+- In the ignore window, a space typed at the start of a pattern stays part of it, and so does an escaped one (`\ `) at the end
 - After a shortcut that leads nowhere, the last key starts the next one: `g` then `zd` compares dates and no longer asks to delete
 - Of two copies to the clipboard in quick succession, the last one wins, and a copy that fails while quitting is reported once the program has closed
 - Comparing dates, turned on or off during a refresh, applies to what the refresh brings back

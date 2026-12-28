@@ -1,6 +1,6 @@
 {
     "name": "@ilyasturki/dircmp",
-    "version": "1.8.1",
+    "version": "1.8.2",
     "type": "module",
     "description": "Side-by-side directory and file diff for your terminal",
     "author": "Ilyas Turki",
