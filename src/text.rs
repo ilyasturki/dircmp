@@ -7,7 +7,11 @@ use unicode_width::UnicodeWidthStr;
 const LEAST_NAME: usize = 16;
 
 pub fn width(text: &str) -> usize {
-    text.width()
+    // Terminals give the half-width sound marks a column, as ratatui does.
+    let marks = text
+        .chars()
+        .filter(|char| matches!(char, '\u{ff9e}' | '\u{ff9f}'));
+    text.width() + marks.count()
 }
 
 pub fn cut(text: &str, columns: usize) -> &str {
@@ -165,6 +169,8 @@ mod tests {
 
     #[test]
     fn text_is_measured_in_columns() {
+        assert_eq!(width("ｶﾞﾊﾟ"), 4);
+        assert_eq!(width("ﾞ"), 1);
         assert_eq!(cut("日本語", 5), "日本");
         assert_eq!(cut("e\u{301}te\u{301}", 1), "e\u{301}");
         assert_eq!(pad("日本", 5), "日本 ");

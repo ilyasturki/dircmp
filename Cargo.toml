@@ -33,7 +33,8 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
 unicode-segmentation = "1.14.0"
-unicode-width = "0.2.3"
+# 0.2.3 gives ﾞ and ﾟ a column of their own, which ratatui adds again: they were drawn blank.
+unicode-width = "=0.2.2"
 
 [target."cfg(unix)".dependencies]
 # The default reader blocks in a zero-timeout poll after a burst of keys (mio edge-triggered on a blocking tty).
