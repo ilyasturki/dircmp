@@ -12,6 +12,7 @@ use crate::ui::{Action, Canvas, Context, View, widgets};
 use crate::{text, theme};
 
 const WIDTH: u16 = 44;
+const FORMAT: &str = "key, ctrl+key, gg, or several: k, up";
 
 struct Entry {
     id: &'static str,
@@ -126,7 +127,7 @@ impl Keybindings {
             Ok(()) => self.overrides = Overrides::load(&shared.paths),
             Err(error) => shared.show_toast(format!("Failed to save keybindings: {error}")),
         }
-        shared.keymap = Keymap::new(&self.overrides);
+        shared.set_keys(self.overrides.clone());
     }
 
     fn submit(&mut self, context: &mut Context) {
@@ -147,10 +148,11 @@ impl Keybindings {
             .filter(|part| !part.is_empty())
             .map(str::to_owned)
             .collect();
-        let binding = if parts.len() > 1 {
-            Binding::Many(parts)
-        } else {
-            Binding::One(typed.to_owned())
+        let binding = match <[String; 1]>::try_from(parts) {
+            Ok([key]) => Binding::One(key),
+            // The key "," itself has no part.
+            Err(parts) if parts.is_empty() => Binding::One(typed.to_owned()),
+            Err(parts) => Binding::Many(parts),
         };
         if let Err(error) = validate(&binding) {
             self.error = Some(error);
@@ -221,17 +223,7 @@ impl View for Keybindings {
             .min(self.entries.len());
         let listed_footer = footer.len();
         if self.edit.is_some() {
-            let format = "Format: key, ctrl+key, sequence (gg), or comma-separated (k, up)";
-            footer = vec![Line::default()];
-            footer.extend(
-                text::wrap(format, width.max(1), "")
-                    .into_iter()
-                    .map(|line| Line::styled(line, theme::dim())),
-            );
-            footer.extend(sheet::hints(
-                &["<enter>: save", "esc: cancel"],
-                width.max(1),
-            ));
+            footer = sheet::hints(&["<enter>: save", "esc: cancel"], width.max(1));
         }
         self.cursor = self.cursor.min(self.found.len().saturating_sub(1));
 
@@ -303,26 +295,50 @@ impl View for Keybindings {
         };
 
         let mut header = header;
+        let listed_header = header.len();
         let typed_at = Cell::new(None);
-        // What the field takes beyond the line it replaces.
-        let grown = Cell::new(0);
+        let error_style = Style::new().fg(theme::ERROR_TEXT);
         let (mut body, mut focus) = sheet::grouped(&modes, self.first, count, self.cursor, |row| {
             let entry = &self.entries[self.found[row]];
-            if let Some(input) = self.edit.as_ref().filter(|_| row == self.cursor) {
-                let label = Span::styled(
-                    format!("{}: ", entry.help),
-                    Style::new().add_modifier(Modifier::BOLD),
-                );
-                let (field, cursor) = input.lines(label, width.max(1));
-                typed_at.set(Some(cursor));
-                grown.set(field.len().saturating_sub(height(&wrapped[row])));
-                return field;
-            }
             let marker = if self.overrides.get(entry.id).is_some() {
                 "*"
             } else {
                 " "
             };
+            if let Some(input) = self.edit.as_ref().filter(|_| row == self.cursor) {
+                // The field and what is said of it sit in the column of the action's name.
+                let under = " ".repeat(key_width + 2);
+                let before = format!("{}{marker}", " ".repeat(key_width + 1));
+                let mut lines: Vec<Line> = wrapped[row]
+                    .1
+                    .iter()
+                    .enumerate()
+                    .map(|(at, help)| {
+                        let before = if at == 0 { &before } else { &under };
+                        let bold = Style::new().add_modifier(Modifier::BOLD);
+                        Line::from(vec![
+                            before.clone().into(),
+                            Span::styled(help.clone(), bold),
+                        ])
+                    })
+                    .collect();
+                let (field, cursor) = input.lines("".into(), room);
+                typed_at.set(Some(lines.len() + cursor));
+                lines.extend(field.into_iter().map(|mut line| {
+                    line.spans.insert(0, under.clone().into());
+                    line
+                }));
+                let (note, style) = match &self.error {
+                    Some(error) => (text::escape(error), error_style),
+                    None => (FORMAT.into(), theme::dim()),
+                };
+                lines.extend(
+                    text::wrap(&note, room, "")
+                        .into_iter()
+                        .map(|note| Line::styled(format!("{under}{note}"), style)),
+                );
+                return lines;
+            }
             let (key, help) = &wrapped[row];
             (0..height(&wrapped[row]))
                 .map(|at| {
@@ -346,16 +362,15 @@ impl View for Keybindings {
                 })
                 .collect()
         });
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().filter(|_| self.edit.is_none()) {
             let at = focus.end;
             let message = text::wrap(&text::escape(error), width.max(1), "");
             focus.end += message.len();
-            grown.set(grown.get() + message.len());
             body.splice(
                 at..at,
                 message
                     .into_iter()
-                    .map(|line| Line::styled(line, Style::new().fg(theme::ERROR_TEXT))),
+                    .map(|line| Line::styled(line, error_style)),
             );
         }
         // On a low screen the field comes first: the rest leaves its place, in this order.
@@ -363,9 +378,6 @@ impl View for Keybindings {
             let seen = usize::from(widgets::dialog_room(canvas.area).height);
             let over =
                 |header: &[Line], footer: &[Line]| header.len() + focus.len() + footer.len() > seen;
-            if over(&header, &footer) {
-                footer = sheet::hints(&["<enter>: save", "esc: cancel"], width.max(1));
-            }
             if over(&header, &footer) {
                 footer.remove(0);
             }
@@ -381,16 +393,22 @@ impl View for Keybindings {
         if self.found.is_empty() {
             body.push(Line::styled("No matches", theme::dim()));
         }
-        // The box keeps its height while the search narrows the list.
-        let shown = lines(&wrapped[self.first..self.first + count]).max(1);
-        body.extend(std::iter::repeat_n(
-            Line::default(),
-            self.page
-                .saturating_sub(shown + grown.get() + footer.len().saturating_sub(listed_footer)),
-        ));
-
+        // The box keeps its size: while the search narrows the list, and from the list to an edit.
+        let shown = &wrapped[self.first..self.first + count];
+        let groups = sheet::group_count(&modes[self.first..self.first + count]);
+        let listed = (groups * 2).saturating_sub(1) + self.page.max(lines(shown));
+        let target =
+            (listed_header + listed + listed_footer).saturating_sub(header.len() + footer.len());
+        // What no longer fits leaves from below the chosen action, then from above it.
+        let gone = focus
+            .end
+            .saturating_sub(target)
+            .min(focus.start + typed_at.get().unwrap_or(0));
+        body.drain(..gone);
+        body.resize(target.max(focus.end - gone), Line::default());
         let cursor = typed_at.get().filter(|_| self.error.is_none());
-        let cursor = cursor.map(|line| focus.start + line);
+        let cursor = cursor.map(|line| focus.start + line - gone);
+        let focus = focus.start.saturating_sub(gone)..focus.end - gone;
         Sheet {
             title: "Keybindings".to_owned(),
             width: Some(WIDTH),

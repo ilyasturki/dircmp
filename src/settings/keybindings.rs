@@ -1,4 +1,5 @@
 use std::io;
+use std::path::PathBuf;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
@@ -70,10 +71,10 @@ impl Overrides {
         )
     }
 
-    pub fn unreadable(paths: &Paths) -> Option<String> {
+    /// The file's path, when it is there and cannot be read.
+    pub fn unreadable(paths: &Paths) -> Option<PathBuf> {
         let path = paths.config.join(FILE);
-        is_unreadable(&path)
-            .then(|| format!("Default keys are used. Cannot read: {}", path.display()))
+        is_unreadable(&path).then_some(path)
     }
 
     /// Writes the actions named by `changed`, and leaves the rest of the file as it is.

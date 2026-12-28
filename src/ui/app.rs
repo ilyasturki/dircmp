@@ -105,9 +105,9 @@ pub fn run(shared: Shared, first: Box<dyn View>) -> io::Result<(Exit, Option<Old
     let lost = app.signals.hangup();
     // Given back first: the screen does not stay up, frozen, while a copy ends.
     drop(terminal);
-    app.shared.finish_yank(COPY_ON_QUIT);
+    let not_copied = app.shared.finish_yank(COPY_ON_QUIT);
     let (kept, not_sent, old_versions) = app.shared.finish_operations();
-    for message in kept.iter().chain(&not_sent) {
+    for message in not_copied.iter().chain(&kept).chain(&not_sent) {
         let _ = writeln!(io::stderr(), "{message}");
     }
     // It can be closed during that wait too.

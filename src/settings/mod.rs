@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 pub use config::Config;
-pub use ignore::{Edit, IgnorePatterns, PairFile};
+pub use ignore::{Edit, IgnorePatterns, PairFile, trim};
 pub(crate) use keybindings::held_ctrl;
 pub use keybindings::{Binding, Overrides, validate};
 pub use keymap::{Keymap, Mode, Shortcut, ShortcutReader};

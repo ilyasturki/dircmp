@@ -560,3 +560,51 @@ fn a_swap_right_after_a_copy_shows_without_another_key() {
         screen.press("j");
     }
 }
+
+#[test]
+fn a_sequence_that_fails_starts_again_from_the_key_just_pressed() {
+    let sandbox = Sandbox::new();
+    sandbox.write("left/kept", "x\n");
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("kept");
+
+    screen.press("gzd");
+
+    screen.wait_for("Compare dates: on");
+    assert!(!screen.text().contains("Confirm (y)"), "{}", screen.text());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_last_copy_asked_is_the_one_the_clipboard_keeps() {
+    for keys in ["yjy", "yjyq"] {
+        let mut sandbox = Sandbox::new();
+        sandbox.write("left/aaa", "x\n");
+        sandbox.write("left/bbb", "x\n");
+        let [clip, log] = ["clip", "log"].map(|name| sandbox.path(name));
+        // The first copy is the slow one.
+        for program in ["bin/wl-copy", "bin/pbcopy"] {
+            let body = format!(
+                "text=$(cat); case \"$text\" in *aaa) sleep 0.5;; esac; \
+                 printf %s \"$text\" > '{}'; echo >> '{}'",
+                clip.display(),
+                log.display()
+            );
+            sandbox.script(program, &body);
+        }
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", sandbox.path("bin").display());
+        sandbox.set("PATH", &path);
+        sandbox.set("WAYLAND_DISPLAY", "test");
+        let screen = sandbox.open(100, 30);
+        screen.wait_for("bbb");
+
+        screen.press(keys);
+
+        screen.wait_on("both copies", || {
+            std::fs::read_to_string(&log).is_ok_and(|log| log.lines().count() == 2)
+        });
+        let kept = std::fs::read_to_string(&clip).unwrap();
+        assert!(kept.ends_with("bbb"), "{keys}: {kept}");
+    }
+}

@@ -939,6 +939,30 @@ fn quitting_does_not_wait_long_for_a_clipboard_that_takes_nothing() {
     assert!(screen.wait_exit().success());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_while_quitting_is_said_once_the_app_has_closed() {
+    let mut sandbox = Sandbox::new();
+    with_clipboard(&mut sandbox, "sleep 0.3; exit 1");
+    let mut screen = open_pair(&sandbox, "one\n", "two\n", 100, 14);
+    screen.wait_for("hunk 1 of 1");
+
+    screen.press("yq");
+
+    assert!(screen.wait_exit().success());
+    screen.wait_for("Failed to run: ");
+}
+
+#[test]
+fn half_width_letters_with_accents_are_drawn_with_their_accents() {
+    let sandbox = Sandbox::new();
+    let screen = open_pair(&sandbox, "ｶﾞﾊﾟ|\n", "other\n", 100, 14);
+    // The test's terminal gives the accent no column of its own: one of them stays empty.
+    screen.wait_until("both letters, their accents and what follows", |shown| {
+        find(shown, "ｶﾞ ﾊﾟ |").is_some()
+    });
+}
+
 #[test]
 fn a_missing_last_newline_is_said_under_the_side_that_lacks_it() {
     let sandbox = Sandbox::new();

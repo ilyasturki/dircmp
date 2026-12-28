@@ -100,7 +100,13 @@ impl IgnoreDialog {
         let Some(edit) = &mut self.edit else {
             return;
         };
-        let pattern = edit.input.text().trim().to_owned();
+        let typed = edit.input.text();
+        // A space typed first is part of the name: bare, the file would be read without it.
+        let pattern = if typed.starts_with(' ') && !typed.trim().is_empty() {
+            patterns::trim(&format!("\\{typed}")).to_owned()
+        } else {
+            patterns::trim(typed).to_owned()
+        };
         if pattern.is_empty() || edit.old.as_ref() == Some(&pattern) {
             self.edit = None;
             return;

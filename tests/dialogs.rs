@@ -252,7 +252,7 @@ fn the_dialog_edits_a_key_in_place_and_resets_it_keeping_the_search_and_the_line
     let title = find(&screen.read(Clone::clone), "Keybindings").unwrap().0;
     screen.press("e");
     screen.wait_until("the box no taller, its empty lines taken", |shown| {
-        find(shown, "Format: key, ctrl+key").is_some()
+        find(shown, "key, ctrl+key, gg").is_some()
             && find(shown, "esc: cancel").is_some()
             && find(shown, "Keybindings").is_some_and(|(row, _)| row == title)
     });
@@ -260,7 +260,7 @@ fn the_dialog_edits_a_key_in_place_and_resets_it_keeping_the_search_and_the_line
     screen.wait_until("the new keys, marked, on the line still chosen", |shown| {
         chosen(shown, "x/Ctrl+l *Focus right panel")
             && find(shown, "/panel (").is_some()
-            && find(shown, "Format:").is_none()
+            && find(shown, "key, ctrl+key").is_none()
     });
     assert!(
         std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json"))
@@ -289,7 +289,7 @@ fn an_action_left_without_a_key_is_listed_and_given_one() {
         chosen(shown, "*Swap left and right panels") && find(shown, "zs *Swap").is_none()
     });
     screen.press("e");
-    screen.wait_for("Swap left and right panels:");
+    screen.wait_for("esc: cancel");
     screen.press("X\r");
     screen.wait_until("its key", |shown| {
         chosen(shown, "X *Swap left and right panels")
@@ -348,7 +348,7 @@ fn a_low_terminal_shows_a_refused_key_under_the_field_it_was_typed_in() {
     screen.wait_for("esc: cancel");
     screen.press(", zq\r");
     screen.wait_until("the field and the reason", |shown| {
-        find(shown, "Focus left panel: H, zq").is_some()
+        find(shown, "H, zq").is_some()
             && find(shown, "Sequences like \"zq\"").is_some()
             && find(shown, "other keys").is_some()
     });
@@ -390,7 +390,7 @@ fn enter_changes_the_keys_in_the_dialog_opened_with_k() {
     screen.press("K/preferences\r");
     screen.wait_for("<enter>: edit | d: reset | q: close");
     screen.press("\r");
-    screen.wait_for("Format: key, ctrl+key");
+    screen.wait_for("key, ctrl+key, gg");
     assert!(!screen.text().contains("Show help hints"));
 }
 
@@ -408,7 +408,7 @@ fn a_disabled_action_is_not_run_from_the_dialog() {
     screen.wait_for("Disabled: e gives it a key");
     assert!(!screen.text().contains("Show help hints"));
     screen.press("e");
-    screen.wait_for("Format: key, ctrl+key");
+    screen.wait_for("key, ctrl+key, gg");
 }
 
 #[test]
@@ -492,13 +492,12 @@ fn a_low_terminal_shows_all_of_a_long_field_before_and_after_a_refusal() {
     screen.press("?/modification\r");
     screen.press("e");
     screen.wait_until("the label and the typed key", |shown| {
-        find(shown, "Toggle comparing modification dates: z").is_some()
-            && find(shown, "esc: cancel").is_some()
+        find(shown, "zd").is_some() && find(shown, "esc: cancel").is_some()
     });
     screen.press(",zq\r");
     screen.wait_until("the field and the reason", |shown| {
-        find(shown, "Toggle comparing modification dates: z").is_some()
-            && find(shown, "d,zq").is_some()
+        find(shown, "Toggle comparing modification").is_some()
+            && find(shown, "zd,zq").is_some()
             && find(shown, "with other keys").is_some()
     });
 }
@@ -569,7 +568,7 @@ fn escape_typed_fast_before_enter_in_a_field_saves_nothing() {
     });
 
     screen.press(&format!("?/switch panel\re{CLEAR}"));
-    dropped("Switch panel focus:", "%");
+    dropped("key, ctrl+key", "%");
     screen.press("q");
     screen.wait_until("the keys closed", |now| find(now, "<enter>: run").is_none());
 
@@ -603,12 +602,142 @@ fn keys_saved_as_they_were_shown_keep_the_one_that_works_in_one_view() {
         chosen(shown, "Tab  Switch panel focus")
     });
     screen.press("e");
-    screen.wait_for("Switch panel focus:");
+    screen.wait_for("esc: cancel");
     screen.press("\r");
 
     screen.wait_until("the field closed, the action unmarked", |shown| {
-        find(shown, "Switch panel focus:").is_none() && chosen(shown, "Tab  Switch panel focus")
+        find(shown, "esc: cancel").is_none() && chosen(shown, "Tab  Switch panel focus")
     });
     let saved = std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json")).unwrap();
     assert!(!saved.contains("switchPanel"), "{saved}");
+}
+
+#[test]
+fn the_field_opens_under_the_name_in_a_box_that_neither_moves_nor_grows() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(100, 24);
+    screen.wait_for("(empty)");
+    screen.press("K");
+    screen.wait_for("Focus left panel");
+    let at = |text: &str| screen.read(|shown| find(shown, text));
+    let frame = || (at("Keybindings"), at("<enter>: "));
+
+    // The second action, then the last one the list shows, whose field needs the room above it.
+    for (keys, name) in [("j", "Focus right panel"), ("jjjjj", "Redo last undone")] {
+        screen.press(keys);
+        screen.wait_until("the action chosen", |shown| chosen(shown, name));
+        let (listed, place) = (frame(), at(name).unwrap());
+        screen.press("e");
+        screen.wait_for("esc: cancel");
+
+        let (row, column) = at(name).unwrap();
+        assert_eq!(column, place.1);
+        assert!(
+            name.starts_with("Redo") || row == place.0,
+            "{}",
+            screen.text()
+        );
+        assert_eq!(
+            at("key, ctrl+key, gg, or several: k, up"),
+            Some((row + 2, column))
+        );
+        assert_eq!(frame(), listed, "{}", screen.text());
+
+        screen.press(&format!("{CLEAR}Alt+x\r"));
+        screen.wait_for("Unknown modifier");
+        assert_eq!(at("Alt+x"), Some((row + 1, column)));
+        assert_eq!(at("Unknown modifier"), Some((row + 2, column)));
+        assert_eq!(at("key, ctrl+key"), None);
+        assert_eq!(frame(), listed, "{}", screen.text());
+
+        screen.press(ESCAPE);
+        screen.wait_until("the list again", |shown| {
+            find(shown, "esc: cancel").is_none()
+        });
+        assert_eq!(frame(), listed);
+    }
+}
+
+#[test]
+fn a_comma_typed_after_a_key_is_not_part_of_it() {
+    let sandbox = Sandbox::new();
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("(empty)");
+    screen.press("K");
+    screen.wait_for("Focus left panel");
+
+    screen.press("e");
+    screen.wait_for("esc: cancel");
+    screen.press(&format!("{CLEAR}x,\r"));
+    screen.wait_for("d: reset");
+    let saved = std::fs::read_to_string(sandbox.path("config/dircmp/keybindings.json")).unwrap();
+    assert!(saved.contains(r#""focusLeft": "x""#), "{saved}");
+
+    // The comma alone is still the comma, which the preferences have.
+    screen.press("e");
+    screen.wait_for("esc: cancel");
+    screen.press(&format!("{CLEAR},\r"));
+    screen.wait_for("\",\" is taken");
+}
+
+#[test]
+fn the_dialog_and_the_keys_follow_the_file_and_keep_the_keys_when_it_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    two_files(&sandbox);
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("kept.txt");
+
+    sandbox.write(
+        "config/dircmp/keybindings.json",
+        r#"{ "preferences": "x" }"#,
+    );
+    screen.press("K");
+    screen.wait_until("the key of the file", |shown| {
+        find(shown, "x *Open preferences").is_some() || find(shown, "d: reset").is_some()
+    });
+    screen.press(ESCAPE);
+    screen.wait_until("the dialog gone", |shown| find(shown, "d: reset").is_none());
+    screen.press("x");
+    screen.wait_for("Show help hints");
+    screen.press("q");
+    screen.wait_until("the preferences gone", |shown| {
+        find(shown, "Show help hints").is_none()
+    });
+
+    // Half saved by an editor.
+    sandbox.write("config/dircmp/keybindings.json", r#"{ "preferences": "#);
+    screen.press("K");
+    screen.wait_for("Current keys are kept. Cannot read");
+    screen.press(ESCAPE);
+    screen.wait_until("the dialog gone", |shown| find(shown, "d: reset").is_none());
+    screen.press("x");
+    screen.wait_for("Show help hints");
+}
+
+#[test]
+fn spaces_typed_at_either_end_of_a_pattern_stay_in_it() {
+    let sandbox = Sandbox::new();
+    for name in [" first.txt", "first.txt", "last "] {
+        // Windows drops a name's last space.
+        if cfg!(windows) && name.ends_with(' ') {
+            continue;
+        }
+        sandbox.write(&format!("left/{name}"), "x\n");
+    }
+    let screen = sandbox.open(100, 30);
+    screen.wait_for("first.txt");
+    screen.press("I");
+    screen.wait_for("This comparison:");
+
+    screen.press("a first.txt\r");
+    screen.wait_for("\\ first.txt");
+    screen.press("alast\\ \r");
+    screen.wait_for("last\\");
+    let pairs = sandbox.path("data/dircmp/pairs");
+    let file = std::fs::read_dir(pairs).unwrap().next().unwrap().unwrap();
+    let written = std::fs::read_to_string(file.path()).unwrap();
+    assert!(
+        written.ends_with("\n\\ first.txt\nlast\\ \n"),
+        "{written:?}"
+    );
 }

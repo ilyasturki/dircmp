@@ -2,8 +2,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The keybindings window keeps its size and place while a key is edited: the field opens under the action's name, with its help or the error right under it
+
 ### Fixed
 
+- The keybindings window reads `keybindings.json` again when it opens, so a change made to the file applies without a restart; a file that cannot be read keeps the current keys and says so
+- A comma typed after a key, as in `x,`, is no longer saved as part of it
+- A space at the start or the end of an ignore pattern stays part of it
+- After a shortcut that leads nowhere, the last key starts the next one: `g` then `zd` compares dates and no longer asks to delete
+- Of two copies to the clipboard in quick succession, the last one wins, and a copy that fails while quitting is reported once the program has closed
+- Comparing dates, turned on or off during a refresh, applies to what the refresh brings back
+- A preference that cannot be saved is no longer hidden by "scanned in"
+- Half-width Japanese letters with accents, such as `ｶﾞ`, are no longer drawn as two blanks
 - A machine that shares its cache or data folder with another no longer empties the other one's trash, nor removes the copies it is preparing, even where file locks do not reach it
 - The editor and the diff command no longer open while a file operation is running, where they showed a file as it was or half written
 - Copying a hunk or a line into a file with `sudo` no longer gives the file to root: it keeps its owner and group, and without `sudo` its group where possible

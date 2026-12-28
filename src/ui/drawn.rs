@@ -230,7 +230,7 @@ fn the_dialogs_that_take_text_draw_at_any_size() {
         ),
     ];
     for (command, keys) in editing {
-        let mut view = dialogs::open(command, &app.shared).unwrap();
+        let mut view = dialogs::open(command, &mut app.shared).unwrap();
         app.draw_at_every_size(view.as_mut());
         app.keys(view.as_mut(), keys);
         app.draw_at_every_size(view.as_mut());
@@ -244,7 +244,7 @@ fn help_and_release_notes_draw_at_any_size() {
         (Command::OpenHelp, "/pair"),
         (Command::OpenReleaseNotes, "/fix"),
     ] {
-        let mut view = dialogs::open(command, &app.shared).unwrap();
+        let mut view = dialogs::open(command, &mut app.shared).unwrap();
         app.draw_at_every_size(view.as_mut());
         app.keys(view.as_mut(), typed(search));
         app.draw_at_every_size(view.as_mut());
@@ -416,14 +416,14 @@ fn a_long_jump_is_still_made_when_the_listing_is_replaced_under_it() {
 #[test]
 fn the_history_draws_at_any_size() {
     let mut app = App::scanned();
-    let mut empty = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+    let mut empty = dialogs::open(Command::OpenHistory, &mut app.shared).unwrap();
     app.draw_at_every_size(empty.as_mut());
     for _ in 0..3 {
         let (comparison, id) = app.entry();
         let delete = Operation::delete(comparison, id, Side::Left).unwrap();
         app.shared.operate(delete, None);
         app.settle(&mut FolderScreen::default());
-        let mut view = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+        let mut view = dialogs::open(Command::OpenHistory, &mut app.shared).unwrap();
         app.draw_at_every_size(view.as_mut());
         app.keys(view.as_mut(), [KeyCode::Char('G'), KeyCode::Enter]);
         app.settle(view.as_mut());
@@ -455,9 +455,56 @@ fn quitting_starts_no_further_step_of_a_run() {
         app.shared.operate(delete, None);
         app.settle(&mut FolderScreen::default());
     }
-    let mut history = dialogs::open(Command::OpenHistory, &app.shared).unwrap();
+    let mut history = dialogs::open(Command::OpenHistory, &mut app.shared).unwrap();
     app.keys(history.as_mut(), [KeyCode::Char('G'), KeyCode::Enter]);
     app.shared.start_quitting();
     app.settle(history.as_mut());
     assert_eq!(app.shared.steps().done.len(), 1);
+}
+
+#[test]
+fn comparing_dates_asked_during_an_update_applies_to_what_it_brings_back() {
+    let mut app = App::new();
+    for side in ["left", "right"] {
+        app.write(&format!("{side}/folder/dated"));
+    }
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let file = app.folder.path().join("left/folder/dated");
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(old).unwrap();
+    app.shared.rescan();
+    app.settle(&mut FolderScreen::default());
+    let dated = |app: &App| {
+        let comparison = app.shared.comparison.as_ref().unwrap();
+        let folder = comparison.children(Comparison::ROOT).iter().copied();
+        let inside = folder.flat_map(|id| comparison.children(id).iter().copied());
+        let id = inside
+            .into_iter()
+            .find(|&id| comparison.name(id, Side::Left) == "dated")
+            .unwrap();
+        (id, comparison.status(id))
+    };
+    let (id, same) = dated(&app);
+
+    app.shared.refresh(id);
+    assert!(app.shared.save_config(|config| config.compare_dates = true));
+    app.settle(&mut FolderScreen::default());
+
+    assert_ne!(dated(&app).1, same);
+}
+
+#[test]
+fn a_preference_that_cannot_be_saved_is_not_hidden_by_the_scan_it_starts() {
+    let mut app = App::scanned();
+    // A folder where the file goes.
+    std::fs::create_dir_all(app.shared.paths.config.join("config.json")).unwrap();
+
+    assert!(
+        !app.shared
+            .save_config(|config| config.compare_contents = !config.compare_contents)
+    );
+    app.settle(&mut FolderScreen::default());
+
+    let said = app.shared.toast().unwrap_or_default();
+    assert!(said.starts_with("Failed to save preferences"), "{said}");
 }

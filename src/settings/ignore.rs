@@ -149,7 +149,7 @@ fn parse(raw: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn trim(line: &str) -> &str {
+pub fn trim(line: &str) -> &str {
     // Files joined together each bring their byte order mark.
     let line = line.trim_start_matches(|char: char| char.is_whitespace() || char == '\u{feff}');
     let trimmed = line.trim_end();

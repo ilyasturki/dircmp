@@ -24,6 +24,10 @@ const TOAST: Duration = Duration::from_secs(4);
 // A copy or a delete that runs longer than this says so.
 pub(super) const SLOW: Duration = Duration::from_millis(300);
 
+// Answers with what to say once the clipboard has it.
+type Yanked = Result<Option<String>, String>;
+type Yank = (Arc<Vec<u8>>, Range<usize>, Option<String>);
+
 #[derive(Clone, Debug)]
 pub struct Launch {
     pub roots: Sides<Root>,
@@ -37,6 +41,8 @@ pub struct Shared {
     pub paths: Paths,
     pub config: Config,
     pub keymap: Keymap,
+    /// What keybindings.json last held when it could be read.
+    pub overrides: Overrides,
     pub dates: DateFormat,
     pub jobs: Jobs,
     pub focus: Side,
@@ -59,8 +65,9 @@ pub struct Shared {
     kept: Vec<(String, Option<PathBuf>)>,
     toast: Option<(String, Instant)>,
     toast_is_scan: bool,
-    // Answers with what to say once the clipboard has it.
-    yanking: Option<Job<Result<Option<String>, String>>>,
+    yanking: Option<Job<Yanked>>,
+    // The last one asked while another ran: started after it, so that it wins.
+    yank_next: Option<Yank>,
     pub(super) scan: Option<Scan>,
     refresh: VecDeque<Job<Result<Patch, Stop>>>,
     operations: Operations,
@@ -87,9 +94,14 @@ impl Shared {
     pub fn new(paths: Paths, launch: Launch) -> Self {
         let config = Config::load(&paths);
         let pair_file = PairFile::new(&paths, launch.roots.as_ref().map(Root::lasting_name));
-        let notices = Overrides::unreadable(&paths).into_iter().collect();
+        let notices = Overrides::unreadable(&paths)
+            .map(|path| format!("Default keys are used. Cannot read: {}", path.display()))
+            .into_iter()
+            .collect();
+        let overrides = Overrides::load(&paths);
         Self {
-            keymap: Keymap::new(&Overrides::load(&paths)),
+            keymap: Keymap::new(&overrides),
+            overrides,
             notices,
             kept: Vec::new(),
             filter: Filter::default(),
@@ -111,6 +123,7 @@ impl Shared {
             toast: None,
             toast_is_scan: false,
             yanking: None,
+            yank_next: None,
             scan: None,
             refresh: VecDeque::new(),
             operations: Operations::start(paths.cache.clone(), &paths.data),
@@ -182,17 +195,49 @@ impl Shared {
         self.toast = Some((message.into(), Instant::now() + TOAST));
     }
 
+    /// A file that cannot be read keeps the current keys.
+    pub fn reload_keys(&mut self) {
+        match Overrides::unreadable(&self.paths) {
+            Some(path) => {
+                let path = path.display();
+                self.show_toast(format!("Current keys are kept. Cannot read: {path}"));
+            }
+            None => self.set_keys(Overrides::load(&self.paths)),
+        }
+    }
+
+    pub fn set_keys(&mut self, overrides: Overrides) {
+        self.keymap = Keymap::new(&overrides);
+        self.overrides = overrides;
+    }
+
     pub fn yank(&mut self, source: Arc<Vec<u8>>, range: Range<usize>, said: Option<String>) {
+        let next = (source, range, said);
+        match self.yanking {
+            Some(_) => self.yank_next = Some(next),
+            None => self.start_yank(next),
+        }
+    }
+
+    fn start_yank(&mut self, (source, range, said): Yank) {
         self.yanking = Some(
             self.jobs
                 .start(move |_| programs::clipboard(&source[range]).map(|()| said)),
         );
     }
 
-    /// The clipboard program gets all of a copy before the app leaves, unless it takes too long.
-    pub(super) fn finish_yank(&mut self, most: Duration) {
-        if let Some(job) = self.yanking.take() {
-            job.wait(most);
+    /// The clipboard program gets all of the last copy before the app leaves, unless it takes too
+    /// long. The answer is why it did not.
+    pub(super) fn finish_yank(&mut self, most: Duration) -> Option<String> {
+        let deadline = Instant::now() + most;
+        loop {
+            let job = self.yanking.take()?;
+            let result = job.wait(deadline.saturating_duration_since(Instant::now()));
+            match (self.yank_next.take(), result) {
+                (Some(next), Some(_)) => self.start_yank(next),
+                (None, Some(result)) => return result.err(),
+                (_, None) => return Some("The copy to the clipboard did not finish".to_owned()),
+            }
         }
     }
 
@@ -201,6 +246,10 @@ impl Shared {
             return false;
         };
         self.yanking = None;
+        if let Some(next) = self.yank_next.take() {
+            self.start_yank(next);
+            return false;
+        }
         match result {
             Ok(Some(message)) | Err(message) => self.show_toast(message),
             Ok(None) => {}
@@ -358,10 +407,15 @@ impl Shared {
             Arc::make_mut(comparison).set_compare_dates(self.config.compare_dates);
         }
         self.edited = true;
-        self.config
-            .save(&before, &self.paths)
-            .inspect_err(|error| self.show_toast(format!("Failed to save preferences: {error}")))
-            .is_ok()
+        let saved = self.config.save(&before, &self.paths);
+        if let Err(error) = &saved {
+            self.show_toast(format!("Failed to save preferences: {error}"));
+            // "Scanned in" would take the message's place.
+            if let Some(scan) = &mut self.scan {
+                scan.announced = false;
+            }
+        }
+        saved.is_ok()
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -550,7 +604,13 @@ impl Shared {
         let result = self.refresh.front()?.poll()?;
         self.refresh.pop_front();
         let applied = match (result, &mut self.comparison) {
-            (Ok(patch), Some(comparison)) => Arc::make_mut(comparison).apply(patch).is_some(),
+            (Ok(patch), Some(comparison)) => {
+                let comparison = Arc::make_mut(comparison);
+                let applied = comparison.apply(patch).is_some();
+                // The patch was compared with the setting of when it was asked for.
+                comparison.set_compare_dates(self.config.compare_dates);
+                applied
+            }
             _ => false,
         };
         if !applied {

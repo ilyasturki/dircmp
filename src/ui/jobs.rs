@@ -57,8 +57,12 @@ impl<T> Job<T> {
         }
     }
 
-    pub fn wait(&self, most: Duration) {
-        let _ = self.answer.recv_timeout(most);
+    /// `None` if it takes longer than `most`.
+    pub fn wait(&self, most: Duration) -> Option<T> {
+        match self.answer.recv_timeout(most).ok()? {
+            Ok(answer) => Some(answer),
+            Err(panic) => panic::resume_unwind(panic),
+        }
     }
 
     pub fn task(&self) -> &Task {

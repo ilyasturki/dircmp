@@ -223,20 +223,28 @@ impl ShortcutReader {
             && held_ctrl(key) == Some(false)
         {
             self.pending.push(char);
-            let mut partial = false;
-            for shortcut in active() {
-                let Keys::Sequence(sequence) = &shortcut.keys else {
-                    continue;
-                };
-                if *sequence == self.pending {
-                    self.pending.clear();
-                    return Some(shortcut.command);
+            loop {
+                let mut partial = false;
+                for shortcut in active() {
+                    let Keys::Sequence(sequence) = &shortcut.keys else {
+                        continue;
+                    };
+                    if *sequence == self.pending {
+                        self.pending.clear();
+                        return Some(shortcut.command);
+                    }
+                    partial |= sequence.starts_with(&self.pending);
                 }
-                partial |= sequence.starts_with(&self.pending);
-            }
-            if partial {
-                self.since = Some(now);
-                return None;
+                if partial {
+                    self.since = Some(now);
+                    return None;
+                }
+                if self.pending.len() == char.len_utf8() {
+                    break;
+                }
+                // A sequence that failed starts again from this key.
+                self.pending.clear();
+                self.pending.push(char);
             }
         }
         self.pending.clear();
