@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A machine that shares its cache or data folder with another no longer empties the other one's trash, nor removes the copies it is preparing, even where file locks do not reach it
+
 ## [1.8.1] - 2026-12-26
 
 ### Fixed

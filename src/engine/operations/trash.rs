@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use super::files::{self, Stamp};
 use super::location::Location;
 use super::sync::Syncs;
@@ -130,7 +132,7 @@ impl Trash {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis();
-                let name = format!("{}-{started}", std::process::id());
+                let name = format!("{}-{started}-{}", std::process::id(), machine());
                 let path = self.root.join(&name);
                 let mark = create_private(&path)
                     .and_then(|()| File::create(path.join(IDLE)))
@@ -351,12 +353,32 @@ pub(super) fn names(folder: &Path) -> impl Iterator<Item = OsString> {
     items.map(|item| item.file_name())
 }
 
+// Names this machine in what it leaves in folders another may share.
+pub(super) fn machine() -> String {
+    // Some images share their id, some machines their name.
+    let mut hash = Sha256::new_with_prefix(fs::read("/etc/machine-id").unwrap_or_default());
+    #[cfg(unix)]
+    hash.update(rustix::system::uname().nodename().to_bytes());
+    #[cfg(not(unix))]
+    hash.update(std::env::var_os("COMPUTERNAME").unwrap_or_default().as_encoded_bytes());
+    let hex = hash.finalize().into_iter().take(4);
+    hex.map(|byte| format!("{byte:02x}")).collect()
+}
+
 // The answer is what was kept, of sessions stopped in the middle of an operation.
 fn purge_orphans(root: &Path) -> Vec<PathBuf> {
     let mut interrupted = Vec::new();
     for name in names(root) {
         let owner = name.to_str().and_then(|name| {
             let (process, started) = name.split_once('-')?;
+            let (started, maker) = match started.split_once('-') {
+                Some((started, maker)) => (started, Some(maker)),
+                None => (started, None),
+            };
+            // The locks of a shared folder may not reach the machine that holds them.
+            if maker.is_some_and(|maker| maker != machine()) {
+                return None;
+            }
             started.parse::<u64>().ok()?;
             process.parse::<i32>().ok()
         });

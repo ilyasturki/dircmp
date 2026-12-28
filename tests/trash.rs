@@ -7,7 +7,7 @@ use dircmp::side::Side;
 use tempfile::TempDir;
 
 use crate::operations::{Desk, message};
-use crate::support::{Sandbox, Screen, as_its_own_root, passes_as_its_own_root};
+use crate::support::{BINARY, Sandbox, Screen, as_its_own_root, passes_as_its_own_root};
 
 const EIO: &str = "5";
 const EINVAL: &str = "22";
@@ -516,4 +516,127 @@ fn an_undo_stopped_by_a_full_disk() {
 
     desk.undo().unwrap();
     assert_eq!(desk.listing("left"), before);
+}
+
+fn can_unshare(args: &[&str]) -> bool {
+    let probe = Command::new("unshare").args(args).arg("true").output();
+    let can = probe.is_ok_and(|answer| answer.status.success());
+    if !can {
+        eprintln!("no user namespace here: nothing was checked");
+    }
+    can
+}
+
+const RENAMED: [&str; 3] = ["--user", "--map-root-user", "--uts"];
+
+// Locks that stay local to a machine show it no more than the dead process here does.
+fn on_another_machine(sandbox: &Sandbox) -> Screen {
+    let script = r#"hostname elsewhere && exec "$0" left right"#;
+    let args = [&RENAMED[..], &["sh", "-c", script, BINARY]].concat();
+    sandbox.start("unshare".as_ref(), &args, 100, 24)
+}
+
+// Quitting waits for what the start cleans.
+fn started_and_quit(mut screen: Screen) {
+    screen.wait_for(" diff");
+    screen.press("q");
+    screen.wait_exit();
+}
+
+fn only_entry(folder: &Path) -> PathBuf {
+    let mut items = fs::read_dir(folder).unwrap();
+    let item = items.next().unwrap().unwrap().path();
+    assert!(items.next().is_none());
+    item
+}
+
+#[test]
+fn a_session_is_cleaned_by_the_machine_that_made_it_alone() {
+    if !can_unshare(&RENAMED) {
+        return;
+    }
+    for is_busy in [false, true] {
+        let mut sandbox = Sandbox::new();
+        let (_elsewhere, trash) = trash_on_another_disk(&mut sandbox);
+        sandbox.write("left/gone", "gone");
+        sandbox.write("left/d/z", "z");
+        pause_at(&mut sandbox, "/z");
+        let mut screen = sandbox.open(100, 24);
+        screen.wait_for("2 diffs");
+        screen.press("Gd");
+        screen.wait_for("Cancel (n)");
+        screen.press("y");
+        screen.wait_for("[1 diff]");
+        if is_busy {
+            screen.press("d");
+            screen.wait_for("Cancel (n)");
+            screen.press("y");
+            wait_for_the_pause(&sandbox, &screen);
+        }
+        kill(&mut screen);
+        sandbox.set("PAUSE_AT", "");
+        let session = only_entry(&trash);
+
+        started_and_quit(on_another_machine(&sandbox));
+
+        assert_eq!(only_entry(&trash), session);
+        assert_eq!(read(&session.join("1/gone")), "gone");
+
+        started_and_quit(sandbox.open(100, 24));
+
+        assert!(!session.exists());
+        assert_eq!(recovered(&trash).len(), usize::from(is_busy));
+    }
+}
+
+#[test]
+fn a_session_that_names_no_machine_is_cleaned_by_any() {
+    if !can_unshare(&RENAMED) {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    let (_elsewhere, trash) = trash_on_another_disk(&mut sandbox);
+    sandbox.write("left/gone", "gone");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("1 diff");
+    screen.press("d");
+    screen.wait_for("Cancel (n)");
+    screen.press("y");
+    screen.wait_for("[0 diffs]");
+    kill(&mut screen);
+    let session = only_entry(&trash);
+    // As 1.8.1 named it.
+    let name = session.file_name().unwrap().to_str().unwrap();
+    let (old, _) = name.rsplit_once('-').unwrap();
+    fs::rename(&session, trash.join(old)).unwrap();
+
+    started_and_quit(on_another_machine(&sandbox));
+
+    assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
+}
+
+#[test]
+fn a_copy_left_unfinished_is_removed_by_the_machine_that_made_it_alone() {
+    if !can_unshare(&RENAMED) {
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    sandbox.write("left/d/z", "z");
+    pause_at(&mut sandbox, "/z");
+    let mut screen = sandbox.open(100, 24);
+    screen.wait_for("d/");
+    screen.press(">");
+    wait_for_the_pause(&sandbox, &screen);
+    kill(&mut screen);
+    sandbox.set("PAUSE_AT", "");
+    let record = only_entry(&sandbox.path("data/dircmp/staging"));
+    let staging = only_entry(&sandbox.path("right"));
+
+    started_and_quit(on_another_machine(&sandbox));
+
+    assert!(record.exists() && staging.exists());
+
+    started_and_quit(sandbox.open(100, 24));
+
+    assert!(!record.exists() && !staging.exists());
 }

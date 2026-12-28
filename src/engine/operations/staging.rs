@@ -51,9 +51,13 @@ impl Stagings {
         let mut left_behind = Vec::new();
         for name in trash::names(&records) {
             let record = records.join(&name);
-            let Some((process, _)) = name.to_str().and_then(|name| name.split_once('-')) else {
+            let Some((process, rest)) = name.to_str().and_then(|name| name.split_once('-')) else {
                 continue;
             };
+            // Made by another machine: not this one's to remove.
+            if (rest.split('-').nth(2)).is_some_and(|maker| maker != trash::machine()) {
+                continue;
+            }
             // This session has noted nothing yet: an earlier one had the same process id.
             if process == std::process::id().to_string()
                 || process
@@ -120,10 +124,11 @@ impl Stagings {
         let path = target.root.join(&reached);
         let started = SystemTime::now().duration_since(UNIX_EPOCH);
         let record = self.records.join(format!(
-            "{}-{}-{}",
+            "{}-{}-{}-{}",
             std::process::id(),
             started.unwrap_or_default().as_millis(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
+            COUNT.fetch_add(1, Ordering::Relaxed),
+            trash::machine()
         ));
         let name = folder_name(&record);
         if self.note(&record, &path, &name) {
