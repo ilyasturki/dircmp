@@ -243,7 +243,9 @@ impl Copy<'_> {
         inside: &Directory,
         found: Details,
     ) -> Result<(), Stop> {
-        self.check(to.folder.create_folder(to.name, false), from, to)?;
+        let made = to.folder.create_folder(to.name, false);
+        let is_new = made.is_ok();
+        self.check(made, from, to)?;
         let copied = to
             .folder
             .inside(to.name)
@@ -267,12 +269,16 @@ impl Copy<'_> {
             self.run(child, copied, &relative.join(&name))?;
         }
         let handle = copied.handle();
-        let old = inside.handle().and_then(|inside| inside.metadata().ok());
-        let permissions = match (&handle, old) {
-            (Some(folder), Some(old)) if self.keeps_owner => take_over(folder, &old, true),
-            _ => found.permissions,
-        };
-        copied.finish(found.modified, permissions);
+        // One that stayed has its own.
+        #[cfg(unix)]
+        if is_new
+            && self.keeps_owner
+            && let Some(folder) = &handle
+            && let Some(old) = inside.handle().and_then(|inside| inside.metadata().ok())
+        {
+            give_owner(folder, &old);
+        }
+        copied.finish(found.modified, found.permissions);
         handle.map_or(Ok(()), |handle| self.syncs.add(handle, to.path))
     }
 
@@ -335,6 +341,17 @@ pub(super) fn write(to: At, content: &[u8], old: &Metadata) -> Result<(), Stop> 
     write().map_err(|error| failed(to.path, &error))
 }
 
+// Only root may give a file away: the group alone is the next best.
+// Before the permissions are set: a change of owner clears setuid and setgid.
+#[cfg(unix)]
+fn give_owner(target: &File, old: &Metadata) {
+    use std::os::unix::fs::{MetadataExt, fchown};
+
+    if fchown(target, Some(old.uid()), Some(old.gid())).is_err() {
+        let _ = fchown(target, None, Some(old.gid()));
+    }
+}
+
 // The permissions of `old` that `target` may have: no setuid or setgid for another owner or group.
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn take_over(target: &File, old: &Metadata, keeps_owner: bool) -> Permissions {
@@ -342,12 +359,10 @@ fn take_over(target: &File, old: &Metadata, keeps_owner: bool) -> Permissions {
     let mut permissions = old.permissions();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        // Only root may give a file away: the group alone is the next best.
-        // Before the permissions are set: a change of owner clears setuid and setgid.
-        if keeps_owner && fchown(target, Some(old.uid()), Some(old.gid())).is_err() {
-            let _ = fchown(target, None, Some(old.gid()));
+        if keeps_owner {
+            give_owner(target, old);
         }
         let new = target.metadata().ok();
         let mut mode = permissions.mode();

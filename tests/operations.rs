@@ -1153,3 +1153,42 @@ fn a_file_copied_whole_never_becomes_setuid_to_another_than_its_owner() {
         });
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_delete_cut_halfway_leaves_the_folder_that_stayed_its_group() {
+    const MOUNTING: [&str; 4] = ["--user", "--map-root-user", "--map-auto", "--mount"];
+    if !crate::trash::can_unshare(&MOUNTING) {
+        return;
+    }
+    let elsewhere = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut sandbox = Sandbox::new();
+    sandbox.set("XDG_CACHE_HOME", elsewhere.path().to_str().unwrap());
+    sandbox.write("left/same", "same");
+    sandbox.write("right/same", "same");
+    let gone = sandbox.write("left/d/a", "a");
+    let pinned = sandbox.write("left/d/m", "m");
+    let folder = sandbox.path("left/d");
+    as_root_of_many("chgrp", "1000", &folder);
+    as_root_of_many("chmod", "2775", &folder);
+    let before = rights(&folder);
+    // A mount of its own: the file can be read, not removed.
+    let pinning = r#"mount --bind "$0" "$0" && exec "$@""#;
+    let without_sudo = ["setpriv", "--bounding-set=-chown", "--clear-groups"];
+    let args = [
+        &MOUNTING[..],
+        &["sh", "-c", pinning, pinned.to_str().unwrap()],
+        &without_sudo,
+        &[BINARY, "left", "right"],
+    ]
+    .concat();
+    let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);
+    screen.wait_for("2 diffs");
+    screen.press("d");
+    screen.wait_for("Cancel (n)");
+
+    screen.press("y");
+
+    screen.wait_for("Not deleted");
+    assert_eq!((rights(&folder), gone.exists()), (before, true));
+}
