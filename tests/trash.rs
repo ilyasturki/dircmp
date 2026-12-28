@@ -518,7 +518,7 @@ fn an_undo_stopped_by_a_full_disk() {
     assert_eq!(desk.listing("left"), before);
 }
 
-fn can_unshare(args: &[&str]) -> bool {
+pub(crate) fn can_unshare(args: &[&str]) -> bool {
     let probe = Command::new("unshare").args(args).arg("true").output();
     let can = probe.is_ok_and(|answer| answer.status.success());
     if !can {

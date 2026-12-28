@@ -11,9 +11,9 @@ use dircmp::engine::{
 use dircmp::model::{CompareOptions, Comparison, NodeId, Root};
 use dircmp::side::{Side, Sides};
 
-use crate::support::{Sandbox, find};
 #[cfg(target_os = "linux")]
 use crate::support::{BINARY, as_its_own_root, passes_as_its_own_root};
+use crate::support::{Sandbox, find};
 
 pub struct Desk {
     pub sandbox: Sandbox,
@@ -904,7 +904,12 @@ fn neither_the_editor_nor_the_diff_command_opens_while_files_are_written() {
     screen.press(">");
     crate::trash::wait_for_the_pause(&sandbox, &screen);
     let refused = "Not opened: a file operation is still running";
-    let ran = || fs::read_to_string(&opened).unwrap_or_default().lines().count();
+    let ran = || {
+        fs::read_to_string(&opened)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
 
     // The editor, then the diff command, from the folders.
     for keys in ["Ge", "\r"] {
@@ -961,39 +966,32 @@ fn a_hunk_copied_into_a_file_keeps_its_owner_and_group() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::Command;
 
-    let has_owners = Command::new("unshare")
-        .args(MANY_OWNERS)
-        .args(["chown", "1000:1000", "/dev/null/never"])
-        .output()
-        .is_ok_and(|answer| {
-            String::from_utf8_lossy(&answer.stderr).contains("Not a directory")
-        });
-    if !has_owners {
-        eprintln!("no user namespace with several owners here: nothing was checked");
+    if !crate::trash::can_unshare(&MANY_OWNERS) {
         return;
     }
+    let as_root = |program: &str, argument: &str, file: &Path| {
+        let mut command = Command::new("unshare");
+        command
+            .args(MANY_OWNERS)
+            .args([program, argument])
+            .arg(file);
+        assert!(command.status().unwrap().success(), "{command:?}");
+    };
     // With sudo the owner is kept, without it the group alone can be.
     let cases: [(u32, &[&str]); 2] = [
         (0o6754, &[]),
-        (0o664, &["setpriv", "--bounding-set=-chown", "--groups=1000"]),
+        (
+            0o664,
+            &["setpriv", "--bounding-set=-chown", "--groups=1000"],
+        ),
     ];
     for (mode, without_sudo) in cases {
         let sandbox = Sandbox::new();
         sandbox.write("left/f", "new line\n");
         let target = sandbox.write("right/f", "old line\n");
-        let given = Command::new("unshare")
-            .args(MANY_OWNERS)
-            .args(["chown", "1000:1000"])
-            .arg(&target)
-            .status();
-        assert!(given.unwrap().success());
+        as_root("chown", "1000:1000", &target);
         // After the owner, whose change clears setuid and setgid.
-        let chmod = Command::new("unshare")
-            .args(MANY_OWNERS)
-            .args(["chmod", &format!("{mode:o}")])
-            .arg(&target)
-            .status();
-        assert!(chmod.unwrap().success());
+        as_root("chmod", &format!("{mode:o}"), &target);
         let before = fs::metadata(&target).unwrap();
         let args = [&MANY_OWNERS[..], without_sudo, &[BINARY, "left", "right"]].concat();
         let screen = sandbox.start("unshare".as_ref(), &args, 100, 24);

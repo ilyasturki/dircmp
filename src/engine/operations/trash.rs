@@ -360,7 +360,11 @@ pub(super) fn machine() -> String {
     #[cfg(unix)]
     hash.update(rustix::system::uname().nodename().to_bytes());
     #[cfg(not(unix))]
-    hash.update(std::env::var_os("COMPUTERNAME").unwrap_or_default().as_encoded_bytes());
+    hash.update(
+        std::env::var_os("COMPUTERNAME")
+            .unwrap_or_default()
+            .as_encoded_bytes(),
+    );
     let hex = hash.finalize().into_iter().take(4);
     hex.map(|byte| format!("{byte:02x}")).collect()
 }
@@ -370,13 +374,10 @@ fn purge_orphans(root: &Path) -> Vec<PathBuf> {
     let mut interrupted = Vec::new();
     for name in names(root) {
         let owner = name.to_str().and_then(|name| {
-            let (process, started) = name.split_once('-')?;
-            let (started, maker) = match started.split_once('-') {
-                Some((started, maker)) => (started, Some(maker)),
-                None => (started, None),
-            };
+            let mut parts = name.split('-');
+            let (process, started) = (parts.next()?, parts.next()?);
             // The locks of a shared folder may not reach the machine that holds them.
-            if maker.is_some_and(|maker| maker != machine()) {
+            if parts.next().is_some_and(|maker| maker != machine()) {
                 return None;
             }
             started.parse::<u64>().ok()?;
