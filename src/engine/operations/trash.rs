@@ -4,6 +4,7 @@ use std::io;
 #[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -354,19 +355,38 @@ pub(super) fn names(folder: &Path) -> impl Iterator<Item = OsString> {
 }
 
 // Names this machine in what it leaves in folders another may share.
-pub(super) fn machine() -> String {
-    // Some images share their id, some machines their name.
-    let mut hash = Sha256::new_with_prefix(fs::read("/etc/machine-id").unwrap_or_default());
-    #[cfg(unix)]
-    hash.update(rustix::system::uname().nodename().to_bytes());
-    #[cfg(not(unix))]
-    hash.update(
-        std::env::var_os("COMPUTERNAME")
-            .unwrap_or_default()
-            .as_encoded_bytes(),
-    );
-    let hex = hash.finalize().into_iter().take(4);
-    hex.map(|byte| format!("{byte:02x}")).collect()
+pub(super) fn machine() -> &'static str {
+    static MACHINE: LazyLock<String> = LazyLock::new(|| {
+        // Some images share their id, some machines their name.
+        let mut hash = Sha256::new_with_prefix(fs::read("/etc/machine-id").unwrap_or_default());
+        hash.update(host());
+        let hex = hash.finalize().into_iter().take(4);
+        hex.map(|byte| format!("{byte:02x}")).collect()
+    });
+    &MACHINE
+}
+
+#[cfg(unix)]
+fn host() -> Vec<u8> {
+    // The network can rename a Mac, and two can have one name: its hardware tells them apart.
+    #[cfg(target_os = "macos")]
+    if let Ok(answer) = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        && let Some(line) = String::from_utf8_lossy(&answer.stdout)
+            .lines()
+            .find(|line| line.contains("IOPlatformUUID"))
+    {
+        return line.into();
+    }
+    rustix::system::uname().nodename().to_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn host() -> Vec<u8> {
+    std::env::var_os("COMPUTERNAME")
+        .unwrap_or_default()
+        .into_encoded_bytes()
 }
 
 // The answer is what was kept, of sessions stopped in the middle of an operation.
