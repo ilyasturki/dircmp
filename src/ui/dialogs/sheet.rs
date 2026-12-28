@@ -1,10 +1,10 @@
 use std::ops::Range;
 
+use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Widget;
 
 use crate::command::{Command, Motion, Page};
 use crate::settings::Mode;
@@ -42,7 +42,7 @@ impl Sheet {
         let widest = [&self.header, &self.body, &self.footer]
             .into_iter()
             .flatten()
-            .map(Line::width)
+            .map(text::line_width)
             .max()
             .unwrap_or(0);
         let height = self.header.len() + self.body.len() + self.footer.len();
@@ -73,8 +73,8 @@ impl Sheet {
         let mut lines = area.rows();
         let mut whole = 0;
         for (line, row) in self.header.iter().take(header).zip(&mut lines) {
-            whole += usize::from(line.width() <= usize::from(row.width));
-            line.render(row, canvas.buffer);
+            whole += usize::from(text::line_width(line) <= usize::from(row.width));
+            render(line, row, canvas.buffer);
         }
         for (line, row) in self
             .body
@@ -83,7 +83,7 @@ impl Sheet {
             .take(body)
             .zip(area.rows().skip(header))
         {
-            line.render(row, canvas.buffer);
+            render(line, row, canvas.buffer);
         }
         let bottom = area.rows().skip(rows - footer);
         for (line, row) in self
@@ -92,7 +92,7 @@ impl Sheet {
             .skip(self.footer.len() - footer)
             .zip(bottom)
         {
-            line.render(Rect { ..row }, canvas.buffer);
+            render(line, row, canvas.buffer);
         }
         Shown {
             whole_header: whole == self.header.len(),
@@ -106,6 +106,19 @@ impl Sheet {
             below: *offset + body < self.body.len(),
         }
     }
+}
+
+// Not `Line::render`: it places each span by ratatui's count, which leaves out the sound marks.
+fn render(line: &Line, row: Rect, buffer: &mut Buffer) {
+    buffer.set_style(row, line.style);
+    let indent = match line.alignment {
+        Some(Alignment::Center) => {
+            usize::from(row.width).saturating_sub(text::line_width(line)) / 2
+        }
+        _ => 0,
+    };
+    let indent = u16::try_from(indent).unwrap_or(u16::MAX);
+    buffer.set_line(row.x + indent, row.y, line, row.width - indent);
 }
 
 /// A blank line, then `hints` separated as in the status bar, wrapped to `width`.

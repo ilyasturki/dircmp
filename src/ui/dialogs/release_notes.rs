@@ -82,7 +82,7 @@ impl View for ReleaseNotes {
                 let mut header = input.lines_within(slash, self.width.max(1), most.max(1));
                 let count = Span::styled(format!(" {count}"), theme::dim());
                 match header.last_mut() {
-                    Some(line) if line.width() + count.width() <= self.width => {
+                    Some(line) if text::line_width(line) + count.width() <= self.width => {
                         line.push_span(count);
                     }
                     _ => header.push(count.into()),

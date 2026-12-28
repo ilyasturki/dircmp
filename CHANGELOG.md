@@ -16,6 +16,7 @@
 - Comparing dates, turned on or off during a refresh, applies to what the refresh brings back
 - A preference that cannot be saved is no longer hidden by "scanned in"
 - Half-width Japanese letters with accents, such as `ｶﾞ`, are no longer drawn as two blanks
+- A dialog no longer cuts the end of a name or path that holds such letters, where two files could read the same
 - A machine that shares its cache or data folder with another no longer empties the other one's trash, nor removes the copies it is preparing, even where file locks do not reach it
 - The editor and the diff command no longer open while a file operation is running, where they showed a file as it was or half written
 - Copying a hunk or a line into a file with `sudo` no longer gives the file to root: it keeps its owner and group, and without `sudo` its group where possible

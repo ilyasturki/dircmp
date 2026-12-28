@@ -87,7 +87,7 @@ impl QuickIgnore {
             .map(|(index, choice)| {
                 let mut line = Line::from(sheet::item(&choice.label, index == self.cursor));
                 let exists = existing(shared, &choice.pattern);
-                let room = columns.saturating_sub(line.width() + 2 + exists.len());
+                let room = columns.saturating_sub(text::line_width(&line) + 2 + exists.len());
                 let pattern = text::keep_ends(&text::escape(&choice.pattern), room);
                 line.push_span(Span::styled(format!("  {pattern}{exists}"), theme::dim()));
                 line

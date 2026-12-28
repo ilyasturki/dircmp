@@ -860,11 +860,11 @@ impl FileScreen {
             }
         };
         let mut reserved = 0;
-        if toast.is_none() && position.len() + right.width() > usize::from(area.width) {
+        if toast.is_none() && position.len() + text::line_width(&right) > usize::from(area.width) {
             position = short;
             reserved = position.len() as u16;
         }
-        let width = (right.width() as u16).min(area.width.saturating_sub(reserved));
+        let width = (text::line_width(&right) as u16).min(area.width.saturating_sub(reserved));
         buffer.set_stringn(
             area.x,
             area.y,

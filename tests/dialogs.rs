@@ -659,6 +659,31 @@ fn the_field_opens_under_the_name_in_a_box_that_neither_moves_nor_grows() {
 }
 
 #[test]
+fn a_dialog_shows_all_of_a_name_with_half_width_sound_marks() {
+    let sandbox = Sandbox::new();
+    let name = "ｶﾞｷﾞｸﾞｹﾞｺﾞｻﾞｼﾞｽﾞｾﾞｿﾞ-dir";
+    sandbox.write(&format!("left/{name}/a.txt"), "x\n");
+    let screen = sandbox.open(120, 30);
+    screen.wait_for("ｶﾞｷﾞ");
+
+    screen.press("d");
+    screen.wait_for("Confirm (y)");
+    // Not the whole line: this terminal gives the marks no column, and shifts what follows them.
+    for whole in [format!("Delete {name}"), format!("/left/{name}")] {
+        assert!(screen.text().contains(&whole), "{}", screen.text());
+    }
+    screen.press("n");
+    screen.wait_until("the question gone", |shown| {
+        find(shown, "Confirm (y)").is_none()
+    });
+
+    screen.press("i");
+    screen.wait_for("<enter>: select");
+    let pattern = format!("  /{name}");
+    assert!(screen.text().contains(&pattern), "{}", screen.text());
+}
+
+#[test]
 fn a_comma_typed_after_a_key_is_not_part_of_it() {
     let sandbox = Sandbox::new();
     let screen = sandbox.open(100, 30);

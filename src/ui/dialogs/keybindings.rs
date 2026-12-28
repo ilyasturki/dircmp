@@ -277,7 +277,9 @@ impl View for Keybindings {
                     theme::dim(),
                 );
                 match header.last_mut() {
-                    Some(line) if line.width() + count.width() <= width => line.push_span(count),
+                    Some(line) if text::line_width(line) + count.width() <= width => {
+                        line.push_span(count)
+                    }
                     _ => header.push(count.into()),
                 }
                 header

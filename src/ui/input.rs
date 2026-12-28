@@ -99,7 +99,7 @@ impl TextInput {
     pub fn lines(&self, label: Span<'static>, columns: usize) -> (Vec<Line<'static>>, usize) {
         let mut lines = widgets::wrap(&[label], columns, "");
         let mut line = lines.pop().unwrap_or_default();
-        let mut used = line.width();
+        let mut used = text::line_width(&line);
         let mut cursor = 0;
         // Whole blocks, so that the lines in sight break at the same places from key to key.
         let block = self.cursor / LAID_OUT;

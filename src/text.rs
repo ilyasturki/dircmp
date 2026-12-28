@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 
 use ratatui::buffer::Buffer;
+use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -13,6 +14,10 @@ pub fn width(text: &str) -> usize {
     // Terminals give the half-width sound marks a column, as ratatui does.
     let marks = text.chars().filter(|char| SOUND_MARKS.contains(char));
     text.width() + marks.count()
+}
+
+pub fn line_width(line: &Line) -> usize {
+    line.spans.iter().map(|span| width(&span.content)).sum()
 }
 
 // In one cell with its letter, a mark stays on screen once something else is drawn over the letter.
