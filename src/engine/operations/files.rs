@@ -244,6 +244,7 @@ impl Copy<'_> {
         found: Details,
     ) -> Result<(), Stop> {
         let made = to.folder.create_folder(to.name, false);
+        #[cfg(unix)]
         let is_new = made.is_ok();
         self.check(made, from, to)?;
         let copied = to
