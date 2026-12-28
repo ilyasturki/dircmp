@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
 use dircmp::engine::refresh;
@@ -809,19 +809,20 @@ fn on_a_disk_that_ignores_case() {
     );
 }
 
+// The copy is held on its way, as long as the line takes to show.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_long_copy_says_that_it_runs() {
-    let sandbox = Sandbox::new();
-    // As many files as this disk takes a while to write: it takes as long to copy them.
-    let planting = Instant::now();
-    for number in (0..).take_while(|_| planting.elapsed() < Duration::from_secs(1)) {
-        sandbox.write(&format!("left/folder/{number}"), "x");
-    }
+    let mut sandbox = Sandbox::new();
+    crate::trash::pause_at(&mut sandbox, "/held");
+    sandbox.write("left/folder/held", "x");
     let screen = sandbox.open(100, 24);
     screen.wait_for("folder/");
 
     screen.press(">");
+    crate::trash::wait_for_the_pause(&sandbox, &screen);
     screen.wait_for("Copying folder/…");
+    sandbox.write("pause.go", "");
     screen.wait_until("the copy done and the line gone", |shown| {
         find(shown, "[0 diffs]").is_some() && find(shown, "Copying").is_none()
     });

@@ -4,8 +4,3 @@ mounts = { max-threads = 2 }
 [[profile.default.overrides]]
 filter = 'test(/^remote::/)'
 test-group = 'mounts'
-
-# It counts on the disk being as fast for its copy as for the files it writes first.
-[[profile.default.overrides]]
-filter = 'test(=operations::a_long_copy_says_that_it_runs)'
-threads-required = 'num-test-threads'

@@ -291,11 +291,11 @@ mod unix {
     #[test]
     fn a_folder_renamed_and_put_back_while_it_is_compared_is_identical() {
         let sandbox = Sandbox::new();
-        // Compared in this order, level by level: reading the last leaves the time to put it back.
+        // Compared first, later, big: reading the last leaves the time to put the folder back.
         for side in ["left", "right"] {
             sparse(&sandbox, &format!("{side}/first"), 1 << 30);
             sparse(&sandbox, &format!("{side}/folder/below/later"), 40 << 20);
-            sparse(&sandbox, &format!("{side}/last/below/it"), 4 << 30);
+            sparse(&sandbox, &format!("{side}/big/below/it"), 4 << 30);
         }
         let request = request(&sandbox, false);
         let task = Task::default();
